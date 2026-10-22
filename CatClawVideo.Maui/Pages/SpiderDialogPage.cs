@@ -260,11 +260,12 @@ public partial class SpiderDialogPage : ContentPage, IRemoteKeyHandler
     {
         if (_cells.Count == 0) return;
         int row = RowOf(_index);
-        for (int n = _index + delta; n >= 0 && n < _cells.Count && _cells[n].Row == row; n += delta)
+        int n = _index + delta;
+        // 原写法是 for + 立刻 return，等于只判断第一格；这里直接写成 if（同行为、去掉不可达的步进）
+        if (n >= 0 && n < _cells.Count && _cells[n].Row == row)
         {
             _index = n;
             RenderFocus();
-            return;
         }
     }
 

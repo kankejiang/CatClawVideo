@@ -61,7 +61,6 @@ public static class WindowDragHelper
             //   fail-fast，进程直接消失。
             if (!win.ExtendsContentIntoTitleBar) win.ExtendsContentIntoTitleBar = true;
 
-            AttachPointerFallback(el);
 
             if (el is null || el.ActualWidth <= 0 || el.ActualHeight <= 0) return;   // 未布局：不动
 
@@ -131,7 +130,6 @@ public static class WindowDragHelper
     {
         try
         {
-            AttachPointerFallback(null);
             App.CurrentAppWindow?.TitleBar.SetDragRectangles([]);
         }
         catch (Exception ex)
@@ -162,7 +160,6 @@ public static class WindowDragHelper
         {
             if (!EnsureWindow(out var aw, out _)) return;
 
-            AttachPointerFallback(fallbackHost);
 
             if (ToWindowRect(strip) is not { } strip0 || strip0.Width <= 0) return;
             // 顶栏随页面滚出视口时高度会变负（top 恒为 0，高度 = 顶栏底边）→ 此时不设
@@ -256,115 +253,6 @@ public static class WindowDragHelper
         return true;
     }
 
-    private static bool _dragging;
-    private static int _startMouseX, _startMouseY;
-    private static int _startWinX, _startWinY;
-    private static Microsoft.UI.Xaml.FrameworkElement? _dragElement;
-
-    /// <summary>
-    /// 手动拖拽兜底开关。**2026-10-03 关闭**：
-    ///
-    /// <para>停用原因：本段会给元素挂 PointerPressed/Moved/Released/DoubleTapped，并在切换页面时
-    /// 对**上一个页面的元素**做 -= ；页面销毁后其 WinUI 元素已失效，对失效元素做指针事件簿记
-    /// （以及 <c>CapturePointer</c>）会抛**原生** stowed exception（0xc000027b / E_ABORT，
-    /// 崩溃模块 CoreMessagingXP.dll = WinUI 输入组件）—— try/catch 与全局钩子都抓不到，
-    /// 进程直接消失。实测：离开播放页后约 1s 必崩（[drag] 日志之后，见 bt.log/home-debug.log）。</para>
-    ///
-    /// <para>本段按设计只是「拖拽矩形算错/系统差异时仍能拖动」的兜底：正常情况由系统接管拖拽区，
-    /// 这里的指针事件根本不会触发（见上方注释）。风险远大于收益，故关闭。
-    /// 要恢复：把开关改回 true（并接受上述崩溃风险）。</para>
-    /// </summary>
-    private const bool PointerFallbackEnabled = false;
-
-    private static void AttachPointerFallback(Microsoft.UI.Xaml.FrameworkElement? el)
-    {
-        if (!PointerFallbackEnabled) return;
-        if (ReferenceEquals(_dragElement, el)) return;
-
-        if (_dragElement is not null)
-        {
-            _dragElement.PointerPressed -= OnPointerPressed;
-            _dragElement.PointerMoved -= OnPointerMoved;
-            _dragElement.PointerReleased -= OnPointerReleased;
-            _dragElement.DoubleTapped -= OnDoubleTapped;
-        }
-
-        _dragElement = el;
-
-        if (el is null) return;
-        el.PointerPressed += OnPointerPressed;
-        el.PointerMoved += OnPointerMoved;
-        el.PointerReleased += OnPointerReleased;
-        el.DoubleTapped += OnDoubleTapped;
-    }
-
-    private static void OnPointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        try
-        {
-            if (!e.GetCurrentPoint((Microsoft.UI.Xaml.UIElement)sender).Properties.IsLeftButtonPressed) return;
-            var appWindow = App.CurrentAppWindow;
-            if (appWindow is null) return;
-
-            // 最大化状态下系统自己处理，不手动拖
-            if (appWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p
-                && p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Maximized) return;
-
-            var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(appWindow.Id);
-            GetCursorPos(out var pt);
-            GetWindowRect(hwnd, out var rc);
-            _startMouseX = pt.X; _startMouseY = pt.Y;
-            _startWinX = rc.Left; _startWinY = rc.Top;
-
-            _dragging = true;
-            _dragElement = (Microsoft.UI.Xaml.FrameworkElement)sender;
-            _dragElement.CapturePointer(e.Pointer);
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private static void OnPointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_dragging) return;
-        try
-        {
-            var appWindow = App.CurrentAppWindow;
-            if (appWindow is null) return;
-
-            GetCursorPos(out var pt);
-            var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(appWindow.Id);
-            GetWindowRect(hwnd, out var rc);
-
-            SetWindowPos(hwnd, IntPtr.Zero,
-                _startWinX + (pt.X - _startMouseX),
-                _startWinY + (pt.Y - _startMouseY),
-                rc.Right - rc.Left, rc.Bottom - rc.Top,
-                SWP_NOZORDER | SWP_NOACTIVATE);
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private static void OnPointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_dragging) return;
-        _dragging = false;
-        try { _dragElement?.ReleasePointerCapture(e.Pointer); } catch { }
-        e.Handled = true;
-    }
-
-    /// <summary>双击拖拽区 → 最大化/还原（与系统标题栏行为一致）。</summary>
-    private static void OnDoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
-    {
-        try
-        {
-            if (App.CurrentAppWindow?.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter p) return;
-            if (p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Maximized) p.Restore();
-            else p.Maximize();
-        }
-        catch { }
-    }
 
     // ─────────── Win32 ───────────
 

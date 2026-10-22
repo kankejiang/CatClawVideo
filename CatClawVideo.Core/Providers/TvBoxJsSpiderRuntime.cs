@@ -170,7 +170,6 @@ public class TvBoxJsSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpider
 
             // 3. 形态识别（对齐 JsSpider.initializeJS）
             var cat = false;
-            string body;
             if (content.StartsWith("//bb", StringComparison.Ordinal) ||
                 content.StartsWith("//DRPY", StringComparison.Ordinal))
                 throw new NotSupportedException(

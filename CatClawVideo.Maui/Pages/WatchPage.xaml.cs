@@ -71,8 +71,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
     /// <summary>播放历史会话（观看页播放也落库，海报墙封面来自 _item.Cover）</summary>
     private readonly VideoPlaybackManager _playback;
 
-    /// <summary>网速徽章：BT 会话 infoHash / 刷新定时器 / 鼠标悬浮开关</summary>
-    private string? _btInfoHex;
+    /// <summary>网速徽章：刷新定时器</summary>
     private IDispatcherTimer? _speedTimer;
 
     /// <summary>控制层自动隐藏：鼠标移出播放框（或手指离开）后 3s 隐藏；播放中且非拖动时才生效</summary>
@@ -311,7 +310,6 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
     {
         // 鼠标进入播放框：**不再唤出控件条**（2026-10-03 用户要求，见构造函数里的说明）。
         // 内置 BT 已移除 → 网速徽章暂无数据源（磁力改走迅雷引擎；引擎本身有 speed 上报，后续接上即可）
-        _btInfoHex = null;
         SpeedBadge.IsVisible = false;
     }
 
@@ -3537,6 +3535,13 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
 
         /// <summary>高亮样式刷新回调（MAUI 无双向样式绑定，代码后置挂接）</summary>
         public event Action? CurrentChanged;
-        public event PropertyChangedEventHandler? PropertyChanged;
+
+        // 刷新实际走 CurrentChanged 直接回调；这里显式实现接口只是为了满足 INotifyPropertyChanged，
+        // 显式实现不会产生「事件从未使用」警告，也不占用公开 API。
+        event PropertyChangedEventHandler? INotifyPropertyChanged.PropertyChanged
+        {
+            add { }
+            remove { }
+        }
     }
 }

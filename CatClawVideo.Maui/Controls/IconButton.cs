@@ -38,7 +38,6 @@ public sealed class IconButton : ContentView
         }
     }
 
-    public event EventHandler? Clicked;
 
     private readonly Action _onClick;
 

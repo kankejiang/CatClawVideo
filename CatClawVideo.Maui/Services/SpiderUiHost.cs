@@ -567,7 +567,6 @@ public static class SpiderUiHost
             MainThread.BeginInvokeOnMainThread(() =>
             {
                 // 浮层（扫码页）不在导航栈里 → 直接从承载 Grid 摘掉；模态页才 PopModal。
-                var target = (Microsoft.Maui.Controls.Element?)null;
                 if (TargetOverlay is { } ov && ov.Parent is Grid og) { og.Children.Remove(ov); TargetOverlay = null; return; }
                 _ = Shell.Current.Navigation.PopModalAsync();
             });

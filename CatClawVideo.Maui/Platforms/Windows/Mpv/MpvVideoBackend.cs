@@ -368,8 +368,6 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
     private bool _firstFrameLogged;
     private int _lastRenderRc;
 
-    private double _lastDisplayHzGuess;
-    private int _hzStableTicks;
 
     private long _lastStateMs;
     private CatClawVideo.Maui.Controls.VideoPlayerState _lastReportedState;

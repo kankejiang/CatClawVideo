@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -1342,9 +1342,6 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
             ? "Guard 解密服务监听已启动（18481 → 外置 Android 桥）"
             : "Guard 解密服务监听已启动（18481 → guest 内解密）");
     }
-
-    /// <summary>Guard 解密服务的监听引用（Dispose 时停）。</summary>
-    private TcpListener? _guardSvcListener;
 
     /// <summary>Guard 监听启动标记（0=未起，1=已起）：HandshakeAsync 每次新桥都跑，监听只起一次。</summary>
     private int _guardSvcStarted;

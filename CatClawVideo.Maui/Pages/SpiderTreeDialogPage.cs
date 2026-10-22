@@ -1,4 +1,4 @@
-﻿using CatClawVideo.Maui.Services;
+using CatClawVideo.Maui.Services;
 
 namespace CatClawVideo.Maui.Pages;
 
@@ -25,8 +25,12 @@ public partial class SpiderTreeDialogPage : ContentPage, IRemoteKeyHandler
     // 而「默认用户数据目录落在 exe 同级、装到 Program Files 后不可写」正是初始化失败的常见原因。
     private Platforms.Windows.TreeWebView2? _host;
 #endif
+    // Windows 走原生 WebView2（_host），_web/_loaded 只在 Android/iOS 的 MAUI WebView 分支里读写；
+    // 单框架编译时 Windows 下就变成"赋值但不读" → 平台条件字段，抑制这两个警告。
+#pragma warning disable CS0414, CS0169
     private WebView _web = null!;
     private bool _loaded;
+#pragma warning restore CS0414, CS0169
     private string _html = "";
 
     /// <summary>
