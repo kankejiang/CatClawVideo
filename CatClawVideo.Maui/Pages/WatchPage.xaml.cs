@@ -1005,7 +1005,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
         var raw = Player.Source?.ToString() ?? "";
         if (raw.Length == 0)
         {
-            await DisplayAlert("投屏", "还没有可投的地址，先起播再试。", "好");
+            await DisplayAlertAsync("投屏", "还没有可投的地址，先起播再试。", "好");
             return;
         }
 
@@ -1024,7 +1024,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
 #endif
         if (devices.Count == 0)
         {
-            await DisplayAlert("投屏", "没找到 DLNA 接收端。\n确认电视与本设备在同一局域网、且已开启 DLNA / 多屏互动。", "好");
+            await DisplayAlertAsync("投屏", "没找到 DLNA 接收端。\n确认电视与本设备在同一局域网、且已开启 DLNA / 多屏互动。", "好");
             return;
         }
 
@@ -1040,7 +1040,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             baseHint.Length > 0 ? CatClawVideo.Core.Services.Dlna.BuildCastUrl(raw, Player.Headers, baseHint) : raw,
             Title, Player.Headers, (long)Player.Position.TotalMilliseconds);
         var (ok, err) = await CatClawVideo.Core.Services.Dlna.CastAsync(devices[idx], target, CastHttp);
-        await DisplayAlert(ok ? "已投屏" : "投屏失败", ok ? devices[idx].Name : err, "好");
+        await DisplayAlertAsync(ok ? "已投屏" : "投屏失败", ok ? devices[idx].Name : err, "好");
     }
 
     private async Task ShowExternalPlayerSheetAsync()

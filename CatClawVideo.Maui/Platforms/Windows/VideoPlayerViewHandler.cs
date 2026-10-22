@@ -365,8 +365,8 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         }
         _mpe!.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
         VirtualView?.RaiseMediaFailed($"播放失败: {reason}");
-        if (!string.IsNullOrEmpty(url))
-            SetSourceMpe(VirtualView, url, headers);
+        if (!string.IsNullOrEmpty(url) && VirtualView is { } vv)
+            SetSourceMpe(vv, url, headers);   // VirtualView 为空 = 页面已销毁，别再喂地址
     }
 
     /// <summary>传统路径（原 SetSource 本体）：MF 硬解 / FFmpegInteropX。</summary>

@@ -553,9 +553,9 @@ public static class SpiderUiHost
             Opacity = 0,
         };
         root.Children.Add(tip);
-        await tip.FadeTo(1, 120);
+        await tip.FadeToAsync(1, 120);
         await Task.Delay(1900);
-        await tip.FadeTo(0, 260);
+        await tip.FadeToAsync(0, 260);
         root.Children.Remove(tip);
     }
 

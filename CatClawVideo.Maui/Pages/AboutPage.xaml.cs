@@ -66,7 +66,7 @@ public partial class AboutPage : ContentPage
     private void OnUpdateCheckCompleted(UpdateCheckResult result) => ShowUpdateDialog(result);
 
     private async void OnUpdateCheckFailed(string message)
-        => await DisplayAlert("检查更新", message, "好的");
+        => await DisplayAlertAsync("检查更新", message, "好的");
 
     private void ShowUpdateDialog(UpdateCheckResult result)
     {
@@ -90,7 +90,7 @@ public partial class AboutPage : ContentPage
 
         UpdateOverlay.Opacity = 0;
         UpdateOverlay.IsVisible = true;
-        _ = UpdateOverlay.FadeTo(1, 140, Easing.CubicOut);
+        _ = UpdateOverlay.FadeToAsync(1, 140, Easing.CubicOut);
     }
 
     private async void OnUpdatePrimaryTapped(object? sender, TappedEventArgs e)

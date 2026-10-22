@@ -361,7 +361,7 @@ public unsafe class MpvRenderControl : ContentControl
         }
     }
 
-    private void OnRendering(object sender, object e)
+    private void OnRendering(object? sender, object e)
     {
         if (_renderBroken || _paintingStopped) { CompositionTarget.Rendering -= OnRendering; return; }
         var args = (RenderingEventArgs)e;

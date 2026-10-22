@@ -320,13 +320,6 @@ public class DownloadManager : IDisposable
     /// <summary>当前下载目录</summary>
     public string DownloadFolderPath => GetDownloadFolderPath();
 
-    /// <summary>保存下载目录设置</summary>
-    public void SetDownloadFolderPath(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return;
-        Preferences.Default.Set(PrefKey, path.TrimEnd('/', '\\'));
-    }
-
     // ═══════════════════════════════════════════════════════
     // 任务创建
     // ═══════════════════════════════════════════════════════

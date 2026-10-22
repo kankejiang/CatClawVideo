@@ -1251,7 +1251,7 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     /// </summary>
     private async Task GuardSvcLoopAsync(CancellationToken ct)
     {
-        TcpListener listener = null;
+        TcpListener? listener = null;
         try
         {
             listener = new TcpListener(System.Net.IPAddress.Loopback, 18481);

@@ -963,7 +963,7 @@ public partial class HomePage : ContentView, ITabView, IRemoteKeyHandler
     private async Task FadeOutColdStartOverlayAsync()
     {
         if (!ColdStartOverlay.IsVisible) return;
-        await ColdStartOverlay.FadeTo(0, 350, Easing.CubicOut);
+        await ColdStartOverlay.FadeToAsync(0, 350, Easing.CubicOut);
         ColdStartOverlay.IsVisible = false;
     }
 

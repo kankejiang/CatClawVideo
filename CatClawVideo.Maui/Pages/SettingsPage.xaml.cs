@@ -422,7 +422,8 @@ public partial class SettingsPage : ContentView, ITabView, IRemoteKeyHandler
             if (Core.Services.Doh.Selected is { } ep && Core.Services.Doh.Endpoints.Count > 1)
             {
                 var names = Core.Services.Doh.Endpoints.Select(x => x.Name).ToArray();
-                var pick = await HostPage()?.DisplayActionSheetAsync("选哪个 DoH 服务商", "取消", null, names);
+                var host = HostPage();
+                var pick = host is null ? null : await host.DisplayActionSheetAsync("选哪个 DoH 服务商", "取消", null, names);
                 var idx = Array.IndexOf(names, pick);
                 if (idx >= 0)
                 {
