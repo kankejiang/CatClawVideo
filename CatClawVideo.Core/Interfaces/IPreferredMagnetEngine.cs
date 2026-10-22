@@ -45,6 +45,10 @@ public interface IPreferredMagnetEngine
 
     /// <summary>停止当前任务</summary>
     void Stop();
+
+    /// <summary>最近一次失败原因（可选）。引擎的失败契约是「返回 null」，真实病因只进日志；
+    /// 上层要给人看的文案时读它。默认 null = 该引擎不上报。</summary>
+    string? LastFailureReason => null;
 }
 
 /// <summary>

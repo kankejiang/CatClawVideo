@@ -29,6 +29,9 @@ public sealed class QemuMagnetEngine : IPreferredMagnetEngine, IPlaybackSessionL
 
     public bool IsBusy => _engine.IsBusy;
 
+    /// <summary>引擎自己的失败原因（VM 没起来 / 回连失败 / 45s 不落盘 / 真无源）。</summary>
+    public string? LastFailureReason => _engine.LastFailureReason;
+
     public Task<bool> EnsureReadyAsync() => _engine.EnsureReadyAsync();
 
     public async Task<List<MagnetFile>?> ListFilesAsync(string magnet, string? preferName = null,

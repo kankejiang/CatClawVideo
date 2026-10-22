@@ -85,9 +85,21 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
             _log?.Invoke($"[准入] {site.Key}.home 返回宿主准入占位（hostAdmission=pending）");
             throw new SiteHostPendingException(site.Name);
         }
-        _log?.Invoke($"[解析] {site.Key}.home → {raw.Length}B → 分类 {cats.Count} 个");
+        // homeContent 的 list 字段 = 站点推荐（TVBox 首页「站点推荐」语义）。与分类同一次
+        // 请求拿到，顺手解析缓存，GetHomeRecommendAsync 直接读，不再打网络。
+        try { _homeRecommend[site.Key] = SpiderJsonParser.ParseItems(raw, site.Key); }
+        catch { _homeRecommend[site.Key] = []; }
+        _log?.Invoke($"[解析] {site.Key}.home → {raw.Length}B → 分类 {cats.Count} 个"
+                     + $"，推荐 {(_homeRecommend.TryGetValue(site.Key, out var rec) ? rec.Count : 0)} 条");
         return cats;
     }
+
+    /// <summary>站点推荐缓存（site.Key → homeContent.list 解析结果；随会话驻留）。</summary>
+    private readonly Dictionary<string, List<VodItem>> _homeRecommend = new(StringComparer.Ordinal);
+
+    /// <summary>站点推荐（homeContent.list；TVBox 首页语义）。拉过分类就有值，未拉过/无 list 为空。</summary>
+    public Task<List<VodItem>> GetHomeRecommendAsync(VodSiteInfo site, CancellationToken ct = default) =>
+        Task.FromResult(_homeRecommend.TryGetValue(site.Key, out var v) ? v : []);
 
     public async Task<List<VodItem>> GetItemsAsync(VodSiteInfo site, VodCategory category, int page = 1,
         IReadOnlyDictionary<string, string>? filter = null, CancellationToken ct = default)
@@ -130,7 +142,14 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
         List<VodPlaySource> sources;
         try
         {
-            sources = SpiderJsonParser.ParsePlaySources(await rt.DetailContentAsync(site, item.Id, ct));
+            var rawDetail = await rt.DetailContentAsync(site, item.Id, ct);
+            // ★ 诊断（2026-10-11）：6V 从「站点推荐」进入时播放源退化成 1 条兜底，
+            //   而同一份 detailContent 用协议直连返回 5 条线路 —— 需要看清 app 实际拿到的字节。
+            _log?.Invoke($"[播放源] {site.Key}.detail({item.Id}) → {rawDetail.Length}B "
+                + $"head={(rawDetail.Length > 200 ? rawDetail[..200] : rawDetail)}");
+            sources = SpiderJsonParser.ParsePlaySources(rawDetail);
+            _log?.Invoke($"[播放源] {site.Key} → 线路 {sources.Count} 条"
+                + (sources.Count > 0 ? $"，首条 flag={sources[0].Name} 集数={sources[0].Episodes.Count} url={sources[0].Episodes[0].Url?[..Math.Min(70, sources[0].Episodes[0].Url?.Length ?? 0)]}" : "（将走兜底 Url=item.Id）"));
         }
         catch (Exception ex) when (IsDriveConfigEntry(site, item))
         {
@@ -147,15 +166,14 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
                 Episodes = [new VodEpisode { Name = item.Title, Url = item.Id }],
             });
         }
-
         // ★ 线路排序（2026-10-19 实测）：站点给的首条常常是「夸克原画 / VIP」这类大文件直连流 ——
         //   例：1.21GB/23分32秒 ≈ 6.9Mbps，经本地代理经常给不到 ⇒ 表现为"播十几二十秒必卡、进度条不走"。
         //   这里做**稳定重排**：非原画/VIP 优先，同组内保持站点原顺序；用户在「切换线路」里仍可手动选原画。
         var ordered = sources
-            .Select((s, i) => (s, i))
-            .OrderBy(x => IsHeavyLine(x.s.Name) ? 1 : 0)
+            .Select((s2, i) => (s2, i))
+            .OrderBy(x => IsHeavyLine(x.s2.Name) ? 1 : 0)
             .ThenBy(x => x.i)
-            .Select(x => x.s)
+            .Select(x => x.s2)
             .ToList();
         if (ordered.Count > 1 && !ReferenceEquals(ordered[0], sources[0]))
             _log?.Invoke($"[线路] 已重排：首条 {sources[0].Name} → {ordered[0].Name}（原画/VIP 不再默认优先）");
@@ -236,13 +254,13 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
         if (IsHtmlConfigPage(episode.Url ?? ""))
             return new PlayRequest { Title = episode.Name, Url = episode.Url, IsHtmlPage = true };
 
-        // ★ 磁力系必须先于 playerContent 判定（对齐 TVBox SourceViewModel.checkThunder）：
+        // ★ 磁力系必须先于 playerContent 判定（对齐 TVBox SourceViewModel.checkThunder:624-660）：
         //   TVBox 在 **detailContent 阶段**就把磁力集换成引擎的文件列表，之后每集 url 已是本地流地址，
         //   所以它永远不会对磁力调 playerContent。我们保留磁力集原样，就必须在这里补一道。
-        //   ⚠ 实测（2026-10-11）踩过的坑：把判定放在 playerContent **之后**时，磁力集拿到的是垃圾 ——
+        //   ⚠ 实测（2026-10-11）踩过的坑：判定若放在 playerContent **之后**，磁力集拿到的是垃圾 ——
         //     🔋6V┆磁力 → "https%3A%2F%2Ftr-rh-zhuqiy.dgj055.icu%2Fannounce\">01-04….mp4"（tracker+文件名）
         //     🧲荐片┆磁力 → "564655"（一个纯 ID）
-        //   这两个都既不是磁力也不是 URL，TryOpenBtAsync 检查 play.Url 时全部落空 →
+        //   两者既不是磁力也不是 URL，TryOpenBtAsync 查 play.Url 时全落空 →
         //   最终落到「不是完整网址（相对路径或缺少协议头）」。
         if (IsThunderUrl(episode.Url ?? ""))
         {
@@ -324,7 +342,18 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
 
         // （danmaku 钩子已在上面统一处理：提取播放地址 + 幂等触发网盘配置对话框）
 
-        return await TvBoxPlayPipeline.ResolveAsync(site, play, episode.Flag ?? "", _sniffer, ct);
+        var final = await TvBoxPlayPipeline.ResolveAsync(site, play, episode.Flag ?? "", _sniffer, ct);
+        // 出 provider 前的最后一道：地址必须能喂播放器。站点回落链会把 vod_id／相对路径／内嵌 JSON
+        // 原样当地址交上来，播放器只会抛 "Invalid URI: The format of the URI could not be determined."
+        // ——把「这一条压根没给可播地址」盖成播放器故障（2026-09-30 磁力链路报告 T3）。
+        // 判据与播放页共用 PlayAddress（一处规则、离线台架可断言）；抛 NotSupportedException
+        // 由播放页原样显示（它已按「协议给了原因就别喂播放器」处理）。
+        if (!Services.PlayAddress.IsPlayable(final.Url, out var why))
+            throw new NotSupportedException(
+                $"「{site.Name}」这条集没有可播地址：{why}"
+                + $"（拿到的是「{Services.PlayAddress.Brief(final.Url)}」）。"
+                + (final.Message.Length > 0 ? " 站点说明：" + final.Message : ""));
+        return final;
     }
 
     /// <summary>
@@ -360,8 +389,17 @@ public class SpiderVodProvider : IVodSourceProvider, IActionVodSourceProvider
         if (engine is null || !engine.IsReady)
             throw new NotSupportedException("磁力播放需要迅雷引擎，当前不可用；请确认迅雷运行时已就绪");
 
-        var opened = await engine.TryOpenAsync(url, episode.Name, ct)
-            ?? throw new NotSupportedException("迅雷无法解析该磁力链接（无可用资源或资源不存在）");
+        var opened = await engine.TryOpenAsync(url, episode.Name, ct);
+        if (opened is null)
+        {
+            // 原因必须透出来：VM 没起来 / harness 没回连 / 种子 45s 不落盘 / 真的无源，
+            // 对用户的处置完全不同（报告 §一 就是被一句「资源不存在」糊过去的）。
+            // 失败原因经接口透出（Qemu 适配器 → Inner；Maui 侧 ChainedMagnetEngine 各自 override）
+            var why = ((CatClawVideo.Core.Interfaces.IPreferredMagnetEngine)engine).LastFailureReason;
+            throw new NotSupportedException(why is { Length: > 0 }
+                ? $"磁力播放失败：{why}"
+                : "迅雷无法解析该磁力链接（无可用资源或资源不存在）");
+        }
 
         // 展示名取**种子内真实文件名**而非站点给的打包名：磁力站的起播名往往是
         // 「第四季01-03-1080p」这种打包描述（磁力 dn），看不出正在播哪个文件；
