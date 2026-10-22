@@ -16,14 +16,16 @@ public partial class LiveSourcePage : ContentPage
 
     public LiveSourcePage(LiveSourceService source)
     {
-        Services.BtFileLog.Write($"[livesource] 构造开始 source={(source is null ? "NULL" : "ok")}");
+        // ★ 第一句就赋值：CS8618 的流分析把「之前任何可能抛异常的调用」也算作一条未赋值退出路径，
+        //   所以放在日志/InitializeComponent 之后仍会报"退出构造函数时字段可能为 null"。
+        _source = source;
+        Services.BtFileLog.Write($"[livesource] 构造开始 source=(ok)");
         InitializeComponent();
         Services.BtFileLog.Write("[livesource] InitializeComponent 完成");
 #if ANDROID
         // Edge-to-Edge：推入式页面必须自己补顶部安全区，否则顶栏压状态栏（同 SourceConfigPage）
         SafeAreaHelper.ApplyPageTopInset(this);
 #endif
-        _source = source;
     }
 
     protected override void OnAppearing()

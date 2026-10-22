@@ -27,7 +27,7 @@ public sealed class IconButton : ContentView
     /// 遥控器焦点态（亮紫描边 + 微放大，与全应用同一套焦点语言）。
     /// 由宿主在焦点移动时设置 —— 按钮本身不参与原生焦点系统（见 RemoteKeyRouter 的说明）。
     /// </summary>
-    public bool IsFocused
+    public new bool IsFocused
     {
         get => _focused;
         set

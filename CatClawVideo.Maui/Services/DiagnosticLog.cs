@@ -25,7 +25,7 @@ namespace CatClawVideo.Maui.Services;
 /// <item><b>轮转</b>：单文件超过 <see cref="MaxFileBytes"/> 后转存 <c>debug.1.log</c>（只留一份），
 /// 避免长时间开启把磁盘写满。</item>
 /// </list></para>
-/// </remarks>
+/// </summary>
 public sealed partial class DiagnosticLog : ILogService
 {
     /// <summary>开关的持久化键（Preferences）</summary>

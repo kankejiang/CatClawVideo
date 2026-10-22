@@ -1362,6 +1362,7 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     /// <c>桥上行未匹配响应 id=536: {"result":"loaded"}</c>，站点其实早已加载成功却拿不到结果；
     /// 而恰好在超时边界抵达的 id=595（内容 <c>{"list":[],...}</c>）也被丢掉——
     /// 这正是「数据源加载出空 list」的直接原因，与爬虫本身返回空无关。
+    /// </para>
     /// </summary>
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _lateResponses = new();
 
@@ -1803,7 +1804,6 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     }
 
     /// <summary>常驻读桥输出（ART guest 的 socket 流）：按 id 分发响应、按 ev 分发 UI 事件。</summary>
-    /// <summary>
     // ═══════════ 桥内聚合搜索（searchall，2026-10-11）═══════════
     // 一个 op 进桥，桥内并发跑全部站点 searchContent，逐站流式回推；宿主只剩一个请求状态机。
     private readonly ConcurrentDictionary<int, Func<JsonObject, Task>> _batchHandlers = new();
@@ -1877,7 +1877,7 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
         finally { _batchHandlers.TryRemove(id, out _); }
     }
 
-    /// 主桥读循环。多桥（2026-10-04）时副桥走 <see cref="ReadLoopAsync(StreamReader,int,Action{int}?)"/>，
+    /// <summary>主桥读循环。多桥（2026-10-04）时副桥走 <see cref="ReadLoopAsync(StreamReader,int,Action{int}?)"/>，
     /// 那条路径在读完时只丢该桥槽位（<c>onBridgeLost</c>），不会触发 <see cref="FailAllPending"/>
     /// —— 主桥与其它副桥都不受影响，即用户要的「一个桥崩了其他桥替补」。
     /// </summary>
@@ -2939,7 +2939,6 @@ Log($"proxy 隧道：{siteKey} do={query.GetValueOrDefault("do")} → {(int)resp
         }
     }
 
-    /// <summary>
     /// <summary>下载 spider jar 到 <paramref name="rawPath"/>（订阅里常见「伪装成 jpg」的走私）。</summary>
     private async Task FetchRawJarAsync(string rawPath, string jarUrl, string? expectMd5, CancellationToken ct)
     {

@@ -829,7 +829,6 @@ public partial class HomePage : ContentView, ITabView, IRemoteKeyHandler
 #endif
     }
 
-    /// <summary>
     /// <summary>打开数据目录（排障用：看日志/镜像/缓存，或手动清理腾空间）。</summary>
     private void OpenDataDir()
     {

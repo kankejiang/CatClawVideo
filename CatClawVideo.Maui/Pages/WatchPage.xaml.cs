@@ -1357,7 +1357,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
         ApplyPlayerHeight();
     }
 
-    /// <summary>简介清洗：HTML 实体解码 + &nbsp; 空段/连续空白折叠为单空格</summary>
+    /// <summary>简介清洗：HTML 实体解码 + <c>&amp;nbsp;</c> 空段/连续空白折叠为单空格</summary>
     private static string CleanDesc(string text)
     {
         var decoded = System.Net.WebUtility.HtmlDecode(text);
