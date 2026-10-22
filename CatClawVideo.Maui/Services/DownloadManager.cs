@@ -542,17 +542,6 @@ public class DownloadManager : IDisposable
         return "bt-download";
     }
 
-    /// <summary>目标目录已存在时追加序号（BT 任务同名目录不覆盖）</summary>
-    private static string GetUniqueDirPath(string path)
-    {
-        if (!Directory.Exists(path)) return path;
-        for (int i = 1; ; i++)
-        {
-            var candidate = $"{path} ({i})";
-            if (!Directory.Exists(candidate)) return candidate;
-        }
-    }
-
     private async Task RunAsync(DownloadTaskItem task)
     {
         var cts = new CancellationTokenSource();
@@ -667,13 +656,22 @@ public class DownloadManager : IDisposable
                     if (lastTick != 0 && now - lastTick < 500) return;
 
                     string? speedText = null;
+                    long? bpsSample = null;
                     if (lastTick != 0)
                     {
                         var bps = (long)((done - lastBytes) / Math.Max((now - lastTick) / 1000.0, 0.001));
                         speedText = DownloadTaskItem.FormatBytes(bps) + "/s";
+                        bpsSample = bps;
                     }
                     lastTick = now; lastBytes = done;
-                    UpdateTask(task, t => { t.TotalBytes = total; t.DownloadedBytes = done; if (speedText != null) t.SpeedText = speedText; });
+                    // ★ 2026-10-22：速度采样接通 —— 此前 PushSpeedSample 全仓无调用方，
+                    //   下载页 SpeedGraphView 绑定的 SpeedHistory 永远是空数组（速度图恒空）。
+                    UpdateTask(task, t =>
+                    {
+                        t.TotalBytes = total; t.DownloadedBytes = done;
+                        if (speedText != null) t.SpeedText = speedText;
+                        if (bpsSample is { } b) t.PushSpeedSample(b);   // 采样挂在任务项上（速度图绑的就是它）
+                    });
                 },
                 ct).ConfigureAwait(false);
         }
@@ -832,10 +830,6 @@ public class DownloadManager : IDisposable
             TasksChanged?.Invoke();
         });
     }
-
-    /// <summary>把任务列表序列化落盘（投递主线程执行，保证内存状态已应用）。
-    /// 关键状态变更路径请直接调用 <see cref="SaveTasks"/>（已在主线程派发内），避免二次排队。</summary>
-    private void SaveTasksOnMainThread() => MainThread.BeginInvokeOnMainThread(SaveTasks);
 
     private void UpdateTask(DownloadTaskItem task, Action<DownloadTaskItem> apply)
     {

@@ -170,27 +170,8 @@
 
                 <!-- ═══ Tab4 文件 ═══ -->
                 <VerticalStackLayout x:Name="Panel4" Spacing="10" IsVisible="False">
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                        <Label Grid.Column="0" Text="文件名" FontSize="12" TextColor="{DynamicResource TextHintColor}" />
-                        <Label Grid.Column="1" Text="%" FontSize="12" WidthRequest="64"
-                               HorizontalTextAlignment="End" TextColor="{DynamicResource TextHintColor}" />
-                        <Label Grid.Column="2" Text="大小" FontSize="12" WidthRequest="96"
-                               HorizontalTextAlignment="End" TextColor="{DynamicResource TextHintColor}" />
-                    </Grid>
-                    <VerticalStackLayout x:Name="FileListHost" Spacing="2" />
-                    <HorizontalStackLayout Spacing="8">
-                        <Button Text="全选" FontSize="11.5" HeightRequest="30" CornerRadius="8" Padding="12,0"
-                                BackgroundColor="{DynamicResource ChipInactiveColor}"
-                                TextColor="{DynamicResource TextPrimaryColor}" Clicked="OnSelectAllClicked" />
-                        <Button Text="全不选" FontSize="11.5" HeightRequest="30" CornerRadius="8" Padding="12,0"
-                                BackgroundColor="{DynamicResource ChipInactiveColor}"
-                                TextColor="{DynamicResource TextPrimaryColor}" Clicked="OnSelectNoneClicked" />
-                        <Button Text="反选" FontSize="11.5" HeightRequest="30" CornerRadius="8" Padding="12,0"
-                                BackgroundColor="{DynamicResource ChipInactiveColor}"
-                                TextColor="{DynamicResource TextPrimaryColor}" Clicked="OnInvertSelectionClicked" />
-                    </HorizontalStackLayout>
-                    <Label x:Name="FileSelectionSummary" FontSize="12" HorizontalOptions="End"
-                           TextColor="{DynamicResource TextHintColor}" />
+                    <Label Text="内置 BT 引擎已移除（2026-09-16）：逐文件勾选不可用 —— 磁力任务由迅雷引擎整体下载，宿主拿不到分片与逐文件进度。"
+                           FontSize="12" TextColor="{DynamicResource TextHintColor}" LineBreakMode="WordWrap" />
                 </VerticalStackLayout>
 
                 <Label x:Name="HintLabel" FontSize="12" TextColor="{DynamicResource PrimaryColor}" />
