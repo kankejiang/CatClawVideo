@@ -120,10 +120,6 @@ public class CatClawSourceWebRules
 
     // ═══ 详情 ═══
 
-    /// <summary>详情标题正则（捕获组：title；缺省用列表 title）</summary>
-    [JsonPropertyName("detailTitle")]
-    public string? DetailTitle { get; set; }
-
     /// <summary>在线播放入口正则（捕获组：url / name 可选；url 为播放页相对/绝对地址）</summary>
     [JsonPropertyName("detailPlay")]
     public string? DetailPlay { get; set; }

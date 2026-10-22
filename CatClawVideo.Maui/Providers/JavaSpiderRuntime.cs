@@ -331,8 +331,6 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     public ThunderMergeConfig? ThunderMerge { get; set; }
 
     /// <summary>合并 initrd 文件名（与 <c>QemuArtGuest.MergedInitrdName</c> 同约定）。</summary>
-    public const string ThunderMergeInitrdName = "art_initrd_merged.gz";
-
     /// <summary>x86 合并磁力的门探测：initrd 已由 build_bootimg_inject.py 注入迅雷资产
     /// （ARM harness + qemu-aarch64-static + 引擎库 + init 迅雷段），文件在即磁力可用。</summary>
     public const string X86ThunderCapableInitrdName = @"x86guest\art_initrd_x64.gz";
@@ -344,40 +342,8 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     /// 文件在即磁力可用——这只是**必要条件**：init 里有没有迅雷段、harness 起不起得来，
     /// 由 <c>QemuGuestEngine</c> 等 harness 回连（180s）判，那才是运行时判据。</para>
     /// </summary>
-    public bool CanProvideThunderVm =>
-        ThunderMerge is not null &&
-        File.Exists(Path.Combine(ArtRuntimeDir, _guestInitrdFile ?? X86ThunderCapableInitrdName));
-
-    /// <summary>给迅雷引擎（<c>QemuGuestEngine</c> 外部 VM 模式）提供租约：确保 ART VM（含
-    /// 迅雷段）起来并返回租约；不可用/起不来返回 null（引擎回落自起 VM 模式）。</summary>
-    public async Task<CatClaw.Qemu.QemuArtGuest.ThunderLease?> EnsureThunderVmAsync(
-        CancellationToken ct = default)
-    {
-        if (!CanProvideThunderVm) return null;
-        CatClaw.Qemu.QemuArtGuest art;
-        lock (_artCreateLock) { _art ??= CreateArtGuest(); art = _art; }
-        // VM 已按「纯桥」配置在跑：磁力与桥必须同 VM（2026-09-29 用户定案，杜绝第二台 QEMU）
-        // ——重启为合并配置。桥会话随之重建（进行中的 jar 请求失败一次，站点下次点击即恢复；
-        // 网盘登录态在 guest tmpfs，会随 VM 重启丢一次登录）。
-        if (art.IsVmRunning && !art.ThunderMerged)
-        {
-            Log("合并迅雷：ART VM 正按纯桥配置运行 —— 重启为合并配置（磁力与桥同 VM，桥会话重建）");
-            Shutdown();
-            lock (_artCreateLock) { _art = CreateArtGuest(); art = _art; }
-        }
-        ApplyThunderMerge(art);
-        if (!await art.EnsureVmRunningAsync(ct).ConfigureAwait(false))
-        {
-            Log("合并迅雷：ART VM 起不来（详见上文 [art-vm] 日志）");
-            return null;
-        }
-        if (art.Lease is null) { Log("合并迅雷：VM 已起但租约未建（ThunderMerged 未生效？）"); return null; }
-        Log($"合并迅雷：外部 VM 就绪（媒体口 {art.Lease.MediaPort}，harness 回连宿主控制口 {ThunderMerge!.ControlPort}）");
-        return art.Lease;
-    }
-
     /// <summary>把合并配置灌进 art（幂等；<see cref="CreateArtGuest"/> 与
-    /// <see cref="EnsureThunderVmAsync"/> 共用——后者兜住「_art 建于配置注入之前」）。</summary>
+    /// 迅雷外部 VM 那条路径共用（那条路径已随暖机代码移除）。</summary>
     private void ApplyThunderMerge(CatClaw.Qemu.QemuArtGuest art)
     {
         if (ThunderMerge is null) return;
@@ -403,12 +369,12 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
         // （跑在 Waydroid 的 ART 里，见 docs）。
         if (art.UsingExternalBridge)
             Log($"外部桥模式：不自起 QEMU，直连 {art.ExternalBridge}（Arch+Waydroid 链路）");
-        // ★ 出生即带合并配置（2026-10-03 修）：此前只有 EnsureThunderVmAsync（磁力预热时，~3s）
+        // ★ 出生即带合并配置（2026-10-03 修）：此前只有磁力预热那条路径（~3s）
         //   才注入合并配置，而桥自己 ~0.5s 就把 VM 用**纯桥配置**拉起来了 → 3s 后必然触发一次
         //   「重启为合并配置」：白丢一次 28s 的 ART 冷启动，还顺带清掉网盘登录态（guest tmpfs）。
         //   实测日志里这个重启每分钟来一次（17:56/17:59/18:01/18:03/18:04/18:05），期间 jar 源与
         //   网盘源全程不可用 —— 用户观感就是「看不了片子」。
-        //   （注释早就写着「CreateArtGuest 与 EnsureThunderVmAsync 共用」，但这里一直没调。）
+        //   （注释早就写着「与磁力预热共用」，但这里一直没调。）
         ApplyThunderMerge(art);
         return art;
     }
@@ -762,37 +728,6 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
         CallAsync(site, "liveContent", new JsonArray(url), ct);
 
     // ═══════════ 进程与调用 ═══════════
-
-    /// <summary>
-    /// 后台预热桥（启动后调用）：ART guest VM 冷启动要 5~11s，此前发生在**第一次 jar 站点
-    /// 调用**上——首选站点是 jar 源时，整段冷启动直接叠进「首页首载/切站」的等待里。
-    /// 放到启动后台跑（宿主侧对迅雷 VM 已有同款预热先例），用户浏览首页的时间里 VM 就绪。
-    /// <para>幂等：桥已就绪时零开销直接返回；失败静默（首次真实调用仍会懒启动重试）。
-    /// ⚠ 限时 75s：预热与用户调用在 <see cref="_bridgeGate"/> 上互斥，guest 冷启动最坏要
-    /// 数分钟（226MB initrd 解压 + ART 起 VM），不限时的话一次卡住的预热会把用户的第一次
-    /// 调用也堵在队列里到天荒地老（2026-09-26 实测：预热占道 243s，用户点播放 90s 超时）。</para>
-    /// </summary>
-    public async Task WarmUpAsync(CancellationToken ct = default)
-    {
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(75));
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            await EnsureBridgeAsync(cts.Token).ConfigureAwait(false);
-            Log($"桥预热完成（{sw.ElapsedMilliseconds}ms，ART guest）");
-            // 桥起来后顺手把常用站点的 jar 预加载掉（2026-10-04）。
-            // 为什么需要：实测搜索慢在 **load** 而不是搜索本身 ——
-            //   58 个站的 init 中位 441ms、合计 52.9s，且 step#10 是**逐站串行**推进（间隔 0.6~0.8s）；
-            //   而 searchContent 本身中位只有 373ms。
-            //   ⇒ 96 个站的「首次 load」就是搜索慢的全部原因。空闲时提前 load 好，搜索只剩搜索。
-            _ = Task.Run(() => PreloadSitesAsync(CancellationToken.None));
-        }
-        catch (Exception ex)
-        {
-            Log($"桥预热失败/放弃（不影响后续懒启动）: {ex.Message}");
-        }
-    }
 
     /// <summary>
     /// 「本轮预加载已让路」公告旗（2026-10-11 二修）：用户请求到来时置 1，只用于把
@@ -1808,75 +1743,11 @@ public class JavaSpiderRuntime : ISpiderRuntime, ISpiderProxyRuntime, ISpiderAct
     // 一个 op 进桥，桥内并发跑全部站点 searchContent，逐站流式回推；宿主只剩一个请求状态机。
     private readonly ConcurrentDictionary<int, Func<JsonObject, Task>> _batchHandlers = new();
 
-    /// <summary>桥侧是否支持聚合搜索（gb.dex 2026-10-11 之后）。默认 true——桥不支持时 BatchSearchAsync 返回负值，调用方回落。</summary>
+    /// <summary>桥侧是否支持聚合搜索（gb.dex 2026-10-11 之后）。默认 true——桥不支持时聚合搜索返回负值，调用方回落。</summary>
     public bool SupportsBatchSearch { get; set; } = true;
 
     /// <summary>站点已缓存的 jar 路径（未下载过返回 null）。聚合搜索需要它向桥提供 jar 位置。</summary>
-    public string? CachedJarPathOf(string siteKey)
-        => _convertedJars.TryGetValue(siteKey, out var p) && File.Exists(p) ? p : null;
-
     /// <summary>站点在桥内要加载的类名（classNameOf 的公开包装）。</summary>
-    public string ClassNameFor(string siteKey, VodSiteInfo site) => classNameOf(site);
-
-    /// <summary>
-    /// 桥内聚合搜索：kw 发给 sites 全部站点，每站完成即回调 onPartial（结果 JSON 原文）。
-    /// 返回完成站点数；桥不支持（旧 gb.dex）时返回 -1，调用方回落逐站路径。
-    /// </summary>
-    public async Task<int> BatchSearchAsync(string kw,
-        IReadOnlyList<(VodSiteInfo Site, string Jar, string ClassName, string? Ext)> sites,
-        Func<VodSiteInfo, string, Task> onPartial, CancellationToken ct)
-    {
-        await EnsureBridgeAsync(ct).ConfigureAwait(false);
-        var id = Interlocked.Increment(ref _id);
-        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _batchHandlers[id] = obj =>
-        {
-            if (obj["done"] is not null) { SupportsBatchSearch = true; tcs.TrySetResult(obj); return Task.CompletedTask; }
-            var siteKey = obj["site"]?.GetValue<string>() ?? "";
-            var result = obj["ok"]?.GetValue<bool>() == true ? obj["result"]?.GetValue<string>() ?? "{}" : "{}";
-            var site = sites.FirstOrDefault(x => x.Site.Key == siteKey).Site;
-            if (site is not null) return onPartial(site, result);
-            return Task.CompletedTask;
-        };
-        try
-        {
-            var arr = new JsonArray();
-            foreach (var s in sites)
-            {
-                var st = new JsonObject
-                {
-                    ["site"] = s.Site.Key,
-                    ["className"] = classNameOf(s.Site),
-                    ["jar"] = Path.GetFileName(s.Jar).Replace("raw-", "").Replace(".jar", ""),
-                    ["rawJar"] = s.Jar,
-                    ["ext"] = s.Ext ?? "",
-                };
-                arr.Add(st);
-            }
-            var req = new JsonObject
-            {
-                ["id"] = id,
-                ["op"] = "searchall",
-                ["kw"] = kw,
-                ["sites"] = arr,
-            };
-            // 写行协议（与 RoundTripAsync 相同的写法：主桥 stdin + 写锁）
-            var w = _stdin ?? throw new InvalidOperationException("桥未连接");
-            await _stdinLock.WaitAsync(ct).ConfigureAwait(false);
-            try { await w.WriteLineAsync(req.ToJsonString()).ConfigureAwait(false); await w.FlushAsync().ConfigureAwait(false); }
-            finally { _stdinLock.Release(); }
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(180));
-            var done = await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
-            return done["finished"]?.GetValue<int>() ?? -2;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return -3;   // 180s 硬顶超时：宿主自行回落或放弃
-        }
-        finally { _batchHandlers.TryRemove(id, out _); }
-    }
-
     /// <summary>主桥读循环。多桥（2026-10-04）时副桥走 <see cref="ReadLoopAsync(StreamReader,int,Action{int}?)"/>，
     /// 那条路径在读完时只丢该桥槽位（<c>onBridgeLost</c>），不会触发 <see cref="FailAllPending"/>
     /// —— 主桥与其它副桥都不受影响，即用户要的「一个桥崩了其他桥替补」。

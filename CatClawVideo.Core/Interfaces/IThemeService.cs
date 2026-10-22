@@ -15,7 +15,7 @@ public enum DarkModeSetting
 {
     Light = 0,
     Dark = 1,
-    FollowSystem = 2,
+    // FollowSystem 已删除：外观设置项已下线（主题锁死蓝+深色），历史存储值一律被覆盖。
 }
 
 /// <summary>主题服务抽象：主题色切换、深浅模式切换、资源字典刷新</summary>
@@ -28,7 +28,6 @@ public interface IThemeService
     DarkModeSetting DarkModeSetting { get; }
 
     /// <summary>所有可用主题</summary>
-    List<AppTheme> AvailableThemes { get; }
 
     /// <summary>切换主题色并持久化</summary>
     void SetTheme(AppTheme theme);

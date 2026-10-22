@@ -8,9 +8,6 @@ namespace CatClawVideo.Core.Interfaces;
 /// </summary>
 public interface IJsRuntimeService
 {
-    /// <summary>确保 Jint/Acornima 程序集已加载（幂等）</summary>
-    void EnsureLoaded();
-
     /// <summary>创建统一约束的 Jint Engine（递归上限 2000 + 超时控制）</summary>
     Engine CreateEngine(TimeSpan? timeout = null);
 }

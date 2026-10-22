@@ -64,3 +64,33 @@ dotnet build CatClawVideo.Maui\CatClawVideo.Maui.csproj -c Debug -f net11.0-andr
 ```
 
 证据文件：`%APPDATA%\CatClawVideo.debug\logs\bt.log` / `watch-debug.log`（换源、线路重排、拖拽区、日志轮转都有落盘）。
+
+## 六、收尾（第 6 轮补充）
+
+最后一轮把两份扫描报告里剩下的「0 调用方」公共成员清完，并把仍要保留的逐条写清理由：
+
+| 已删除 | 说明 |
+| --- | --- |
+| `PlaybackControlBar.FocusSeek` / `SeekBarView.TrackThickness` | 无调用方（焦点环由内部 OnFocus 画） |
+| `MpvRenderHost.GetBufferHandle` | 无调用方（日志直接用 `fb.GLFrameBufferHandle`） |
+| `DolbyVisionDetector.ProbeFile` / `Ascii` | 本地文件 DV 探测已无入口（在线走 `ProbeAsync`） |
+| `JavaSpiderRuntime.EnsureThunderVmAsync` / `CanProvideThunderVm` / `WarmUpAsync` / `BatchSearchAsync` / `CachedJarPathOf` / `ClassNameFor` / `ThunderMergeInitrdName` | 全部无调用方；聚合搜索实际走 `Core.SpiderBridgeClient.StartBatchSearchAsync` |
+| `DanmakuOverlay.FrameSeconds` / `WallCard.WallSection` / `IJsRuntimeService.EnsureLoaded` / `IThemeService.AvailableThemes` / `DarkModeSetting.FollowSystem` / `CatClawSourceWebRules.DetailTitle` | 0 引用（外观设置已下线、DTO 字段从未被读取） |
+| `Core.Providers.NullWebSniffer` + `MauiProgram` 的 `#else` 分支 | 项目只有 ANDROID/WINDOWS 两个 TFM ⇒ `#else` 永不编译；分支已换成 `#error` 明确表态 |
+
+明确**保留**（有意为之，不算死代码）：
+
+- `WebDavService.ListAllFilesAsync` 等 6 个公开辅助方法 —— 注释自述「留给整库扫描/外部调试」，属对外保留 API；
+- `TvBoxConfigStore.ApplyHostMap` —— hosts 镜像替换尚未接线（采集已做），保留待接线；
+- `LiveSourcePrefs.ShowNetSpeed` —— 注释明确「v1 未接入，保留」；
+- `CodecSupport.Enable` —— 解码器交付点的预留开关；
+- `MpvLib` 的 interop 结构与常量（约 20 个）—— 与 mpv C API 一一对应，删了下次对接要重抄。
+
+### 最终状态（证据）
+
+```
+Windows 全量重建 : 0 error / 112 warnings
+Android C# 编译  : 0 error（java.exe 打包阶段失败，属工具链，非代码）
+源码侧 CS0618 / CS0108 / CS8618 / CS1570 : 全为 0
+代码净变化       : 从清理开始算起 约 −11600 行（含删除文件）
+```

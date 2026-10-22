@@ -28,7 +28,6 @@ public class ThemeService : IThemeService
 
     public CoreAppTheme CurrentTheme => _currentTheme;
     public DarkModeSetting DarkModeSetting { get; private set; }
-    public List<CoreAppTheme> AvailableThemes => Enum.GetValues<CoreAppTheme>().ToList();
 
     public ThemeService()
     {

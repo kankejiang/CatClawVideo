@@ -281,9 +281,6 @@ public sealed class PlaybackControlBar : ContentView
         set => _seek.IsHighlighted = value;
     }
 
-    /// <summary>把焦点环画在进度轴上（供页面在方向键导航时调用）。</summary>
-    public void FocusSeek() => _seek.IsHighlighted = true;
-
     /// <summary>静音状态（页面可在换集/重开时回填，保证按钮文案与实际音量一致）。</summary>
     public bool IsMuted
     {

@@ -55,22 +55,6 @@ public static class DolbyVisionDetector
         }
     }
 
-    /// <summary>本地文件版（下载完成后的本地播放路径）。</summary>
-    public static bool ProbeFile(string path)
-    {
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var buf = new byte[768 * 1024];
-            var read = fs.Read(buf, 0, buf.Length);
-            return ContainsDolbyVisionBox(buf.AsSpan(0, read));
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     private static bool ContainsDolbyVisionBox(ReadOnlySpan<byte> data)
     {
         return IndexOf(data, "dvcc"u8) >= 0

@@ -16,7 +16,6 @@ public sealed class DanmakuOverlay : ContentView
 {
     private const double ScrollSpeed = 110;      // px/s，右滚/左滚
     private const double FixedSeconds = 4.0;     // 顶/底弹幕停留时长
-    private const double FrameSeconds = 1 / 30.0;
     private const int MaxOnScreen = 60;
 
     private readonly AbsoluteLayout _canvas = new();

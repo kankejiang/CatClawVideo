@@ -32,9 +32,6 @@ public sealed class SeekBarView : GraphicsView
     private double _dragRatio = double.NaN;
     private double _panBaseRatio;
 
-    /// <summary>轨道基础粗细（像素）；悬停/焦点时自动加粗。</summary>
-    public double TrackThickness { get; set; } = 6;
-
     public SeekBarView()
     {
         Drawable = _bar;

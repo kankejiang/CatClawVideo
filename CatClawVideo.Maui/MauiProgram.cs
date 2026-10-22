@@ -478,7 +478,7 @@ public static class MauiProgram
 #elif WINDOWS
         CatClawVideo.Core.Interfaces.IWebSniffer sniffer = new Platforms.Windows.WindowsWebSniffer();
 #else
-        CatClawVideo.Core.Interfaces.IWebSniffer sniffer = new CatClawVideo.Core.Providers.NullWebSniffer();
+#error 本项目只支持 ANDROID / WINDOWS 两个目标（NullWebSniffer 已删除）
 #endif
 
         var vodProvider = new CatClawVideo.Core.Providers.CompositeVodSourceProvider(            new IVodSourceProvider[]

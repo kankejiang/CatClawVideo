@@ -334,8 +334,6 @@ public unsafe class MpvRenderControl : ContentControl
         Ready?.Invoke(this, EventArgs.Empty);
     }
 
-    public int GetBufferHandle() => FrameBuffer?.GLFrameBufferHandle ?? 0;
-
     /// <summary>渲染链路失败后的降级通知（Handler 收到后回落 FFmpeg/MF 路径）。</summary>
     public event Action<string>? RenderFailed;
 
