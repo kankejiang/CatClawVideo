@@ -3507,7 +3507,11 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
         if (_locked) on = false;
         ControlBar.IsVisible = on;
         // ★ 左上角状态浮层与控件条同生共死（2026-10-18 用户要求：跟随底部播放控件的状态出现和消失）
+        // 状态浮层只在 Windows 有实现（WatchPage.Stats.cs 整个文件在 #if WINDOWS 内）→ 调用也要同条件，
+        // 否则 Android 目标编译报 CS0103（2026-10-22 清理时发现：Android 端长期是坏的）。
+#if WINDOWS
         SyncStatsOverlay(on);
+#endif
         // 中央大键与控件条播放键互斥：播放中不显示中央键（否则出现两个「暂停」）
         CenterPlayButton.IsVisible = on && !_playing;
     }
