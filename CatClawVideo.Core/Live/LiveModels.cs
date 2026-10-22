@@ -65,12 +65,6 @@ public class LiveChannelItem
     /// <summary>线路总数</summary>
     public int SourceNum => SourceUrls.Count;
 
-    /// <summary>该频道能否回看（由 canCurrentChannelCatchup 判定后写入）</summary>
-    public bool IncludeBack { get; set; }
-
-    /// <summary>是否有 catchup 配置</summary>
-    public bool HasCatchup => !string.IsNullOrEmpty(CatchupSource) || !string.IsNullOrEmpty(CatchupType);
-
     /// <summary>
     /// 频道级 catchup 配置对象（给 <see cref="LiveCatchup"/> 用）。
     /// <para>只有 <c>source</c> 非空才算「有配置」—— 与 TVBox <c>hasCatchupSource</c> 一致，
@@ -94,14 +88,6 @@ public class LiveChannelItem
         if (SourceNames.Count == 0) return "";
         if (SourceIndex < 0 || SourceIndex >= SourceNames.Count) SourceIndex = 0;
         return SourceNames[SourceIndex];
-    }
-
-    /// <summary>环形上一条线路</summary>
-    public void PreSource()
-    {
-        if (SourceNum == 0) return;
-        SourceIndex--;
-        if (SourceIndex < 0) SourceIndex = SourceNum - 1;
     }
 
     /// <summary>环形下一条线路</summary>

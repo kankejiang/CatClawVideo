@@ -92,7 +92,7 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
 
         // DV 日志：详细日志由 wait_event 的 LOG_MESSAGE 事件透出（见 EventPump）
 
-        // 插帧（Windows 独有，见 Services.InterpolationPrefs）：video-sync/interpolation 属初始化期选项，
+        // 插帧/超分均已整线移除（2026-10-19 用户决定）：video-sync/interpolation 属初始化期选项，
         // 起播前定案；读完偏好即落地，默认档不改变任何原有行为。
         ApplyInterpolation();
 
@@ -141,155 +141,15 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
     private static void BtLog(string msg) =>
         Maui.Services.BtFileLog.Write(msg);
 
-    /// <summary>
-    /// 插帧：把设置页选定的档位落地到 mpv（**Windows 独有**，安卓端 ExoPlayer 没有等价钩子）。
-    /// <para>① 平滑运动 = <c>video-sync=display-resample + interpolation + tscale=oversample</c>：
-    /// 时间维重采样出中间帧，开销极低。依赖渲染侧上报 swap 估出刷新率 ——
-    /// <see cref="OnRenderFrame"/> 每次渲染后都调了 <c>mpv_render_context_report_swap</c>，这条链是通的。</para>
-    /// <para>② 运动补偿 = 上面三条 + <c>vf=lavfi=[minterpolate=…mi_mode=mci]</c>：真光流插帧，CPU 重。</para>
-    /// <para>③ 关 = 恢复 mpv 默认（<c>video-sync=audio</c>，画面按原帧率输出）。</para>
-    /// </summary>
+    /// <summary>插帧已于 2026-10-19 整线移除：这里只保证 mpv 处于默认状态（不插帧），
+    /// 并把 hwdec 跟着 DV 结论设对（DV 源必须软解保 RPU，其余走零拷贝）。</summary>
     private void ApplyInterpolation()
     {
-        var mode = Services.InterpolationPrefs.Load();
-
-        // 防呆：DV 源在上层已被强制软解（hwdec=no，为了保住 RPU 做 tone-map），
-        // 再叠一层 CPU 光流插帧会把 5600 直接吃满、必然掉帧 —— 自动降级到「平滑运动」。
-        if (mode == Services.InterpolationMode.MotionCompensated && _dvSource)
-        {
-            BtLog("[mpv] DV 源 + 运动补偿 → 自动降级为「平滑运动」（软解已吃 CPU，再插帧必掉帧）");
-            mode = Services.InterpolationMode.Smooth;
-        }
-
-        switch (mode)
-        {
-            case Services.InterpolationMode.Smooth:
-                MpvLib.SetPropertyString(_mpv, "video-sync", "display-resample");
-                MpvLib.SetPropertyString(_mpv, "interpolation", "yes");
-                MpvLib.SetPropertyString(_mpv, "tscale", "oversample");
-                break;
-
-            case Services.InterpolationMode.Rife:
-                // 插帧/RIFE 已于 2026-10-19 整线移除（用户决定）：Load() 恒返回 Off，此分支不可达。
-                // 保留空分支只为兼容历史存档里的旧枚举值，不做任何事。
-                break;
-
-            case Services.InterpolationMode.MotionCompensated:
-                MpvLib.SetPropertyString(_mpv, "video-sync", "display-resample");
-                MpvLib.SetPropertyString(_mpv, "interpolation", "yes");
-                MpvLib.SetPropertyString(_mpv, "tscale", "oversample");
-                // mi_mode=mci 光流插帧 + aobmc 自适应重叠块补偿 + vsbmc 变尺寸块匹配：
-                // ffmpeg 里画质最好的一档；fps=60 是目标输出帧率（1080p 上 5600 跑得动）。
-                var target = Services.InterpTargetPrefs.Fps(Services.InterpTargetPrefs.Load());
-                MpvLib.SetPropertyString(_mpv, "vf",
-                    $"lavfi=[minterpolate=fps={target}:mi_mode=mci:mc_mode=aobmc:vsbmc=1]");
-                break;
-
-            default:
-                MpvLib.SetPropertyString(_mpv, "video-sync", "audio");
-                MpvLib.SetPropertyString(_mpv, "interpolation", "no");
-                break;
-        }
-        EffectiveInterpolation = mode;   // 实际生效档（重源保护可能已降级）——状态浮层读它
-
-        // ★ 硬解方式要跟着插帧走（2026-10-18 实测：est-vf-fps=23、实际 24fps ⇒ minterpolate 等于直通）：
-        //   minterpolate 是 **CPU 滤镜**，而 hwdec=auto 给的是 GPU 帧（d3d11va）——帧要先下载回内存，
-        //   互操作开销把滤镜拖垮。插帧档统一改 auto-copy（解码后立刻拷回内存，滤镜拿到的是内存帧），
-        //   关插帧时再用回零拷贝 auto。DV 源始终 no（保 RPU）。
-        if (!_dvSource && _mpv != IntPtr.Zero)
-        {
-            var wantHwdec = mode == Services.InterpolationMode.Off ? "auto" : "auto-copy";
-            MpvLib.SetPropertyString(_mpv, "hwdec", wantHwdec);
-            BtLog($"[mpv] 插帧={mode} → hwdec={wantHwdec}（CPU 滤镜需要内存帧；关插帧时用零拷贝）");
-        }
-        BtLog($"[mpv] 插帧={Services.InterpolationPrefs.Label(mode)}（{mode}）");
-
-        ApplyEnhance();
-    }
-
-    /// <summary>
-    /// 超分（**Windows 独有**）：仅用 mpv 内建的 gpu 缩放链，零下载、零额外依赖。
-    /// <para>mpv 默认 <c>--scale=bilinear</c> 偏软；这里换成 ewa_lanczossharp（Jinc 系，锐利且振铃可控）
-    /// + mitchell 降采样 + correct-downscaling/linear-downscaling（在**线性光**里缩放，避免暗部糊）。
-    /// 色度保持 bilinear：色度平面乱升只会放大色带、白花 GPU。</para>
-    /// <para>下一步（用户已认可）：接 Anime4K / NVIDIA Image Scaling 的 GLSL shader（都是开源现成轮子），
-    /// 走 <c>--glsl-shaders</c> —— 那才是真"超分"，这里先把零下载这档做出来。</para>
-    /// </summary>
-    /// <summary>拼 Anime4K shader 链（返回 null = 随包文件缺失）。mpv 的列表分隔符用 ':'，
-    /// 路径里的反斜杠统一成正斜杠（mpv 在 Windows 上对两者都认，但正斜杠更保险）。</summary>
-    private static string? BuildAnime4KChain()
-    {
-        try
-        {
-            var dir = System.IO.Path.Combine(AppContext.BaseDirectory, "shaders", "anime4k");
-            // 档位由「超分强度」决定：S/M/L（随包的 Anime4K v4.0 五档都在，先暴露这三档）
-            var tier = Services.EnhanceStrengthPrefs.Tier(Services.EnhanceStrengthPrefs.Load());
-            string[] files =
-            [
-                "Anime4K_Clamp_Highlights.glsl",
-                "Anime4K_AutoDownscalePre_x2.glsl",
-                $"Anime4K_Restore_CNN_{tier}.glsl",
-                $"Anime4K_Upscale_CNN_x2_{tier}.glsl",
-            ];
-            var parts = new List<string>();
-            foreach (var f in files)
-            {
-                var p = System.IO.Path.Combine(dir, f);
-                if (!System.IO.File.Exists(p)) return null;   // 缺一不可（链断了 mpv 会报错）
-                parts.Add(p.Replace('\\', '/'));
-            }
-            // ⚠ 分隔符必须是 ',' —— 2026-10-18 真机自测踩过：按 Anime4K 文档的 ':' 拼出来，
-            //   mpv 会把整串当成**一个文件名**（logs/mpv.log: "Cannot open file 'a.glsl:b.glsl:…'"），
-            //   四个 shader 一个都没加载。'=' 逗号才是 mpv 字符串列表的正规分隔符。
-            return string.Join(",", parts);
-        }
-        catch { return null; }
-    }
-
-    private void ApplyEnhance()
-    {
-        var mode = Services.EnhancePrefs.Load();
-        switch (mode)
-        {
-            case Services.EnhanceMode.Shaders:
-                // Anime4K v4.0（MIT）官方推荐链：Clamp_Highlights（防高光过曝）→ AutoDownscalePre_x2
-                // （内容已足够高时先降采样，省掉无意义的 x2）→ Restore_CNN_M（修线条）→ Upscale_CNN_x2_M（x2 升采样）。
-                // 缺文件（未随包/被删）时自动退回内建缩放，绝不把播放卡死。
-                var chain = BuildAnime4KChain();
-                if (chain is not null)
-                {
-                    // ⚠ glsl-shaders 是**列表型**属性：用 mpv_set_property_string 写会把整串当成
-                    //   一个文件名（2026-10-18 真机自测连踩 ':' 与 ',' 两次，mpv.log 均报
-                    //   "Cannot open file 'a.glsl,b.glsl,…'"）。必须走列表命令：先 clr 再逐个 append。
-                    MpvLib.Command(_mpv, "glsl-shaders-clr");
-                    foreach (var shaderFile in chain.Split(','))
-                        if (shaderFile.Length > 0) MpvLib.Command(_mpv, "glsl-shaders-append", shaderFile);
-                    MpvLib.SetPropertyString(_mpv, "scale", "ewa_lanczossharp");
-                    MpvLib.SetPropertyString(_mpv, "dscale", "mitchell");
-                    MpvLib.SetPropertyString(_mpv, "correct-downscaling", "yes");
-                    EffectiveEnhance = Services.EnhanceMode.Shaders;
-                    BtLog($"[mpv] 超分=Anime4K(M)（{chain}）");
-                    break;
-                }
-                EffectiveEnhance = Services.EnhanceMode.Builtin;
-                BtLog("[mpv] 超分=Anime4K 缺文件 → 退回内建缩放");
-                goto case Services.EnhanceMode.Builtin;
-
-            case Services.EnhanceMode.Builtin:
-                EffectiveEnhance = Services.EnhanceMode.Builtin;
-                MpvLib.SetPropertyString(_mpv, "scale", "ewa_lanczossharp");
-                MpvLib.SetPropertyString(_mpv, "dscale", "mitchell");
-                MpvLib.SetPropertyString(_mpv, "correct-downscaling", "yes");
-                MpvLib.SetPropertyString(_mpv, "linear-downscaling", "yes");
-                BtLog($"[mpv] 超分={Services.EnhancePrefs.Label(mode)}（scale=ewa_lanczossharp, dscale=mitchell, correct-downscaling=yes）");
-                break;
-
-            default:
-                EffectiveEnhance = Services.EnhanceMode.Off;
-                try { MpvLib.Command(_mpv, "glsl-shaders-clr"); } catch { }   // 关档也要清链，否则残留上一档
-                BtLog("[mpv] 超分=关（用 mpv 默认缩放，已清 shader 链）");
-                break;
-        }
+        var hwdec = _dvSource ? "no" : "auto";
+        MpvLib.SetPropertyString(_mpv, "video-sync", "audio");
+        MpvLib.SetPropertyString(_mpv, "interpolation", "no");
+        MpvLib.SetPropertyString(_mpv, "hwdec", hwdec);
+        BtLog($"[mpv] 插帧/超分均已移除 → video-sync=audio、interpolation=no、hwdec={hwdec}");
     }
 
     // ═══════════ 渲染 ═══════════
@@ -379,20 +239,6 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
     /// <summary>真实上屏帧率（约 2 秒滚动一次）：数的是 mpv 报告"有新帧要画"的次数，
     /// 也就是真正显示出来的不同帧 —— 插帧有没有生效，看它就够了。</summary>
     public double AchievedFps => _achievedFps;
-
-    /// <summary>把实测到的显示刷新率喂给 mpv（vo=libmpv 时它查不到，display-fps=0 会让
-    /// display-resample 失效）。外面用渲染循环的 frameDelta 测出来调它。</summary>
-    public void SetDisplayFpsOverride(double hz)
-    {
-        if (_mpv == IntPtr.Zero || hz < 20 || hz > 240) return;
-        try
-        {
-            MpvLib.SetPropertyString(_mpv, "display-fps-override",
-                hz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
-            BtLog($"[mpv] display-fps-override={hz:0.##}（vo=libmpv 查不到刷新率，按实测喂给它）");
-        }
-        catch { }
-    }
 
     /// <summary>诊断用：把 mpv 侧跟"插帧到底有没有生效"有关的原始值一次性读出来。</summary>
     public string DescribeFilters()
@@ -514,14 +360,6 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
     /// 夸克转码容器声明的比例常是错的（mpv: "Using container aspect ratio" → 21:9 被拉成 16:9
     /// 铺满无黑边）；读 video-params 的真实像素尺寸覆写，恢复标准上下黑边。幂等：值同不写。
     /// </summary>
-    /// <summary>本条源**实际生效**的插帧档（可能被重源保护改过）。
-    /// 状态浮层显示它而不是设置里的档位，避免"设置写运动补偿、实际跑平滑运动"这种不一致
-    /// （2026-10-18 自测：4K 源上浮层显示运动补偿，而保护已降级）。</summary>
-    public Services.InterpolationMode EffectiveInterpolation { get; private set; } = Services.InterpolationMode.Off;
-
-    /// <summary>本条源**实际生效**的超分档（重源保护会把它降成内建缩放）。浮层据此显示。</summary>
-    public Services.EnhanceMode EffectiveEnhance { get; private set; } = Services.EnhanceMode.Off;
-
     /// <summary>真出画标志：只有**真正解出视频帧**时 mpv 的 <c>video-params/dw|dh</c> 才有值。
     /// <para>2026-10-18 用它做 mpv 兜底的判据：夸克代理流上 mpv 会「成功打开」——
     /// 日志 <c>audio=playing, video=eof</c>、首帧渲染 rc=0 —— 但画面**全黑**（rc=0 只说明我们的
@@ -577,8 +415,7 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
             var dh = MpvLib.GetPropertyDouble(_mpv, "video-params/dh");
             if (dw > 0 && dh > 0)
             {
-                HasVideoFrame = true;   // ★ 出画判据（必须在下面的比例档早退之前）
-                ApplyHeavySourceGuard(dw, dh);   // ★ 4K 保护（见下）
+                HasVideoFrame = true;   // ★ 出画判据（必须在下面的比例档早退之前）// ★ 4K 保护（见下）
             }
             if (_aspectMode is not (VideoAspect.AspectFit or VideoAspect.Original)) return;
             if (dw <= 0 || dh <= 0) return;
@@ -594,50 +431,6 @@ public unsafe sealed class MpvVideoBackend : IVideoPlayerImplementation, IDispos
             if (TryParseAspect(cur, out var curValue) && Math.Abs(curValue - wantValue) < 0.002) return;
             MpvLib.SetPropertyString(_mpv, "video-aspect-override", want);
             BtLog($"[mpv] 强制按编码像素比例 letterbox: {want}（忽略容器声明 {cur ?? "无"}）");
-        }
-        catch { }
-    }
-
-    private bool _heavyGuardApplied;
-
-    /// <summary>
-    /// 4K 保护（2026-10-18 自测实测发现）：源是 4K（3840×2160）时，
-    /// ① <c>minterpolate</c> 的 mci 运动补偿**根本跑不动** —— 左上角状态浮层实测显示
-    ///    「源 24fps · 3840×2160 / 出 24fps」，即插帧一帧都没插上，白白占着 CPU；
-    /// ② Anime4K 的 Upscale_CNN_x2 更是白烧 GPU —— 4K 源在 2560 宽的屏上本来就是**降采样**，
-    ///    先放大 2 倍再缩回去，纯浪费。
-    /// 所以在**第一帧到达、知道真实尺寸之后**（这里）做一次性降级：重插帧 → 平滑运动，
-    /// 并清掉 shader 链（内建缩放继续有效）。用户的选择不写回设置，只对这条源生效。
-    /// </summary>
-    private void ApplyHeavySourceGuard(double dw, double dh)
-    {
-        if (_heavyGuardApplied || _mpv == IntPtr.Zero) return;
-        _heavyGuardApplied = true;
-        try
-        {
-            var bigSource = dh > 1200 || dw > 2000;      // 超过 1080p 就算重源
-            if (!bigSource) return;
-
-            var mode = Services.InterpolationPrefs.Load();
-            if (mode == Services.InterpolationMode.MotionCompensated)
-            {
-                MpvLib.SetPropertyString(_mpv, "vf", "");
-                MpvLib.SetPropertyString(_mpv, "video-sync", "display-resample");
-                MpvLib.SetPropertyString(_mpv, "interpolation", "yes");
-                MpvLib.SetPropertyString(_mpv, "tscale", "oversample");
-                EffectiveInterpolation = Services.InterpolationMode.Smooth;   // 浮层据实显示，别报设置值
-                BtLog($"[mpv] ⚠ 重源保护：{(long)dw}×{(long)dh} 上 minterpolate 跑不动（实测出帧率不涨）→ 本条源改用平滑运动");
-            }
-
-            if (Services.EnhancePrefs.Load() == Services.EnhanceMode.Shaders)
-            {
-                MpvLib.Command(_mpv, "glsl-shaders-clr");
-                MpvLib.SetPropertyString(_mpv, "scale", "ewa_lanczossharp");
-                MpvLib.SetPropertyString(_mpv, "dscale", "mitchell");
-                MpvLib.SetPropertyString(_mpv, "correct-downscaling", "yes");
-                EffectiveEnhance = Services.EnhanceMode.Builtin;   // 浮层据实显示，别报设置值
-                BtLog($"[mpv] ⚠ 重源保护：{(long)dw}×{(long)dh} 是降采样场景，Anime4K 的 x2 升采样无意义 → 本条源改用内建缩放");
-            }
         }
         catch { }
     }

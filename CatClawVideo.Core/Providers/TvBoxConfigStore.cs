@@ -241,10 +241,6 @@ public static class TvBoxConfigStore
         return rules.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>该订阅是否带 parses 配置</summary>
-    public static bool HasParses(string subscriptionKey) =>
-        Stores.TryGetValue(subscriptionKey, out var e) && e.Parses.Count > 0;
-
     /// <summary>
     /// 按播放地址取广告正则（对位 <c>M3u8.getRegex(tsUrlPre)</c>：遍历 host 表，
     /// <b>首个</b>「地址里含该 host」的条目命中即返回，不再看后面的）。

@@ -253,16 +253,6 @@ public class VodEpisode
     public string? Flag { get; set; }
 }
 
-/// <summary>搜索结果（跨站搜索的聚合容器）</summary>
-public class VodSearchResult
-{
-    /// <summary>搜索的站点</summary>
-    public VodSiteInfo Site { get; set; } = new();
-
-    /// <summary>命中的影片列表</summary>
-    public List<VodItem> Items { get; set; } = [];
-}
-
 /// <summary>播放请求（进入播放页的统一参数）</summary>
 public class PlayRequest
 {

@@ -81,8 +81,6 @@ public sealed class StreamClient : IAsyncDisposable
     }
 
     public bool AutoReconnect { get; set; } = true;
-    public Protocol.HandshakeInfo? Remote => _remote;
-
     public StreamStats Current => new(
         Phase, _host, _port,
         _remote?.Width ?? 0, _remote?.Height ?? 0, _remote?.Codec ?? "", _remote?.Fps ?? 0,

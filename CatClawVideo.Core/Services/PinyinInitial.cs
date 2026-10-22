@@ -105,17 +105,6 @@ public static class PinyinInitial
     }
 
     /// <summary>
-    /// 判断首字母串是否以用户输入为前缀（大小写不敏感）。
-    /// 空输入返回 false（避免「没输入就匹配全部」）。
-    /// </summary>
-    public static bool MatchesPrefix(string? titleInitials, string? input)
-    {
-        if (string.IsNullOrWhiteSpace(titleInitials) || string.IsNullOrWhiteSpace(input)) return false;
-        var q = input.Trim();
-        return titleInitials.StartsWith(q, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// 生成首字母的**声母变体**，用于容忍多音字。
     ///
     /// <para><b>为什么需要</b>：ICU 的拼音序对多音字只取一个默认读音，而用户凭直觉输的是另一个。

@@ -286,9 +286,6 @@ public static class Dlna
     public static string BuildPlayBody() =>
         SoapBody("Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
 
-    public static string BuildStopBody() =>
-        SoapBody("Stop", "<InstanceID>0</InstanceID>");
-
     public static string BuildSeekBody(string relTime) =>
         SoapBody("Seek", $"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{relTime}</Target>");
 

@@ -60,13 +60,6 @@ public static class AndroidKeycodes
         _ => Unknown,
     };
 
-    /// <summary>
-    /// ESC 的取舍（写死在这里，免得两条线各做一遍）：远程画面页上 <b>Esc = 退出页面</b>（N4-2 要求），
-    /// 所以不往 Android 发 0x1B；需要"安卓返回"用语义等价键 <see cref="KeycodeBack"/>
-    /// （页面右键、以及界面上的「返回」按钮都发它）。
-    /// </summary>
-    public const uint ExitReservedKey = KeycodeEsc;
-
     /// <summary>键码 → 名称（状态栏/日志用；查不到返回 0xNN）。</summary>
     public static string Name(uint code) => code switch
     {

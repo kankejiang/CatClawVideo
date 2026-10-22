@@ -153,10 +153,6 @@ public static class TitleNormalizer
         return t.Trim(' ', '-', '—', '·', '｜', '|');
     }
 
-    /// <summary>片名是否带季标识（决定「按系列聚合」还是「单片直接播」）。</summary>
-    public static bool HasSeason(string? title) =>
-        SeasonSuffix.IsMatch(Clean(title));
-
     /// <summary>
     /// 解析季号（用于排序：第一季在前）。无季标识返回 <see cref="int.MaxValue"/>
     /// —— 不带季的（如剧场版/单季）排在带季的之后。

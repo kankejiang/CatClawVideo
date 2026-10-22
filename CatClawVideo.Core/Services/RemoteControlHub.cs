@@ -41,8 +41,6 @@ public static class RemoteControlHub
     /// <summary>搜索处理器（宿主注入：跨源搜完返回 json）。没接上时 <c>/rc/search</c> 回 501 而不是假装成功。</summary>
     public static Func<string, CancellationToken, Task<string>>? SearchHandler { get; set; }
 
-    public static int PendingCount { get { lock (Gate) return _pending.Count; } }
-
     /// <summary>播放页取走并清空待播队列。元素是 <c>{"name":…,"url":…}</c> 的 json 串。</summary>
     public static List<string> TakePending()
     {

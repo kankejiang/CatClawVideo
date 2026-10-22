@@ -66,15 +66,6 @@ public class ConnectionProfile
     /// <summary>上次使用时间（列表按新在前排序）</summary>
     public DateTime LastUsedAt { get; set; }
 
-    /// <summary>便捷方法：构建完整 Base URL（scheme://host[:port][/path]）</summary>
-    public string GetBaseUrl()
-    {
-        var scheme = UseHttps ? "https" : "http";
-        var path = BasePath.TrimEnd('/');
-        if (!string.IsNullOrEmpty(path) && path != "/")
-            return $"{scheme}://{Host}:{Port}{path}";
-        return $"{scheme}://{Host}:{Port}";
-    }
 }
 
 /// <summary>远程文件信息（对应猫爪音乐 <c>RemoteFile</c>）。</summary>

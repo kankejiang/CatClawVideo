@@ -250,9 +250,6 @@ public class VideoDatabase
 
     // ══════════════════════ 订阅源 ══════════════════════
 
-    public Task<List<VodSubscription>> GetSubscriptionsAsync() =>
-        _db.Table<VodSubscription>().Where(s => s.Enabled).OrderBy(s => s.SortOrder).ToListAsync();
-
     public Task<List<VodSubscription>> GetAllSubscriptionsAsync() =>
         _db.Table<VodSubscription>().OrderBy(s => s.SortOrder).ToListAsync();
 
@@ -354,8 +351,6 @@ public class VideoDatabase
         }
         catch { }
     }
-
-    public Task<int> ClearHistoryAsync() => _db.DeleteAllAsync<PlayHistoryEntry>();
 
     /// <summary>批量删除播放历史（勾选删除）</summary>
     public async Task DeleteHistoryAsync(IEnumerable<int> ids)
@@ -477,32 +472,6 @@ public class VideoDatabase
     }
 
     /// <summary>
-    /// 按首字母前缀查候选。
-    /// <para>在内存里过滤而非 SQL LIKE：索引总量数千条、单次匹配微秒级，
-    /// 而 SQL 无法表达「多音字变体」这层逻辑（见 <c>PinyinInitial.Matches</c>）。</para>
-    /// </summary>
-    public async Task<List<SearchIndexEntry>> SearchByInitialsAsync(string input, int limit = 30)
-    {
-        var q = input?.Trim();
-        if (string.IsNullOrEmpty(q)) return [];
-        try
-        {
-            var all = await _db.Table<SearchIndexEntry>().ToListAsync();
-            var hit = new List<SearchIndexEntry>();
-            foreach (var e in all)
-            {
-                if (Core.Services.PinyinInitial.Matches(e.Initials, q))
-                {
-                    hit.Add(e);
-                }
-            }
-            // 短前缀（1~2 个字母）命中可能很多：优先给较新的
-            return hit.OrderByDescending(e => e.UpdatedAt).Take(limit).ToList();
-        }
-        catch { return []; }
-    }
-
-    /// <summary>
     /// 按**系列**聚合查候选。
     ///
     /// <para>返回「系列基名 → 该系列的全部条目（按季号升序）」。这样用户输 <c>frx</c>
@@ -545,13 +514,4 @@ public class VideoDatabase
             ? e.BaseTitle
             : Core.Services.TitleNormalizer.StripSeason(e.Title);
 
-    /// <summary>索引条数（设置页展示/诊断用）。</summary>
-    public async Task<int> GetSearchIndexCountAsync()
-    {
-        try { return await _db.Table<SearchIndexEntry>().CountAsync(); }
-        catch { return 0; }
-    }
-
-    /// <summary>清空索引（供设置页「重建索引」用）。</summary>
-    public Task ClearSearchIndexAsync() => _db.DeleteAllAsync<SearchIndexEntry>();
 }

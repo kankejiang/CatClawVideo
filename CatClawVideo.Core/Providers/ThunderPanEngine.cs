@@ -633,17 +633,6 @@ public sealed class ThunderPanEngine : IPreferredMagnetEngine
         catch { return new PanCreds(); }
     }
 
-    /// <summary>供设置页写入迅雷账号（写完调 EnsureReadyAsync 即登录）</summary>
-    public static void SaveCredentials(string account, string password)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(CredsPath)!);
-            File.WriteAllText(CredsPath, JsonSerializer.Serialize(new PanCreds { Account = account, Password = password }));
-        }
-        catch { }
-    }
-
     private sealed class PanState
     {
         [JsonPropertyName("deviceId")] public string? DeviceId { get; set; }

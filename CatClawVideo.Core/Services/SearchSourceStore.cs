@@ -10,7 +10,7 @@ namespace CatClawVideo.Core.Services;
 /// 于是订阅里新出现的站点默认搜不到，用户会遇到「昨天还能搜到的源今天没了」；
 /// 存排除集合则新站点自然纳入。两者在任意时刻的用户可见效果相同。</para>
 ///
-/// <para>一次 <see cref="SetSearchable"/> 就落一次盘：弹窗「确定」走 <see cref="SetAll"/>，
+/// <para>一次 <see cref="SetAll"/> 只落一次盘：弹窗「确定」整批写入，
 /// 只写一次文件。</para>
 /// </summary>
 public static class SearchSourceStore
@@ -30,27 +30,6 @@ public static class SearchSourceStore
         if (string.IsNullOrEmpty(subscription)) return true;
         lock (Gate)
             return !Excluded.TryGetValue(subscription, out var keys) || !keys.Contains(siteKey);
-    }
-
-    /// <summary>当前订阅被排除的站点数（chip 上标「已排除 N」）。</summary>
-    public static int ExcludedCount(string? subscription)
-    {
-        if (string.IsNullOrEmpty(subscription)) return 0;
-        lock (Gate)
-            return Excluded.TryGetValue(subscription, out var keys) ? keys.Count : 0;
-    }
-
-    public static void SetSearchable(string? subscription, string siteKey, bool on)
-    {
-        if (string.IsNullOrEmpty(subscription)) return;
-        lock (Gate)
-        {
-            var keys = GetOrAdd(subscription);
-            if (on) keys.Remove(siteKey);
-            else if (!keys.Contains(siteKey)) keys.Add(siteKey);
-            if (keys.Count == 0) Excluded.Remove(subscription);
-            SaveNoLock();
-        }
     }
 
     /// <summary>
