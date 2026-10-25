@@ -37,6 +37,13 @@ public partial class App : Application
 
             _appWindow.SetPresenter(want);
 
+            // ★ 2026-10-25 用户实拍：Win11 的 FullScreen presenter 只是「无边框铺满显示器」，
+            //   **不带 WS_EX_TOPMOST 就盖不住任务栏**，而且任何窗口一激活就会把它压下去。
+            //   所以进全屏后显式置顶 + 起一个 800ms 守护（被抢前台就再压回去），退出时撤销。
+            ApplyFullscreenTopmost(fullscreen);
+            if (fullscreen) StartFullscreenTopmostWatchdog();
+            else StopFullscreenTopmostWatchdog();
+
             // ⚠ presenter 一切换，WinUI 按新 presenter 重建窗口边框，「内容延伸进标题栏」
             //   与折叠掉的 MAUI 标题栏宿主会被还原 —— 直观表现就是「退出全屏后窗口上方
             //   露出系统标题栏、沉浸状态丢失」。这里立刻补一次，并在 150ms 后再补一次
@@ -422,6 +429,121 @@ public partial class App : Application
         {
             System.Diagnostics.Debug.WriteLine($"[App] UpdateWindowsTheme failed: {ex.Message}");
         }
+    }
+
+    // ─────────── 全屏置顶（盖住任务栏 / 始终保持最上层）───────────
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MONITORRECT { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MONITORINFO { public int cbSize; public MONITORRECT rcMonitor; public MONITORRECT rcWork; public uint dwFlags; }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TOPMOST = 0x00000008;
+
+    private static Microsoft.UI.Dispatching.DispatcherQueueTimer? _fullscreenTopmostTimer;
+
+    /// <summary>全屏时把窗口压到最上层 / 退出时撤销。
+    /// <para>Win11 的 <c>AppWindowPresenterKind.FullScreen</c> 只负责「无边框 + 铺满显示器」，
+    /// 不带 topmost 时任务栏会盖在画面之上、其它窗口激活也会把播放器压下去（用户 2026-10-25 实拍）。</para></summary>
+    private static void ApplyFullscreenTopmost(bool on)
+    {
+        if (_appHwnd == IntPtr.Zero) return;
+        try
+        {
+            if (!on)
+            {
+                SetWindowPos(_appHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                Services.BtFileLog.Write("[fullscreen] 退出：撤销置顶");
+                return;
+            }
+
+            // ⚠ 2026-10-25 实测：FullScreen presenter 在双屏 + 任务栏场景下只铺到「工作区」
+            //   （2560×1032 = 1080 减任务栏 48px），任务栏照样露在下面。这里直接按**显示器矩形**
+            //   铺满（含任务栏区域），再压到最上层，任务栏就被盖住了。
+            var mi = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+            var mon = MonitorFromWindow(_appHwnd, MONITOR_DEFAULTTONEAREST);
+            if (GetMonitorInfo(mon, ref mi))
+            {
+                SetWindowPos(_appHwnd, HWND_TOPMOST,
+                    mi.rcMonitor.Left, mi.rcMonitor.Top,
+                    mi.rcMonitor.Right - mi.rcMonitor.Left,
+                    mi.rcMonitor.Bottom - mi.rcMonitor.Top,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                Services.BtFileLog.Write(
+                    $"[fullscreen] 铺满显示器 ({mi.rcMonitor.Left},{mi.rcMonitor.Top}) " +
+                    $"{mi.rcMonitor.Right - mi.rcMonitor.Left}x{mi.rcMonitor.Bottom - mi.rcMonitor.Top} + TOPMOST");
+            }
+            else
+            {
+                SetWindowPos(_appHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        catch (Exception ex)
+        {
+            Services.BtFileLog.Write($"[fullscreen] 置顶失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>全屏期间的置顶守护：被别的窗口抢到前面时（游戏/播放器类窗口很常见）自动重新置顶。
+    /// 只读 <c>WS_EX_TOPMOST</c> 判断，已置顶则零开销。</summary>
+    private static void StartFullscreenTopmostWatchdog()
+    {
+        if (_fullscreenTopmostTimer is not null || _appHwnd == IntPtr.Zero) return;
+        var dq = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        if (dq is null) return;
+        _fullscreenTopmostTimer = dq.CreateTimer();
+        _fullscreenTopmostTimer.Interval = TimeSpan.FromMilliseconds(800);
+        _fullscreenTopmostTimer.IsRepeating = true;
+        _fullscreenTopmostTimer.Tick += (_, _) =>
+        {
+            if (_appHwnd == IntPtr.Zero) return;
+            // 已退出全屏（用户用系统手势/其它路径退出）→ 收拾干净
+            if (_appWindow?.Presenter.Kind != Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen)
+            {
+                ApplyFullscreenTopmost(false);
+                StopFullscreenTopmostWatchdog();
+                return;
+            }
+            var ex = GetWindowLongPtr(_appHwnd, GWL_EXSTYLE).ToInt64();
+            if ((ex & WS_EX_TOPMOST) == 0) { ApplyFullscreenTopmost(true); return; }
+
+            // 尺寸被抢回去（任务栏重新露出的典型症状）→ 重新铺满
+            var mi = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+            var mon = MonitorFromWindow(_appHwnd, MONITOR_DEFAULTTONEAREST);
+            if (GetMonitorInfo(mon, ref mi))
+            {
+                var want = (mi.rcMonitor.Right - mi.rcMonitor.Left, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                var size = _appWindow!.Size;
+                if (size.Width != want.Item1 || size.Height != want.Item2) ApplyFullscreenTopmost(true);
+            }
+        };
+        _fullscreenTopmostTimer.Start();
+    }
+
+    private static void StopFullscreenTopmostWatchdog()
+    {
+        _fullscreenTopmostTimer?.Stop();
+        _fullscreenTopmostTimer = null;
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

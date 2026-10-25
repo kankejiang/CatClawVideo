@@ -3286,6 +3286,7 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
     /// <summary>Esc 处理委托与加速键：挂上/卸下必须是同一个实例，故存字段。</summary>
     private Microsoft.UI.Xaml.Input.KeyEventHandler? _escKeyHandler;
     private Microsoft.UI.Xaml.Input.KeyboardAccelerator? _escAccelerator;
+    private Microsoft.UI.Xaml.Input.KeyboardAccelerator? _f11Accelerator;   // F11 = 全屏/退出全屏
 
     /// <summary>
     /// Esc 退出全屏。挂在原生窗口 Content 根元素上，并且**双通道**：
@@ -3318,6 +3319,12 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
                     _escAccelerator = null;
                 }
 
+                if (_f11Accelerator is not null)
+                {
+                    root.KeyboardAccelerators.Remove(_f11Accelerator);
+                    _f11Accelerator = null;
+                }
+
                 if (!attach) return;
 
                 root.AddHandler(Microsoft.UI.Xaml.UIElement.KeyDownEvent, _escKeyHandler, true);
@@ -3329,6 +3336,18 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
                 };
                 _escAccelerator.Invoked += OnEscAcceleratorInvoked;
                 root.KeyboardAccelerators.Add(_escAccelerator);
+
+                // F11 = 全屏/退出全屏（2026-10-25 加：播放器通用习惯，也方便自动化验证全屏行为）
+                _f11Accelerator = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+                {
+                    Key = Windows.System.VirtualKey.F11,
+                };
+                _f11Accelerator.Invoked += (_, args2) =>
+                {
+                    args2.Handled = true;
+                    MainThread.BeginInvokeOnMainThread(() => SetFullscreen(!_isFullscreen));
+                };
+                root.KeyboardAccelerators.Add(_f11Accelerator);
             }
         }
         catch { }
