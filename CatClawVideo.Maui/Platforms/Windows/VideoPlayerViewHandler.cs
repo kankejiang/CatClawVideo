@@ -41,12 +41,23 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     public static bool ActiveKernelIsMpv { get; private set; }
 
     private bool _mpvInitialized;   // mpv 实例只初始化一次（Initialize 失败会回落 MPE）
-    private string? _mpvFailedUrl;  // 本次会话里 mpv 打不开（起播 6 秒无视频帧）的 URL → 直接走 MF
+    private string? _mpvFailedUrl;  // 本次会话里 mpv 打不开（起播无视频帧）的 URL → 直接走 MF
+    /// <summary>本次会话里 mpv 一帧视频都解不出来的**域名**集合。
+    /// <para>2026-10-27 用户报「画面停在第 0 秒片头 + 一直加载中 + 自动换线」时复现定位：
+    /// 夸克直链这类线路 mpv 会「成功 loadfile + 渲染调用 rc=0」但 <c>video-params</c> 始终无效
+    /// （没解出任何视频帧），以前要等满 25 秒才回落 MF；而换线后是同域名的新 URL，
+    /// 又会重新白等一轮 —— 用户体感就是「卡 25 秒 → 莫名换线 → 再卡 25 秒」。
+    /// 记住域名后，同一会话里同域名的后续 URL 直接走 MF，不再重复踩坑。</para></summary>
+    private readonly HashSet<string> _mpvFailedHosts = new(StringComparer.OrdinalIgnoreCase);
     private int _mpvWatchdogGen;    // 看门狗代数：换源/重开时作废旧看门狗
 
     /// <summary>libmpv 后端是否可用：输出目录里有 mpv-2.dll 才启用（不再随包，见 Initialize 注释）。</summary>
     private static bool MpvBackendAvailable() =>
         System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "mpv-2.dll"));
+
+    /// <summary>取 URL 的域名（解析失败返回 null）。用于「mpv 吃不下这个域名」的会话级记忆。</summary>
+    private static string? HostOf(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : null;
     private int _detectionGen;   // DV 探测代数：丢弃过期探测结果
     private global::Windows.System.Display.DisplayRequest? _displayRequest;
     private FFmpegInteropX.FFmpegMediaSource? _interop;
@@ -238,7 +249,8 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
             // ⚠ 必须全限定：本文件里 Services 是基类上的 IServiceProvider 属性，不是命名空间
             // _mpvFailedUrl：这条 URL 上次把 mpv 撞黑了（6 秒无视频帧）→ 直接走 MF，别每次都黑一次
             if (MpvBackendAvailable() && CatClawVideo.Maui.Services.PlayerBackendPrefs.PreferMpv()
-                && url != _mpvFailedUrl)
+                && url != _mpvFailedUrl
+                && !_mpvFailedHosts.Contains(HostOf(url) ?? ""))
             {
                 dv = Mpv.DolbyVisionDetector.QuickMatch(url)
                      || await Mpv.DolbyVisionDetector.ProbeAsync(url).ConfigureAwait(true);
@@ -320,7 +332,7 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
             // 2026-10-19 实测：夸克原画这类线路要十几二十秒才出头一帧，6 秒就判死会把它误判成
             // "视频轨 EOF" ⇒ 无谓地切到 MF（MF 一样喂不动，用户体感就是"20 秒后必卡"）。
             // 放宽到 25 秒：慢源有机会自己跑起来，真死的流仍会回退。
-            for (var i = 0; i < 50; i++)   // 50 × 500ms = 25s
+            for (var i = 0; i < 30; i++)   // 30 × 500ms = 15s（2026-10-27：25s 太长，用户体感就是"卡住不动"）
             {
                 await System.Threading.Tasks.Task.Delay(500).ConfigureAwait(false);
                 if (gen != _mpvWatchdogGen) return;                                     // 已换源/重开
@@ -330,7 +342,11 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
             }
             if (gen != _mpvWatchdogGen) return;
             _mpvFailedUrl = url;
-            void Fallback() => OnMpvRenderFailed("mpv 打开流后 25 秒内没有视频帧（线路太慢，或视频轨提前 EOF / 只有音频）");
+            // 记住域名（用参数 url，别依赖 _mediaUrl —— 回落链里它可能已被改写）
+            var host = HostOf(url);
+            if (!string.IsNullOrEmpty(host) && _mpvFailedHosts.Add(host ?? ""))
+                Maui.Services.BtFileLog.Write($"[player] 记住 mpv 吃不下的域名：{host}（本次会话后续同域名直接走 MF）");
+            void Fallback() => OnMpvRenderFailed("mpv 打开流后 15 秒内没有视频帧（线路太慢，或视频轨提前 EOF / 只有音频）");
             if (_mpvRender?.DispatcherQueue is { } dq && !dq.HasThreadAccess) dq.TryEnqueue(Fallback);
             else Fallback();
         });
@@ -348,6 +364,9 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     /// <summary>mpv 渲染链路确定性失败（驱动不支持 interop 等）→ 回落 MPE 原路径重开当前源。</summary>
     private void OnMpvRenderFailed(string reason)
     {
+        var failedHost = HostOf(_mediaUrl);
+        if (!string.IsNullOrEmpty(failedHost) && _mpvFailedHosts.Add(failedHost))
+            Maui.Services.BtFileLog.Write($"[player] 记住 mpv 吃不下的域名：{failedHost}（本次会话后续同域名直接走 MF）");
         Maui.Services.BtFileLog.Write($"[player] {reason}，回落 MPE 原路径");
         var url = _mediaUrl;
         var headers = _mediaHeaders;
