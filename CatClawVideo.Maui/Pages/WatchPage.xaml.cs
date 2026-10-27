@@ -2481,7 +2481,25 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             if (string.IsNullOrEmpty(play.Url) && play.Message.Length > 0)
             {
                 ShowBufferingIndeterminate(false);
-                await ShowTipAsync(play.Message);
+                // ★ 2026-10-27 用户实测「画面停在片头 + 一直加载中 + 弹『本地播放代理正在准备，请稍后重试』」：
+                //   这条提示是**站点 jar（playerContent）自己返回的**（夸克云盘线要求它那边的播放代理就绪），
+                //   不是宿主的 SpiderProxyServer（宿主代理每次启动都打印「本地代理就绪」）。
+                //   以前这里直接弹窗停住，而同一部片的其它线路往往能播 —— 现在先自动换线（≤2 次，与其它
+                //   失败路径共用额度），全部换完仍不行才把站点原话带线路名弹给用户。
+                if (_sources.Count > 1 && _currentSourceIndex >= 0 && _autoSwitchOnFail < 2)
+                {
+                    var nextByMsg = NextAliveSource();
+                    if (nextByMsg >= 0)
+                    {
+                        _autoSwitchOnFail++;
+                        WatchLog($"[换线] 「{_sources[_currentSourceIndex].Name}」返回站点提示「{play.Message}」→ 自动切到「{_sources[nextByMsg].Name}」（第 {_autoSwitchOnFail} 次）");
+                        await SelectSourceAsync(nextByMsg);
+                        return;
+                    }
+                }
+                var lineName = _currentSourceIndex >= 0 && _currentSourceIndex < _sources.Count
+                    ? _sources[_currentSourceIndex].Name : "当前线路";
+                await ShowTipAsync($"「{lineName}」：{play.Message}");
                 return;
             }
 
