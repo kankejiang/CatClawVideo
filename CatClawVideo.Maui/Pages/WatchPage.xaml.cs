@@ -2463,6 +2463,22 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             }
             _resolvedPlay = play;
 
+            // ★ 2026-10-27：站点 jar 的「本地播放代理」返回的是**模拟器内回环**地址
+            //   （http://127.0.0.1:<port>?do=proxy&key=…）。宿主的播放器在 Windows 上，
+            //   直连 → Connection failed（实测 36309 端口就是这个原因）。
+            //   播放前把该端口 adb forward 到宿主同端口即可（幂等、失败不影响播放）。
+            try
+            {
+                if (Uri.TryCreate(play.Url, UriKind.Absolute, out var loopUri)
+                    && (loopUri.Host == "127.0.0.1" || loopUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var guestPort = loopUri.Port;
+                    if (guestPort > 0 && guestPort is not (9978 or 9997 or 9998 or 9999))
+                        CatClawVideo.Core.Providers.SpiderBridgeClient.EnsureGuestLoopbackForward(guestPort, WatchLog);
+                }
+            }
+            catch { }
+
             // ── Guard 系「云盘配置」卡片：返回的是宿主本地 proxy 的 HTML 配置页（非视频流）──
             // 用 WebView 打开让用户完成网盘登录/启停（对齐 TVBox 嗅探后渲染网页的行为）；
             // 喂给播放器只会 Source error（2026-09-24 真机实测）。

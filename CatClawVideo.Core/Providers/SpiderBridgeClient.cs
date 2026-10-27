@@ -621,6 +621,35 @@ public static class SpiderBridgeClient
         catch { }
     }
 
+    /// <summary>把 guest（模拟器）内的 <c>127.0.0.1:port</c> 映射到宿主同端口（幂等）。
+    /// <para>为什么需要（2026-10-27 实测）：站点 jar 自己起的「本地播放代理」会返回
+    /// <c>http://127.0.0.1:&lt;port&gt;?do=proxy&amp;key=…</c> 这种地址 —— 那是**模拟器里的回环**，
+    /// Windows 播放器直连必然 <c>Connection failed</c>。播放前补一次 adb forward，
+    /// 宿主侧的 127.0.0.1:port 就会打到 guest 的那个代理上。</para></summary>
+    public static bool EnsureGuestLoopbackForward(int port, Action<string>? log = null)
+    {
+        try
+        {
+            if (port <= 0) return false;
+            var adb = FindAdb();
+            if (adb is null) return false;
+            var serial = Serial;
+            var prefix = string.IsNullOrWhiteSpace(serial) ? string.Empty : $"-s {serial} ";
+            var (lcode, lout) = Run(adb, prefix + "forward --list", 8000);
+            if (lcode == 0 && lout.Contains($"tcp:{port} tcp:{port}", StringComparison.Ordinal)) return true;
+            var (rc, ro) = Run(adb, prefix + $"forward tcp:{port} tcp:{port}", 8000);
+            log?.Invoke(rc == 0
+                ? $"[proxy] guest 本地播放代理端口 {port} → 宿主 127.0.0.1:{port}（adb forward）"
+                : $"[proxy] 映射 guest 端口 {port} 失败：{ro.Trim()}");
+            return rc == 0;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("[proxy] guest 端口映射异常: " + ex.Message);
+            return false;
+        }
+    }
+
     /// <summary>确保「模拟器在跑 + bridge 服务在跑 + adb forward 就位」。幂等、失败返回 false。</summary>
     public static async Task<bool> EnsureReadyAsync(CancellationToken ct = default)
     {
