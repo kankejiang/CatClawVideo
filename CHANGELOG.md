@@ -26,6 +26,20 @@
   并在播放前把站点 jar 的模拟器内回环端口自动 `adb forward` 到宿主。
 - **实测**：`playerContent` 从 `{"list":[],"msg":"本地播放代理正在准备…"}` 变为返回真实播放地址。
 
+### 修好：夸克直链 HTTP 412 Precondition Failed（玩偶|4K 这类站点的播放地址打不开）
+- **根因①**：`playerContent` 的 `header` 有两种形态 —— TVBox 主流是对象 {"User-Agent":"…"}，
+  但 Wogg/玩偶|4K 这类 jar 回的是**双重编码的字符串** "{"Cookie":"…"}"；解析器只认对象 ⇒ 请求头全丢。
+  现在两种形态都认（ReadHeaders）。
+- **根因②**：就算拿到了 header，FFmpegInteropX 那条路也**没把 header 交给 FFmpeg** ⇒ 夸克直链照样 412。
+  现在把 header 作为 FFmpeg 的 headers 选项传下去（日志 [player] FFmpeg 带上请求头：Cookie,User-Agent,Referer）。
+- **实测**：修前 HTTP error 412 → 回落 MF 黑屏；修后 FFmpeg MSS 就绪 + MediaOpened，进度正常推进（01:18 / 32:48）。
+
+### 修好：卡死线路不再"永远不换线"
+- 上一轮给看门狗加「暂停/停止不累计」时误把 Failed 也跳过了 ⇒ 真正起不来的线路（Failed + 位置 0）
+  既不换线也不提示，黑屏卡死。现在 Failed **照常判死**（25 秒后换线）。
+- 已经播起来（>15 秒）的卡顿给 **60 秒**宽限，避免网络抖一下就换线。
+- 同时修 DeactivateMpv() 没复位 ActiveKernelIsMpv 的问题（漏了它，切回 MF 后 MF 的真失败也会被当「mpv 残余」吞掉）。
+
 ### 安装包瘦身：142.8 MB → 88.7 MB（−54 MB，−38%）
 - **VC++ 运行库**：不再塞 25.6 MB 的 `vc_redist.x64.exe` 安装器，改为随包 6 个运行时 DLL（1.6 MB，
   微软允许 app-local 分发）；实测只有 8 个 FFmpeg 原生 DLL 依赖它。

@@ -224,15 +224,19 @@ public static class SpiderJsonParser
             }
             play.NeedsSniff = explicitParse == true || explicitJx ||
                 (explicitParse is null && !explicitJx && url.Length > 0 && !TvBoxParseEngine.IsVideoFormat(url));
-            if (root.TryGetProperty("header", out var h) && h.ValueKind == JsonValueKind.Object)
+            // header 有两种形态：TVBox 主流是**对象** {"User-Agent":"...","Referer":"..."}；
+            // 但 Wogg/玩偶|4K 这类 jar 回的是**双重编码的字符串** "{\"Cookie\":\"...\"}"。
+            // 以前只认对象 ⇒ 这类站点的请求头全被丢掉 ⇒ 夸克直链 412 Precondition Failed（2026-11-04 实测）。
+            if (root.TryGetProperty("header", out var h))
             {
-                play.Headers = new Dictionary<string, string>();
-                foreach (var kv in h.EnumerateObject())
+                play.Headers = ReadHeaders(h);
+                if (play.Headers is { Count: > 0 } hm)
                 {
-                    if (kv.Value.ValueKind != JsonValueKind.String) continue;
-                    play.Headers[kv.Name] = kv.Value.GetString() ?? "";
-                    if (kv.Name.Equals("Referer", StringComparison.OrdinalIgnoreCase)) play.Referer = play.Headers[kv.Name];
-                    else if (kv.Name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) play.UserAgent = play.Headers[kv.Name];
+                    foreach (var kv in hm)
+                    {
+                        if (kv.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase)) play.Referer = kv.Value;
+                        else if (kv.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) play.UserAgent = kv.Value;
+                    }
                 }
             }
             return play;
@@ -241,6 +245,27 @@ public static class SpiderJsonParser
         {
             return new PlayRequest { Title = title };
         }
+    }
+
+    /// <summary>读 header：既支持对象，也支持「JSON 文本再套一层」的字符串形态（Wogg 等 jar）。</summary>
+    private static Dictionary<string, string>? ReadHeaders(JsonElement e)
+    {
+        try
+        {
+            if (e.ValueKind == JsonValueKind.String)
+            {
+                var text = e.GetString();
+                if (string.IsNullOrWhiteSpace(text)) return null;
+                using var inner = JsonDocument.Parse(text);
+                return ReadHeaders(inner.RootElement);
+            }
+            if (e.ValueKind != JsonValueKind.Object) return null;
+            var map = new Dictionary<string, string>();
+            foreach (var kv in e.EnumerateObject())
+                if (kv.Value.ValueKind == JsonValueKind.String) map[kv.Name] = kv.Value.GetString() ?? "";
+            return map.Count > 0 ? map : null;
+        }
+        catch { return null; }
     }
 
     private static string GetStr(JsonElement e, string name) =>

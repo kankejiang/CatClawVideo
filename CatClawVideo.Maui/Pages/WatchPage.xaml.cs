@@ -1487,8 +1487,10 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             //   两者都 25 秒没动 ⇒ 这条线真的没料了。
             // ★ 2026-11-04：暂停/停止时位置和缓冲当然都不动 —— 以前照样累计 25 秒后换线，
             //   用户暂停去干别的事，回来发现线路已经被切了。状态不对就重置计数。
+            //   ⚠ Failed **不**跳过：那正是"这条线根本没起来"，25 秒后该换（第一版连 Failed 也跳过，
+            //    结果黑屏卡死的线路再也不换线 —— 2026-11-04 实测「无间兄弟情」卡在 00:00 不动）。
             var st = Player.CurrentState;
-            if (st is VideoPlayerState.Paused or VideoPlayerState.Stopped or VideoPlayerState.Failed)
+            if (st is VideoPlayerState.Paused or VideoPlayerState.Stopped)
             {
                 _stallLastPos = Player.Position;
                 _stallLastBuf = Player.BufferedPosition;
@@ -1506,7 +1508,9 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
                 return;
             }
 
-            if (++_stallDeadTicks < 25) return;
+            // 起播阶段 25s 判死；已经播起来（>15s）的卡顿给 60s 宽限 —— 网络抖一下不该换线
+            var stallLimit = pos.TotalSeconds > 15 ? 60 : 25;
+            if (++_stallDeadTicks < stallLimit) return;
             _stallDeadTicks = 0;
 
             // ★ 反复卡住（已经换过 2 条线路、同样卡）⇒ 问题在"这个站点的镜像"，直接跨站换源。

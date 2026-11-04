@@ -205,6 +205,10 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         _mediaUrl = url;
         _mediaHeaders = headers;
         _subtitlePathAdded = null;   // 新源上没有我们那条轨
+        // 排障：只记头数量与键名（Cookie/token 的值不能落盘）
+        Maui.Services.BtFileLog.Write(headers is { Count: > 0 } hh
+            ? $"[player] SetSource 头={hh.Count}个[{string.Join(",", hh.Keys)}]"
+            : "[player] SetSource 头=无");
 
         // 委托模式（mpv 后端接管中）：直接转发，不拆链
         if (_delegate is { } d)
@@ -356,6 +360,10 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     private void DeactivateMpv()
     {
         _delegate = null;
+        // ★ 2026-11-04：必须同时复位「当前内核=mpv」标志 —— 漏了它，切回 MPE 后
+        //   OnMediaFailed 仍按「mpv 期间的残余失败」全部吞掉，导致 MF 真失败也传不上去：
+        //   实测「无间兄弟情」卡在 00:00 黑屏、既不换线也不提示（auto-switch 永不触发）。
+        ActiveKernelIsMpv = false;
         try { if (_mpvBackend != null) ((IVideoPlayerImplementation)_mpvBackend).Stop(); } catch { }
         if (_mpvRender != null) _mpvRender.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         if (_mpe != null) _mpe.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
@@ -467,6 +475,17 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
             //   「Soft-seeking drain」（把中间所有字节顺序读掉）而不是发新 Range 请求 —— 拖动
             //   seek 也会变成 331MB 级别的假死读。设为 4KB 后大距离 seek 强制重连发 Range。
             config.FFmpegOptions["short_seek_size"] = "4096";
+            // ★ 2026-11-04：把播放地址要求的请求头交给 FFmpeg（http 协议的 headers 选项）。
+            //   实测夸克直链不带 UA/Referer 时返回 **HTTP 412 Precondition Failed**（玩偶|4K 这类站点的
+            //   playerContent 会回直链 + header），以前 headers 只在走宿主代理时才生效 ⇒ 直链必 412。
+            if (_mediaHeaders is { Count: > 0 })
+            {
+                var headerText = new System.Text.StringBuilder();
+                foreach (var kv in _mediaHeaders)
+                    headerText.Append(kv.Key).Append(": ").Append(kv.Value).Append("\r\n");
+                config.FFmpegOptions["headers"] = headerText.ToString();
+                Maui.Services.BtFileLog.Write("[player] FFmpeg 带上请求头：" + string.Join(",", _mediaHeaders.Keys));
+            }
             // ★ 必须开 FastSeek：磁力流 MKV 没有 Cues 索引（文件尾未下载），普通 seek 走
             //   av_seek_frame → matroska_read_seek 无索引直接失败（无 avio 请求、位置弹回）——
             //   实测 16:45 会话：Seek 请求 1415.9s 后零 Range 请求。FastSeek 走
