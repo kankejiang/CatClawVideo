@@ -45,6 +45,12 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     /// 这里在 FFmpeg 源就绪后从 <c>VideoStreams</c> 取真实分辨率/编码（FFmpegInteropX 暴露）。</para></summary>
     public static string MfVideoBrief { get; private set; } = "";
 
+    /// <summary>源帧率（FFmpegInteropX VideoStreamInfo.FramesPerSecond；0 = 未知）。</summary>
+    public static double MfVideoFps { get; private set; }
+
+    /// <summary>源码率 bit/s（VideoStreamInfo.Bitrate；0 = 未知）。用于把"缓存秒数增速"换算成 MB/s。</summary>
+    public static double MfVideoBitrateBps { get; private set; }
+
     private bool _mpvInitialized;   // mpv 实例只初始化一次（Initialize 失败会回落 MPE）
     private string? _mpvFailedUrl;  // 本次会话里 mpv 打不开（起播无视频帧）的 URL → 直接走 MF
     /// <summary>本次会话里 mpv 一帧视频都解不出来的**域名**集合。
@@ -210,6 +216,8 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         _mediaUrl = url;
         _mediaHeaders = headers;
         MfVideoBrief = "";   // 新源：旧的分辨率/编码不能留
+        MfVideoFps = 0;
+        MfVideoBitrateBps = 0;
         _subtitlePathAdded = null;   // 新源上没有我们那条轨
         // 排障：只记头数量与键名（Cookie/token 的值不能落盘）
         Maui.Services.BtFileLog.Write(headers is { Count: > 0 } hh
@@ -412,6 +420,32 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         }
     }
 
+    /// <summary>把直连地址包成本地代理地址（127.0.0.1:9978/proxy?url=…&ua=…&referer=…&cookie=…）。
+    /// <para>目的：① 代理能统计字节 → 浮层显示真实网络速度；② 请求头统一由代理注入。
+    /// 回环地址（jar 代理 / 已经是本代理）原样返回。</para></summary>
+    private static string? WrapViaLocalProxy(string? url, IReadOnlyDictionary<string, string>? headers)
+    {
+        if (string.IsNullOrEmpty(url)) return url;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return url;
+        if (u.IsLoopback) return url;
+        if (u.Scheme is not ("http" or "https")) return url;
+        var sb = new System.Text.StringBuilder();
+        sb.Append("http://127.0.0.1:9978/proxy?url=").Append(Uri.EscapeDataString(url));
+        if (headers is { Count: > 0 })
+        {
+            foreach (var kv in headers)
+            {
+                if (kv.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    sb.Append("&ua=").Append(Uri.EscapeDataString(kv.Value));
+                else if (kv.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                    sb.Append("&referer=").Append(Uri.EscapeDataString(kv.Value));
+                else if (kv.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase))
+                    sb.Append("&cookie=").Append(Uri.EscapeDataString(kv.Value));
+            }
+        }
+        return sb.ToString();
+    }
+
     /// <summary>传统路径（原 SetSource 本体）：MF 硬解 / FFmpegInteropX。</summary>
     private void SetSourceMpe(VideoPlayerView view, string? url, IReadOnlyDictionary<string, string>? headers)
     {
@@ -425,6 +459,11 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
                 _mpe.Source = null;
                 return;
             }
+            // ★ 2026-11-04：直连源绕一次本地代理 ——
+            //   ① 所有字节过我们的代理，浮层才能显示真实「网络速度」（KB/s、MB/s）；
+            //   ② UA/Referer/Cookie 由代理统一注入（夸克直链 412 的兜底）。
+            //   已是回环地址（jar 自己的代理）不再二次包裹。
+            url = WrapViaLocalProxy(url, headers);
 
             // 强制硬解 = 绕开 FFmpeg，整条流交给 Media Foundation（系统解码器）。
             // 表现差异是真实的：H265/AC3 这类系统没解码器的轨道会失败，而某些 FFmpeg 会花屏的
@@ -523,9 +562,17 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
                     var vs = streams[0];
                     if (vs.PixelWidth > 0 && vs.PixelHeight > 0)
                     {
+                        var fps = 0.0;
+                        try { fps = vs.FramesPerSecond; } catch { }
+                        var bps = 0.0;
+                        try { bps = vs.Bitrate; } catch { }
+                        MfVideoFps = fps > 0 && !double.IsNaN(fps) && fps < 1000 ? fps : 0;
+                        MfVideoBitrateBps = bps > 0 && !double.IsNaN(bps) ? bps : 0;
                         MfVideoBrief = "源 " + vs.PixelWidth + "×" + vs.PixelHeight
-                            + (string.IsNullOrEmpty(vs.CodecName) ? "" : " · " + vs.CodecName);
-                        Maui.Services.BtFileLog.Write("[player] " + MfVideoBrief);
+                            + (string.IsNullOrEmpty(vs.CodecName) ? "" : " · " + vs.CodecName)
+                            + (MfVideoFps > 0 ? " · " + MfVideoFps.ToString("0.##") + "fps" : "");
+                        Maui.Services.BtFileLog.Write("[player] " + MfVideoBrief
+                            + (MfVideoBitrateBps > 0 ? $" · {MfVideoBitrateBps / 1000.0:0} kbps" : ""));
                     }
                 }
             }
@@ -983,6 +1030,17 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         var view = VirtualView;
         if (view == null) return;
         Maui.Services.BtFileLog.Write("[player] MediaOpened");
+        // MF 原生兜底（没走 FFmpegInteropX）时，浮层至少能显示分辨率
+        if (string.IsNullOrEmpty(MfVideoBrief))
+        {
+            try
+            {
+                var sess = sender.PlaybackSession;
+                if (sess is not null && sess.NaturalVideoWidth > 0)
+                    MfVideoBrief = $"源 {sess.NaturalVideoWidth}×{sess.NaturalVideoHeight}";
+            }
+            catch { }
+        }
         view.RaiseMediaOpened();
         if (!view.ShouldAutoPlay)
             view.RaiseStateChanged(VideoPlayerState.Paused);

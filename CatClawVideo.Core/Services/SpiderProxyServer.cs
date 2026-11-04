@@ -444,6 +444,11 @@ public sealed class SpiderProxyServer : IDisposable
         req.Headers.TryAddWithoutValidation("User-Agent", args.GetValueOrDefault("ua") ?? DefaultUserAgent);
         req.Headers.TryAddWithoutValidation("Referer", ResolveReferer(url, args));
         req.Headers.TryAddWithoutValidation("Accept", "*/*");
+        // ★ 2026-11-04：网盘直链（夸克等）必须带 Cookie 才不 412；播放器把 header 里的
+        //   Cookie 作为 cookie= 参数带下来，这里原样注入（分片请求同样由改写链传下来）。
+        var upstreamCookie = args.GetValueOrDefault("cookie");
+        if (!string.IsNullOrEmpty(upstreamCookie))
+            req.Headers.TryAddWithoutValidation("Cookie", upstreamCookie);
 
         // Range 透传（视频分片/拖动进度必需）
         var range = Header(requestHeaders, "Range");
@@ -521,6 +526,8 @@ public sealed class SpiderProxyServer : IDisposable
     private string RewritePlaylist(string text, string playlistUrl, Dictionary<string, string> args, int localPort)
     {
         var referer = ResolveReferer(playlistUrl, args);
+        var ua = args.GetValueOrDefault("ua");
+        var cookie = args.GetValueOrDefault("cookie");
         var sb = new StringBuilder(text.Length + 256);
         foreach (var raw in text.Split('\n'))
         {
@@ -531,18 +538,19 @@ public sealed class SpiderProxyServer : IDisposable
             {
                 // #EXT-X-KEY / #EXT-X-MAP 的 URI="..." 同样要经过本代理
                 sb.Append(line.Contains("URI=\"", StringComparison.OrdinalIgnoreCase)
-                    ? RewriteUriAttributes(line, playlistUrl, referer, localPort)
+                    ? RewriteUriAttributes(line, playlistUrl, referer, localPort, ua, cookie)
                     : line);
                 sb.Append('\n');
                 continue;
             }
 
-            sb.Append(ProxyUrl(Absolute(playlistUrl, line), referer, localPort)).Append('\n');
+            sb.Append(ProxyUrl(Absolute(playlistUrl, line), referer, localPort, ua, cookie)).Append('\n');
         }
         return sb.ToString();
     }
 
-    private string RewriteUriAttributes(string line, string baseUrl, string referer, int localPort)
+    private string RewriteUriAttributes(string line, string baseUrl, string referer, int localPort,
+        string? ua = null, string? cookie = null)
     {
         const string marker = "URI=\"";
         var idx = line.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
@@ -551,17 +559,22 @@ public sealed class SpiderProxyServer : IDisposable
         var end = line.IndexOf('"', start);
         if (end < 0) return line;
         var inner = line[start..end];
-        var rewritten = ProxyUrl(Absolute(baseUrl, inner), referer, localPort);
+        var rewritten = ProxyUrl(Absolute(baseUrl, inner), referer, localPort, ua, cookie);
         return line[..start] + rewritten + line[end..];
     }
 
     /// <summary>生成一条指向本代理的地址（url/referer 都做 URL 编码，播放器直接 GET 即可）。</summary>
-    private static string ProxyUrl(string url, string? referer, int localPort)
+    private static string ProxyUrl(string url, string? referer, int localPort,
+        string? ua = null, string? cookie = null)
     {
         var sb = new StringBuilder();
         sb.Append("http://127.0.0.1:").Append(localPort).Append("/proxy?url=").Append(Uri.EscapeDataString(url));
         if (!string.IsNullOrEmpty(referer))
             sb.Append("&referer=").Append(Uri.EscapeDataString(referer));
+        if (!string.IsNullOrEmpty(ua))
+            sb.Append("&ua=").Append(Uri.EscapeDataString(ua));
+        if (!string.IsNullOrEmpty(cookie))
+            sb.Append("&cookie=").Append(Uri.EscapeDataString(cookie));
         return sb.ToString();
     }
 
@@ -720,6 +733,7 @@ public sealed class SpiderProxyServer : IDisposable
                 await stream.FlushAsync().ConfigureAwait(false);
                 total += n;
                 sinceLog += n;
+                PushBytes(n);   // 实时吞吐（播放浮层「网络速度」用）
                 if (sinceLog >= 8L * 1024 * 1024)
                 {
                     var dt = Math.Max((Environment.TickCount64 - lastLogMs) / 1000.0, 0.001);
@@ -743,6 +757,30 @@ public sealed class SpiderProxyServer : IDisposable
         {
             StaticLog?.Invoke($"[spider-proxy] 推流异常 {status} 已推 {total / 1048576.0:F2}MB：{ex.GetType().Name} {ex.Message}");
         }
+    }
+
+    // ═══════════ 实时吞吐（播放浮层「网络速度」用）═══════════
+    static long _speedBytes;
+    static long _speedLastMs;
+
+    static double _currentMbps;
+
+    /// <summary>最近约 1 秒内本地代理推给播放器的速率（MB/s）。
+    /// <para>无流量 2.5 秒后归零 —— 否则切到别的线路后浮层还挂着上一段的速率（误导）。</para></summary>
+    public static double CurrentMbps =>
+        Environment.TickCount64 - Interlocked.Read(ref _speedLastMs) < 2500 ? _currentMbps : 0;
+
+    static void PushBytes(int n)
+    {
+        Interlocked.Add(ref _speedBytes, n);
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _speedLastMs);
+        if (last == 0) { Interlocked.Exchange(ref _speedLastMs, now); return; }
+        var elapsed = now - last;
+        if (elapsed < 500) return;
+        var bytes = Interlocked.Exchange(ref _speedBytes, 0);
+        Interlocked.Exchange(ref _speedLastMs, now);
+        _currentMbps = bytes / 1048576.0 / (elapsed / 1000.0);
     }
 
     /// <summary>取原始请求头（供 <see cref="GoLiveProxy"/> 复用：它要把播放器的 Range 带下去）。</summary>

@@ -15,6 +15,9 @@ namespace CatClawVideo.Maui.Pages;
 public partial class WatchPage
 {
     private IDispatcherTimer? _statsTimer;
+    // 网络/缓存速度：缓冲前沿每秒推进多少秒（再用源码率换算 MB/s）
+    private TimeSpan _lastBufFrontier;
+    private long _lastBufTickMs;
     private long _lastStatsLogMs;   // 临时诊断用的节流
 
     private void SyncStatsOverlay(bool visible)
@@ -30,6 +33,9 @@ public partial class WatchPage
         catch { }
     }
 
+    private static string FmtSpeed(double mbps) =>
+        mbps >= 1 ? $"{mbps:0.0} MB/s" : $"{mbps * 1024:0} KB/s";
+
     private IDispatcherTimer CreateStatsTimer()
     {
         var timer = Dispatcher.CreateTimer();
@@ -42,6 +48,33 @@ public partial class WatchPage
     {
         try
         {
+            // ── 网络/缓存速度（与内核无关，MF/mpv 都能量）──
+            // 缓冲前沿在一秒里推进了多少秒；源码率已知时换算成 MB/s（HLS 分片下载速率）。
+            var nowMs = Environment.TickCount64;
+            var frontierSec = Player.BufferedFrontier.TotalSeconds;
+            double growth = 0;
+            if (_lastBufTickMs > 0 && nowMs > _lastBufTickMs)
+            {
+                var dt = (nowMs - _lastBufTickMs) / 1000.0;
+                growth = Math.Max(0, (frontierSec - _lastBufFrontier.TotalSeconds) / dt);
+            }
+            _lastBufFrontier = Player.BufferedFrontier;
+            _lastBufTickMs = nowMs;
+            var bufferedAhead = Math.Max(0, (Player.BufferedPosition - Player.Position).TotalSeconds);
+            var bps = Platforms.Windows.VideoPlayerViewHandler.MfVideoBitrateBps;
+            var mbps = bps > 0 ? growth * bps / 8.0 / 1048576.0 : 0;
+            // 网络速度优先取「本地代理实测吞吐」（直连源已被绕进代理，字节可数）；
+            // 没有代理流量时退回「缓冲前沿增速」，再不行只报缓存秒数。
+            var speedParts = new List<string>();
+            var proxyMbps = CatClawVideo.Core.Services.SpiderProxyServer.CurrentMbps;
+            if (proxyMbps > 0.03) speedParts.Add("网络 " + FmtSpeed(proxyMbps));
+            else if (mbps > 0.02) speedParts.Add("网络 " + FmtSpeed(mbps));
+            else if (growth > 0.05) speedParts.Add($"增速 {growth:0.0}×");
+            else speedParts.Add("网络 —");
+            // 前向缓冲秒数：MF 的 HLS 常常报 0（拿不到缓冲区间），0 就别硬写
+            if (bufferedAhead > 0.5) speedParts.Add($"缓存 {bufferedAhead:0.0}s");
+            var speedLine = string.Join(" · ", speedParts);
+
             // ★ 2026-11-04：必须**先判内核**再判统计。
             //   走 FFmpegInteropX / 原生 MF 时根本没有 mpv 实例，ReadStats() 恒为 null ——
             //   原顺序会让「画面正常在播」的状态浮层一直显示「尚未出画…」
@@ -53,7 +86,7 @@ public partial class WatchPage
                 var brief = Platforms.Windows.VideoPlayerViewHandler.MfVideoBrief;
                 StatsOverlayText.Text = string.IsNullOrEmpty(brief)
                     ? "MF 兼容内核（等待视频信息…）"
-                    : brief + "\nMF 兼容内核";
+                    : brief + "\n" + speedLine + " · MF";
                 return;
             }
 
@@ -95,7 +128,7 @@ public partial class WatchPage
             var parts = new List<string>();
             if (achievedFps > 0) parts.Add($"实际 {achievedFps:0.#}fps");
             parts.Add($"显示面 {(long)s.OutW}×{(long)s.OutH}");
-            StatsOverlayText.Text = src + "\n" + string.Join(" · ", parts);
+            StatsOverlayText.Text = src + "\n" + string.Join(" · ", parts) + " · " + speedLine;
         }
         catch { }
     }
