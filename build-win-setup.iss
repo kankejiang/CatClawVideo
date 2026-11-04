@@ -2,9 +2,11 @@
 ; 用法: "C:\Users\lvjin\InnoSetup\ISCC.exe" build-win-setup.iss
 ;       或  .\build-win-release.ps1  （一键：publish + 编译安装包）
 ; 打包源: CatClawVideo.Maui\bin\Release\net11.0-windows10.0.26100.0\win-x64\publish（self-contained 绿色目录发布）
-; 依赖: installer\vc_redist.x64.exe（微软官方的 VC++ 2015-2022 x64 可再发行组件，约 24MB）——
-;       随包的文件里有 8 个原生 DLL 依赖它（FFmpeg 系 + FFmpegInteropX），
-;       已在系统里装过则跳过（见下方 [Code] VCRedistPresent）。
+; 运行库: installer\vcrt\*.dll（VC++ 2015-2022 x64 的 6 个运行时 DLL，共 1.6MB）——
+;       随包的文件里有 8 个原生 DLL 依赖它（FFmpeg 系 + FFmpegInteropX）。
+;       ★ 2026-11-04 改动：以前是把 25.6MB 的 vc_redist.x64.exe 塞进安装包、装时再跑一遍；
+;       现在改为**应用本地部署**（app-local）—— 同样合法（微软允许随应用分发这些运行时 DLL），
+;       但安装包直接省下 ~24MB。Win10+ 的 UCRT（api-ms-win-crt-*）由系统提供，无需随包。
 #define MyAppName "猫爪影视"
 #ifndef MyAppVersion
 #define MyAppVersion "0.3.1"
@@ -59,7 +61,14 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 ;   false，SetSourceWithDetectionAsync 里的 `MpvBackendAvailable() && (...)`
 ;   短路求值永远不会走到 DolbyVisionDetector/ActivateMpv。
 ;   取证：运行中的宿主进程模块表里**没有**任何 OpenTK/Silk.NET/mpv 条目。原始约 40MB。
-Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,*.xml,*.lib,onnxruntime.dll,DirectML.dll,Microsoft.ML.OnnxRuntime.dll,Microsoft.Windows.AI.*,OpenTK.*.dll,Silk.NET.*.dll"
+; ★ 瘦身批次 3（2026-11-04）：mpv-2.dll（115.4MB，压缩后 32.4MB）**不随包**。
+;   原因（实测）：安装包一直排除 OpenTK.*/Silk.NET.*（mpv 的 GL↔D3D11 互操作必需），
+;   于是干净安装环境里 mpv 根本激活不了 —— 把 7 个绑定 DLL 挪走再跑，日志里一条 [mpv] 都没有、
+;   全部回落 FFmpeg/MF。也就是说这 115MB 一直白打；而 mpv 现在唯一独有的能力只剩杜比视界
+;   tone-map（插帧/超分已于 2026-10-19 整线移除）。
+;   ⇒ 若要恢复 mpv：把本行 Excludes 里的 mpv-2.dll、OpenTK.*.dll、Silk.NET.*.dll 三段删掉重打包
+;     （安装包 +36MB 左右）。
+Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,*.xml,*.lib,onnxruntime.dll,DirectML.dll,Microsoft.ML.OnnxRuntime.dll,Microsoft.Windows.AI.*,OpenTK.*.dll,Silk.NET.*.dll,mpv-2.dll"
 ; ★ 瘦身批次 1（2026-09-29，在 csproj 侧 Content Remove，不占本文件 Excludes）：
 ;   QemuGuest\qemu-system-x86_64.exe（24.3MB）——x86 mini guest 实验专用，三件套校验
 ;   本就过不了（x86guest\ 内核+initrd 未随包），运行时安全回落宿主 JRE 桥。
@@ -68,9 +77,9 @@ Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 ;   solid LZMA 已把相似数据去重，删掉第二份的增量收益天然小。
 ;   ⇒ 教训：solid 压缩下，批次裁剪要优先挑「不与随包其它内容相似」的文件才有实际收益。
 ;   （同日撤销：x86 mini guest 转正，引擎与 x86guest\ 恢复随包 +310MB——本条留作教训存档。）
-; VC++ 2015-2022 运行库（x64）。放到 {tmp} 并在装完后删除，不往用户机器上留垃圾文件。
-; ⚠ 必须是**完整包**（约 24MB），不能是 VS Package Cache 里那种 600KB 的下载器桩（离线装不上）。
-Source: "installer\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+; VC++ 2015-2022 运行库（x64，应用本地部署）：只带被依赖的 6 个 DLL（1.6MB），
+; 与 vc_redist 装出来的文件同源；Windows 加载器优先取应用目录，故不需要再跑 25MB 的安装器。
+Source: "installer\vcrt\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 ; ═══════════════════════════════════════════════════════════════════════════
 ; Android 运行环境（模拟器 + 系统镜像 + adb）
@@ -132,11 +141,17 @@ Source: "{#MyAndroidSdk}\system-images\android-36\google_apis_playstore\x86_64\*
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 [Run]
-; 运行库先装（缺则装、有则跳过），再让用户选是否启动应用。
-; 不带 postinstall ⇒ 在安装过程中静默执行（用户无需勾选）；/norestart 交回安装程序处理重启。
-Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; \
-  StatusMsg: "正在安装运行库（Visual C++ 2015-2022 x64）…"; Flags: runhidden; Check: NeedsVCRedist
+; 运行库已随包（应用本地），这里只留「安装完成后启动」。
 Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}(&R)"; Flags: nowait postinstall skipifsilent
+; 老版本把 mpv 播放内核（116MB）和它的 GL/D3D11 绑定装进了 {app}；现在都不随包了，
+; 升级时顺手删掉，老用户磁盘能回收约 160MB（不删也不影响功能，只是白占）。
+[InstallDelete]
+Type: files; Name: "{app}\mpv-2.dll"
+Type: files; Name: "{app}\OpenTK.*.dll"
+Type: files; Name: "{app}\Silk.NET.*.dll"
+; QEMU ART guest 早已退役（外置 Android 桥接管爬虫/迅雷），老版本残留的 525MB 直接回收。
+Type: filesandordirs; Name: "{app}\QemuGuest"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 ; 随包环境的 AVD 家目录（%LOCALAPPDATA%\CatClawVideo\avd）：模拟器在里面生成
@@ -144,46 +159,4 @@ Type: filesandordirs; Name: "{app}"
 ; 应用自身的配置与登录态在 %APPDATA%\CatClawVideo，**不动**。
 Type: filesandordirs; Name: "{localappdata}\CatClawVideo\avd"
 
-[Code]
-// ═══════════════════════════════════════════════════════════════════════
-// VC++ 2015-2022 运行库（x64）—— 为什么非要装
-//   实测产物的 PE 导入表，随包里 8 个原生 DLL 依赖它：
-//     FFmpegInteropX.dll → CONCRT140 / MSVCP140 / VCRUNTIME140 / VCRUNTIME140_1
-//     avcodec-62 / avdevice-62 / avformat-62 / avutil-60 / swresample-6 / swscale-9 → VCRUNTIME140
-//     avfilter-11        → MSVCP140 / VCRUNTIME140 / VCRUNTIME140_1
-//   而 Windows App SDK 的原生库**不需要**它（只依赖系统自带的 UCRT：api-ms-win-crt-*），
-//   所以这一项只决定「能不能播放视频」。
-//   缺它时干净 Windows 上加载 FFmpeg 会失败 ⇒ 播放不通；开发机因装过 VC++ 不会暴露。
-// ═══════════════════════════════════════════════════════════════════════
-// ⚠ Inno 的 Pascal Script 不支持函数内的 `const` 段（编译报 "BEGIN expected"），只能用 var。
-function RegDwordOr0(const SubKey: String; const Name: String): Cardinal;
-var
-  V: Cardinal;
-begin
-  if RegQueryDWordValue(HKEY_LOCAL_MACHINE, SubKey, Name, V) then
-    Result := V
-  else
-    Result := 0;
-end;
-
-// 用「注册表 Installed=1 且 Minor >= 29」判定，而不是去测 VCRUNTIME140_1.dll 是否存在：
-//   · Minor >= 29 对应 VS2019（14.29）—— 从那一版起才有 VCRUNTIME140_1.dll，
-//     能把「只装过 VS2015（14.0）」的机器也归为「需要装」；
-//   · 不碰 %System32% 路径是因为本安装包在 32 位进程下测 System32 会被 WOW64 重定向到 SysWOW64，
-//     要么用 {sysnative}（旧版 Inno 没有），要么就绕开 —— 注册表判定没有这个坑。
-// 两个视图都查：64 位进程看前一个键，万一被重定向还有 WOW6432Node 兜底。
-function VCRedistPresent: Boolean;
-var
-  K64, K32: String;
-begin
-  K64 := 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
-  K32 := 'SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
-  Result :=
-    ((RegDwordOr0(K64, 'Installed') = 1) or (RegDwordOr0(K32, 'Installed') = 1))
-    and ((RegDwordOr0(K64, 'Minor') >= 29) or (RegDwordOr0(K32, 'Minor') >= 29));
-end;
-
-function NeedsVCRedist: Boolean;
-begin
-  Result := not VCRedistPresent;
-end;
+; VC 运行库改为应用本地部署（见 [Files]），这里不再需要检测/安装。
