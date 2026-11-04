@@ -40,6 +40,11 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     /// <summary>当前播放用的是不是 mpv 内核（状态浮层用它判断数值可信度）。</summary>
     public static bool ActiveKernelIsMpv { get; private set; }
 
+    /// <summary>MF/FFmpegInteropX 内核下的真实视频信息（浮层用）。
+    /// <para>2026-11-04：mpv 已不随包（安装包瘦身），浮层原来只从 mpv 读 → MF 内核永远只有占位符。
+    /// 这里在 FFmpeg 源就绪后从 <c>VideoStreams</c> 取真实分辨率/编码（FFmpegInteropX 暴露）。</para></summary>
+    public static string MfVideoBrief { get; private set; } = "";
+
     private bool _mpvInitialized;   // mpv 实例只初始化一次（Initialize 失败会回落 MPE）
     private string? _mpvFailedUrl;  // 本次会话里 mpv 打不开（起播无视频帧）的 URL → 直接走 MF
     /// <summary>本次会话里 mpv 一帧视频都解不出来的**域名**集合。
@@ -204,6 +209,7 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
         if (view == null || _mediaPlayer == null) return;
         _mediaUrl = url;
         _mediaHeaders = headers;
+        MfVideoBrief = "";   // 新源：旧的分辨率/编码不能留
         _subtitlePathAdded = null;   // 新源上没有我们那条轨
         // 排障：只记头数量与键名（Cookie/token 的值不能落盘）
         Maui.Services.BtFileLog.Write(headers is { Count: > 0 } hh
@@ -508,6 +514,22 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
                 return;
             }
             _interop = interop;
+            // ★ 2026-11-04：记录真实视频信息（浮层在 MF 内核下也有数可显示）。
+            try
+            {
+                var streams = interop.VideoStreams;
+                if (streams is { Count: > 0 })
+                {
+                    var vs = streams[0];
+                    if (vs.PixelWidth > 0 && vs.PixelHeight > 0)
+                    {
+                        MfVideoBrief = "源 " + vs.PixelWidth + "×" + vs.PixelHeight
+                            + (string.IsNullOrEmpty(vs.CodecName) ? "" : " · " + vs.CodecName);
+                        Maui.Services.BtFileLog.Write("[player] " + MfVideoBrief);
+                    }
+                }
+            }
+            catch { }
             // 用官方推荐的 MediaPlaybackItem 路径（GetMediaStreamSource + CreateFromMediaStreamSource
             // 在部分版本组合下会 E_INVALIDARG）。MediaPlaybackItem 本身就是合法的播放器源。
             _mpe!.Source = interop.CreateMediaPlaybackItem();

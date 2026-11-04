@@ -48,7 +48,12 @@ public partial class WatchPage
             //   （用户截图反馈：已经出画面了还提示没有画面）。
             if (!Platforms.Windows.VideoPlayerViewHandler.ActiveKernelIsMpv)
             {
-                StatsOverlayText.Text = "MF 兼容内核（无 mpv 统计）";
+                // ★ 2026-11-04：mpv 已不随包 ⇒ 浮层要能在 MF/FFmpeg 内核下显示真实视频信息。
+                //   分辨率/编码来自 FFmpegInteropX 的 VideoStreams（Handler 就绪时写入）。
+                var brief = Platforms.Windows.VideoPlayerViewHandler.MfVideoBrief;
+                StatsOverlayText.Text = string.IsNullOrEmpty(brief)
+                    ? "MF 兼容内核（等待视频信息…）"
+                    : brief + "\nMF 兼容内核";
                 return;
             }
 

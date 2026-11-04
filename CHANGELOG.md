@@ -40,6 +40,11 @@
 - 已经播起来（>15 秒）的卡顿给 **60 秒**宽限，避免网络抖一下就换线。
 - 同时修 DeactivateMpv() 没复位 ActiveKernelIsMpv 的问题（漏了它，切回 MF 后 MF 的真失败也会被当「mpv 残余」吞掉）。
 
+### 修好：MF 内核下左上角「视频信息」永远不显示
+- mpv 已不随包 ⇒ 浮层只从 mpv 读数，MF/FFmpegInteropX 内核下永远只有占位符。
+- 现在 FFmpeg 源就绪后从 FFmpegInteropX 的 VideoStreams 读取**真实分辨率/编码**（日志 [player] 源 810×1440 · h264），
+  浮层显示「源 810×1440 · h264 / MF 兼容内核」；取不到时才显示「等待视频信息…」。
+
 ### 安装包瘦身：142.8 MB → 88.7 MB（−54 MB，−38%）
 - **VC++ 运行库**：不再塞 25.6 MB 的 `vc_redist.x64.exe` 安装器，改为随包 6 个运行时 DLL（1.6 MB，
   微软允许 app-local 分发）；实测只有 8 个 FFmpeg 原生 DLL 依赖它。
