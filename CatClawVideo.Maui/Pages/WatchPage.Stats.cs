@@ -42,10 +42,21 @@ public partial class WatchPage
     {
         try
         {
+            // ★ 2026-11-04：必须**先判内核**再判统计。
+            //   走 FFmpegInteropX / 原生 MF 时根本没有 mpv 实例，ReadStats() 恒为 null ——
+            //   原顺序会让「画面正常在播」的状态浮层一直显示「尚未出画…」
+            //   （用户截图反馈：已经出画面了还提示没有画面）。
+            if (!Platforms.Windows.VideoPlayerViewHandler.ActiveKernelIsMpv)
+            {
+                StatsOverlayText.Text = "MF 兼容内核（无 mpv 统计）";
+                return;
+            }
+
             var stats = Platforms.Windows.Mpv.MpvVideoBackend.Current?.ReadStats();
             if (stats is not { } s)
             {
-                StatsOverlayText.Text = "尚未出画…";
+                // mpv 在用、但还没解出视频帧（或正在切换）：说明是"等待出画"，不是"没有画面"
+                StatsOverlayText.Text = "mpv 内核 · 等待出画…";
                 return;
             }
 

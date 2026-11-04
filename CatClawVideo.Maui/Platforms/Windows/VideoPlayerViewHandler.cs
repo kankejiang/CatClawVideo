@@ -383,9 +383,19 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
                 PlatformView.Children.Remove(c);
         }
         _mpe!.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
-        VirtualView?.RaiseMediaFailed($"播放失败: {reason}");
+        ActiveKernelIsMpv = false;
+        // ★ 2026-11-04：这里原来先 RaiseMediaFailed 再回落 MF —— 上层 WatchPage 一收到失败
+        //   就「自动换线」，于是 **还没等 MF 把同一条流放起来，线路已经被切走**（实测多例）。
+        //   回落是内部兜底：成功就无声继续，真失败由 MF 的 OnMediaFailed（此时 mpv 已不是当前内核）上报。
         if (!string.IsNullOrEmpty(url) && VirtualView is { } vv)
+        {
+            Maui.Services.BtFileLog.Write($"[player] {reason} → 原地回落 MF 重放（不换线）");
             SetSourceMpe(vv, url, headers);   // VirtualView 为空 = 页面已销毁，别再喂地址
+        }
+        else
+        {
+            VirtualView?.RaiseMediaFailed($"播放失败: {reason}");
+        }
     }
 
     /// <summary>传统路径（原 SetSource 本体）：MF 硬解 / FFmpegInteropX。</summary>
@@ -941,6 +951,20 @@ public class VideoPlayerViewHandler : ViewHandler<VideoPlayerView, Microsoft.UI.
     {
         var view = VirtualView;
         if (view == null) return;
+
+        // ★ 2026-11-04（用户反馈「明明在播的视频也会自动换线路」的真凶）：
+        //   mpv 内核激活后，MPE 的 MediaPlayer 仍会把**旧源被 Source=null 拆掉时的残余失败**
+        //   抛上来（实测 21:17:54：mpv loadfile rc=0 + 首帧渲染 rc=0 之后 3ms，
+        //   这里报 SourceNotSupported）→ WatchPage 收到 MediaFailed 立刻自动换线，
+        //   用户看着画面被切走。mpv 期间 MPE 的失败与真实播放无关，一律忽略；
+        //   真失败由 mpv 自己的渲染失败/起播看门狗走回落链（见 OnMpvRenderFailed）。
+        if (ActiveKernelIsMpv || ReferenceEquals(_delegate, _mpvBackend))
+        {
+            Maui.Services.BtFileLog.Write(
+                $"[player] 忽略 MediaPlayer 的失败（当前内核=mpv，属旧源残余）：{args.Error} {args.ErrorMessage}");
+            return;
+        }
+
         var msg = args.Error switch
         {
             MediaPlayerError.Unknown => $"播放失败（未知错误）: {args.ErrorMessage}",

@@ -234,6 +234,20 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             UpdatePlayIcon();
             try
             {
+                // ★ 2026-11-04：已经真正播起来（位置推进过 15 秒）之后的失败，不再自动换线 ——
+                //   用户反馈「明明在播的视频也会自动换线路」，这类误判最伤人（画面正放着突然被切走）。
+                //   起播阶段（位置 < 15s）仍保留自动换线（那才是"这条线根本播不了"）。
+                var playedSeconds = Player.Position.TotalSeconds;
+                if (playedSeconds > 15)
+                {
+                    WatchLog($"[换线] 已播放 {playedSeconds:F0}s 后失败 → 不自动换线（当前线路保持，提示用户）");
+                    var why0 = _resolvedPlay?.Message;
+                    await ShowTipAsync(string.IsNullOrEmpty(why0)
+                        ? $"播放中断：{Player.ErrorMessage ?? "网络或格式错误"}（已停在当前线路，可手动换线）"
+                        : $"播放中断：{why0}（已停在当前线路，可手动换线）");
+                    return;
+                }
+
                 // ★ 失败自动换线（2026-10-19）：夸克原画这类线路经常"首帧 20 秒不来 / 直接没数据"，
                 //   与其让用户对着「播放失败」点确定后自己去翻线路，不如自动试下一条（最多 2 次）。
                 if (_sources.Count > 1 && _currentSourceIndex >= 0)
@@ -1471,6 +1485,17 @@ public partial class WatchPage : ContentPage, IQueryAttributable, IRemoteKeyHand
             // 判据**不依赖任何内核**（2026-10-19 实测：死线常表现为"黑屏 + 无失败事件 + mpv 已回落"）：
             //   播放位置 OR 缓冲前沿，只要有一个在推进 ⇒ 数据还在来，不换（慢线会继续缓冲，不算死）；
             //   两者都 25 秒没动 ⇒ 这条线真的没料了。
+            // ★ 2026-11-04：暂停/停止时位置和缓冲当然都不动 —— 以前照样累计 25 秒后换线，
+            //   用户暂停去干别的事，回来发现线路已经被切了。状态不对就重置计数。
+            var st = Player.CurrentState;
+            if (st is VideoPlayerState.Paused or VideoPlayerState.Stopped or VideoPlayerState.Failed)
+            {
+                _stallLastPos = Player.Position;
+                _stallLastBuf = Player.BufferedPosition;
+                _stallDeadTicks = 0;
+                return;
+            }
+
             var pos = Player.Position;
             var buf = Player.BufferedPosition;
             if ((pos - _stallLastPos).TotalSeconds > 0.4 || (buf - _stallLastBuf).TotalSeconds > 0.4)
