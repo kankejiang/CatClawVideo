@@ -809,6 +809,44 @@ public class Server {
 
 
 
+
+    /** -Dcatclaw.setall=&lt;包前缀&gt;：把该包下**所有类**的 static boolean 置真（大范围排障）。 */
+    private static void setAllBooleans(ClassLoader loader, java.net.URLClassLoader ucl) {
+        String prefix = System.getProperty("catclaw.setall", "");
+        if (prefix.isEmpty()) return;
+        int n = 0, hit = 0;
+        for (java.net.URL url : ucl.getURLs()) {
+            try {
+                java.io.File f = new java.io.File(url.getFile());
+                if (!f.isFile()) continue;
+                try (java.util.jar.JarFile jar = new java.util.jar.JarFile(f)) {
+                    java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
+                    while (en.hasMoreElements()) {
+                        String name = en.nextElement().getName();
+                        if (!name.endsWith(".class")) continue;
+                        String cls = name.substring(0, name.length() - 6).replace('/', '.');
+                        if (!cls.startsWith(prefix) || cls.contains("$")) continue;
+                        n++;
+                        try {
+                            Class<?> c = Class.forName(cls, true, loader);
+                            for (java.lang.reflect.Field fl : c.getDeclaredFields()) {
+                                if (fl.getType() == java.lang.Boolean.class) {
+                                    try { fl.setAccessible(true); fl.set(null, Boolean.TRUE); hit++; } catch (Throwable ignored) { }
+                                    continue;
+                                }
+                                if (fl.getType() != boolean.class) continue;
+                                int mod = fl.getModifiers();
+                                if (!java.lang.reflect.Modifier.isStatic(mod)) continue;
+                                try { fl.setAccessible(true); fl.setBoolean(null, true); hit++; } catch (Throwable ignored) { }
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        System.err.println("[fields] setall " + prefix + " 扫描 " + n + " 个类，置真 " + hit + " 个 boolean");
+    }
+
     /** -Dcatclaw.readfields=类#字段,...：只读并打印当前值（排障用）。 */
     private static void readFieldValues(ClassLoader loader) {
         String spec = System.getProperty("catclaw.readfields", "");
@@ -1037,6 +1075,7 @@ public class Server {
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
             applyFieldOverrides(loader);
+            setAllBooleans(loader, loader);
             readFieldValues(loader);
             return "loaded";
         }
