@@ -281,3 +281,20 @@ hostStatus 字符串、hostAllowed、_guardReady、guardLease、Context 缺失�
 ### 下一步（唯一还没做的对照实验）
 
 在真机/模拟器上用同一个 jar 跑一次，抓它成功时的 native 调用序列与参数，与桌面 JRE 侧逐条对比。
+
+## 十四、第八轮：反向验证（钉住判定）也没用（2026-11-08 23:25）
+
+新增工具 GatePatcher（-Dcatclaw.gates=类#方法,...）：类加载期把指定方法体换成常量返回，
+用来反证是不是这个判定卡住。实测生效（日志 [gates] 钉住判定）。
+
+| 钉住的目标 | 结果 |
+| --- | --- |
+| merge.A.N1#E / y / z（三个布尔门禁） | 仍占位 |
+| FishCrypto#hostAllowed | 仍占位 |
+
+即这些判定不是最终闸门，壳的占位来自更上游的 VM 状态。
+
+### 教训
+
+对壳内部类做栈变换型插桩（打印返回值）会让它们加载失败（site not loaded）。
+FishCrypto / merge.* 这类类只能用只加日志、不动栈的方式跟踪。
