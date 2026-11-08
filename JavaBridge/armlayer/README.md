@@ -77,3 +77,15 @@ WSL2 本身是个轻量 VM（~300-500MB 常驻），但比 Android 模拟器轻 
 2. **stdio 会被关**：壳有反调试，会把 stdout/stderr 重定向掉。诊断日志必须写独立文件，且在 `dlopen` 之前就 `fopen`。
 3. **/tmp 不存在**：bionic 环境里没有 `/tmp`（Android 没有），日志路径要显式给。
 4. **NDK 自带的 libc.so 是 stub**（199KB，只够链接）；运行必须用**设备上拉的真实 libc.so**（1365KB）。
+
+## 七、准入链推进情况（2026-11-08 21:30）
+
+\`\`\`
+CALL hostInit(Context 占位)   → V ok        （不崩，说明 Context 桩够用）
+CALL hostApply(defCfg 输出)   → I -1        （拒绝：defCfg 是"服务端默认配置"，不是用户配置）
+CALL hostAllowed()            → Z 0         （准入未过，符合 -1 的结果）
+CALL hostStatus()             → 空串
+\`\`\`
+
+结论：**架构可行，剩下的是准入协议问题**（要用 hostApply 期望的那份配置，
+来自服务端握手后下发的用户配置，不是 defCfg 的默认值）。这不是"跑不跑得起来"的问题。
