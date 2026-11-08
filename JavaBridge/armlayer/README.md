@@ -387,3 +387,44 @@ hostStatus() 在 so 里就是不产出字符串（不是我们 JNI 能力不足�
 不再纠结 hostStatus，改为定位占位文案的生产者：壳的字符串由 short[]/byte[] 表在运行时拼出来
 （ArgLogger 已能看到 private static final short[]），把 merge.* 里这些表解出来搜“本地配置未就绪”，
 就能定位到那个方法并读它的分支条件。
+
+## 十八、第十二轮：字符串表破解成功 + 第一道闸门走通（2026-11-08 23:35）
+
+### 破译了壳的字符串编码
+
+反汇编 ([SIII)Ljava/lang/String; 解码器，算法就三行：
+
+    char[] c = new char[len];
+    for (i) c[i] = (char)(table[start + i] ^ key);
+    return new String(c);
+
+配合 fill-array-data 里的 short[] 表，可以离线解出任意文案。
+验证：(table@0x1925d8, 559, 13, 1531) → "empty so path"。
+
+### 定位到占位文案的生产者
+
+用“已知明文反推 key”的办法全库扫描“本地配置未就绪，请检查加载结果”
+命中 FishCrypto.short 表 index 335、key 1549，出现在 FishCrypto.hostEntry 第 1596 条指令。
+
+### 顺着字节码找出真正的闸门
+
+    [1559] VM.n(58238) → Boolean → v8
+    [1571] if-nez v8 → 走错误分支（输“本地配置未就绪…”）
+
+而 ArgLogger 的记录直接给出：58238 = public static volatile boolean merge.A.N1.q
+
+### 置真后：文案变了
+
+设置 N1.q = true 后，占位文案从
+  本地配置未就绪，请检查加载结果
+变成
+  宿主策略处理未就绪，请检查校验结果
+
+这是十二轮里第一次把壳的判定真正往前推了一格：说明“明文反推 key → 定位 hostEntry 分支
+→ 找 VM id → 映射到 Java 字段 → 置真”这套方法是可复用的。
+
+### 下一道闸门
+
+hostEntry 第 1622 条用 VM id 92045（if-nez 后输“宿主策略处理未就绪”），
+但该 id 在 ArgLogger 里没有存值记录，也不是 N1 字段（N1 全部 15 个 boolean 置真无效）。
+下一步要把它注册/映射出来。

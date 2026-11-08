@@ -843,6 +843,15 @@ public class Server {
             String val = s.substring(eq + 1);
             try {
                 Class<?> c = Class.forName(cls, true, loader);
+                if ("*".equals(field)) {   // fields#wildcard：把所有 boolean 字段置真（排障用）
+                    int n = 0;
+                    for (java.lang.reflect.Field ff : c.getDeclaredFields()) {
+                        if (ff.getType() != boolean.class) continue;
+                        try { ff.setAccessible(true); ff.setBoolean(null, true); n++; } catch (Throwable ignored) { }
+                    }
+                    System.err.println("[fields] " + cls + ".* 置真 " + n + " 个 boolean");
+                    continue;
+                }
                 java.lang.reflect.Field f = c.getDeclaredField(field);
                 f.setAccessible(true);
                 Class<?> t = f.getType();
