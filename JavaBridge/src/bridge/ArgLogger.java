@@ -20,10 +20,18 @@ public final class ArgLogger {
     private ArgLogger() { }
 
     private static final String PREFIX = System.getProperty("catclaw.logargs", "");
+    private static final String METHODS = System.getProperty("catclaw.logmethods", "");
 
-    public static boolean enabled() { return !PREFIX.isEmpty(); }
+    public static boolean enabled() { return !PREFIX.isEmpty() || !METHODS.isEmpty(); }
 
-    public static boolean wants(String className) { return className.startsWith(PREFIX); }
+    /** 只打方法名的模式（-Dcatclaw.logmethods）：完全不碰栈，最安全。 */
+    public static boolean wantsMethods(String className) {
+        return !METHODS.isEmpty() && className.startsWith(METHODS);
+    }
+
+    public static boolean wants(String className) {
+        return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className);
+    }
 
     public static byte[] patch(byte[] bytes) {
         try {
@@ -47,6 +55,23 @@ public final class ArgLogger {
                     final boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
                     // 只在"第一个参数是 int"时打印；带第二个 Object 参数的把值也带上
                     final boolean firstInt = desc.length() > 1 && desc.charAt(1) == 'I';
+                    final boolean nameOnly = wantsMethods(cls[0] == null ? "" : cls[0].replace('/', '.'));
+                    if (nameOnly) {
+                        final boolean throwableArg = desc.startsWith("(Ljava/lang/Throwable;");
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(tag);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                        "bridge/ArgLogger", "enter", "(Ljava/lang/String;)V", false);
+                                if (throwableArg) {
+                                    super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "bridge/ArgLogger", "logThrow", "(Ljava/lang/Object;)V", false);
+                                }
+                            }
+                        };
+                    }
                     final boolean secondObj = desc.startsWith("(ILjava/lang/Object;")
                             || desc.startsWith("(ILjava/lang/String;");
                     if (!firstInt) return mv;
@@ -79,6 +104,20 @@ public final class ArgLogger {
         String s = String.valueOf(o);
         if (s.length() > 80) s = s.substring(0, 80) + "…";
         System.err.println("[args] " + tag + " ← " + v + " = " + s);
+    }
+
+    /** 把传进来的 Throwable 打全栈（壳的 endHostEntry 会带出真正的失败原因）。 */
+    public static void logThrow(Object t) {
+        if (t instanceof Throwable) {
+            System.err.println("[throw] 宿主入口异常：");
+            ((Throwable) t).printStackTrace();
+        } else {
+            System.err.println("[throw] 非异常参数: " + t);
+        }
+    }
+
+    public static void enter(String tag) {
+        System.err.println("[m] " + tag);
     }
 
     public static void log(String tag, int v) {

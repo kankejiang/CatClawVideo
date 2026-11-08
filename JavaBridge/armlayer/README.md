@@ -541,3 +541,32 @@ com.github.catvod.spider.merge.A.z1.c() 在**原始 dex 里**就是：
 
 1. 看 z1.run() 里除 c() 之外还做了什么（3388 条指令，可能包含 detail 所需的环境准备）
 2. 若确实依赖 c()，就得从 .so 里找回它的实现（或按调用约定用 native 侧补上）
+
+## 二十三、第十七轮：定位到 boot guard pending（2026-11-09 00:20）
+
+### 用“只打方法名”的安全插桩把 detail 的调用链打了出来
+
+    PianDan.detailContent → PianDan.$host$6c1ebb3cb60973b4
+      → FishCrypto.beginHostEntry → FishCrypto.hostEntry
+        → FishCrypto.businessReady()  → FishCrypto.d(J)
+        → FishCrypto.businessReady()  → FishCrypto.endHostEntry(null)
+
+endHostEntry(null) 说明 hostEntry 正常返回了 null（不是异常），壳的 detailContent 于是返回空串。
+
+### 真正的状态：boot guard 一直是 pending
+
+日志里反复出现（壳自己打的）：
+
+    [SpiderDebug] [Init] FishCrypto boot guard pending
+
+而且每次后都跟一次 FishCrypto.i(int, String)（壳用它上报状态）。
+
+结论：
+- homeContent 能出真实数据，是因为它走 PianDan.V() 的纯 Java 通路（豆瓣 API）
+- detail / search 走 hostEntry，而 hostEntry 在 boot guard 未就绪时直接返回 null
+- 所以下一步不是继续钉布尔，而是让 boot guard 变 ready
+
+### 新增工具
+
+- -Dcatclaw.logmethods=<包前缀>：只打方法名（不碰栈，最安全的插桩）
+- endHostEntry(Throwable) 的参数会被打全栈（本轮靠它确认不是异常而是返回 null）
