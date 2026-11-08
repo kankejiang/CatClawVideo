@@ -474,3 +474,33 @@ hostEntry [960] VM.n(66182) → Boolean → v3 → [974] if-eqz v3 → 失败分
 
 壳的准入是**多级串联判定**（至少 3 级已知：N1.q → N1.C() → FishCrypto.n() 组合），
 每级都能用同一套办法定位；但第 3 级不是单一布尔，需要把整段控制流读完。
+
+## 二十一、第十五轮：★★ 破门 —— homeContent 出真实数据了（2026-11-08 23:55）
+
+### 最后一公里是三个缺失件
+
+| 缺失 | 现象 | 修复 |
+| --- | --- | --- |
+| android.database.sqlite.SQLiteClosable / SQLiteOpenHelper | ClassNotFoundException，崩在 merge.A.U0.<clinit> | 补桩（含引用计数、onCreate/onUpgrade 回调） |
+| SQLiteDatabase 太薄（query 返回 null） | 壳查缓存拿到 null | 改为返回 EmptyCursor，insert 返回自增 id |
+| **kotlin-stdlib.jar 不在 classpath** | okhttp3.Request$Builder.url → NoClassDefFoundError: kotlin/jvm/internal/Intrinsics | 把 vendor/deps/kotlin-stdlib.jar 加进 classpath |
+
+### 结果（真实抓取，非占位）
+
+    {"class":[{"type_id":"hot_gaia","type_name":"热门电影"},…],
+     "list":[{"vod_id":"msearch:后会友期","vod_name":"后会友期",
+              "vod_pic":"https://img3.doubanio.com/…/p2936933522.jpg",
+              "vod_remarks":"评分 8.7"},…]}
+
+**8015 字节的真实 homeContent**，分类 + 豆瓣条目俱全。
+
+### 生效的开关组合
+
+    -Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1
+    -Dcatclaw.gates=com.github.catvod.spider.merge.A.N1#C,com.github.catvod.spider.FishCrypto#*
+    classpath 追加 vendor/deps/kotlin-stdlib.jar
+
+### 仍待解决
+
+detailContent 返回空串（native 侧只有 nKilled/guardLease 轮询，没有真实调用）。
+下一轮：分清是 vid 形式不对（msearch: 需要再搜一次）还是 FishCrypto#* 通配钉过头。

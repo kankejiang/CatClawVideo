@@ -53,7 +53,22 @@ public final class GatePatcher {
             int i = t.indexOf('#');
             if (i < 0) continue;
             String cls = t.substring(0, i), m = t.substring(i + 1);
-            if ((className.equals(cls) || className.endsWith("." + cls)) && method.equals(m)) return true;
+            if ((className.equals(cls) || className.endsWith("." + cls))
+                    && ("*".equals(m) || method.equals(m))) return true;
+        }
+        return false;
+    }
+
+    /** 通配模式只钉"无参返回 boolean"的方法，避免误伤其它逻辑。 */
+    private static boolean hitStrict(String className, String method, String desc) {
+        for (String t : TARGETS) {
+            int i = t.indexOf('#');
+            if (i < 0) continue;
+            String cls = t.substring(0, i), m = t.substring(i + 1);
+            if (!(className.equals(cls) || className.endsWith("." + cls))) continue;
+            if ("*".equals(m)) {
+                if (desc.endsWith(")Z") && desc.indexOf(')') == 1) return true;  // 无参 boolean
+            } else if (method.equals(m)) return true;
         }
         return false;
     }
@@ -75,7 +90,7 @@ public final class GatePatcher {
                 @Override public MethodVisitor visitMethod(int access, String name, String desc,
                                                            String sig, String[] ex) {
                     String dotted = cls[0] == null ? "" : cls[0].replace('/', '.');
-                    if (!hit(dotted, name)) return super.visitMethod(access, name, desc, sig, ex);
+                    if (!hitStrict(dotted, name, desc)) return super.visitMethod(access, name, desc, sig, ex);
                     System.err.println("[gates] 钉住判定 " + dotted + "." + name + desc + " → 常量返回");
                     MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
                     return new MethodVisitor(Opcodes.ASM9, mv) {
