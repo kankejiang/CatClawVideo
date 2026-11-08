@@ -20,7 +20,7 @@ public class Context {
 
     private final File baseDir = new File(System.getProperty("user.dir"), "data");
 
-    public File getFilesDir() { File f = new File(baseDir, "files"); f.mkdirs(); return f; }
+    public File getFilesDir() { File f = new File(baseDir, "files"); f.mkdirs(); System.err.println("[ctx] getFilesDir → " + f.getAbsolutePath()); return f; }
     public File getCacheDir() { File f = new File(baseDir, "cache"); f.mkdirs(); return f; }
     public File getExternalFilesDir(String type) { File f = new File(baseDir, "external" + (type == null ? "" : "/" + type)); f.mkdirs(); return f; }
     public File getDir(String name, int mode) { File f = new File(baseDir, name); f.mkdirs(); return f; }
@@ -85,7 +85,7 @@ public class Context {
     public String getPackageCodePath() { return ""; }
     public int checkCallingOrSelfPermission(String permission) { return 0; }
 
-    public String getPackageName() { return "com.catclaw.video"; }
+    public String getPackageName() { System.err.println("[ctx] getPackageName"); return "com.catclaw.video"; }
     /**
      * ApplicationInfo（2026-11-08）：壳的 FishSoLoader 用 {@code sourceDir} 当"APK 路径"，
      * 直接 zip 打开它读 {@code assets/FishGuard.md5} + {@code .so}（不是走 getAssets()！
@@ -93,6 +93,7 @@ public class Context {
      * 当前装载的 jar（桥通过 {@link android.content.res.AssetManager#setSourceJar} 设置）。
      */
     public ApplicationInfo getApplicationInfo() {
+        System.err.println("[ctx] getApplicationInfo");
         ApplicationInfo ai = new ApplicationInfo();
         String jar = android.content.res.AssetManager.getSourceJar();
         if (jar != null) {

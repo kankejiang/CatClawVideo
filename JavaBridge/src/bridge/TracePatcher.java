@@ -37,7 +37,14 @@ public final class TracePatcher {
         try {
             ClassReader cr = new ClassReader(bytes);
             // 只用 COMPUTE_MAXS：COMPUTE_FRAMES 会在转换期解析壳里尚未加载的类型（实测 TypeNotPresentException）
-            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
+                @Override
+                protected String getCommonSuperClass(String a, String b) {
+                    // 壳里的类大多还没加载，解析会抛 TypeNotPresentException；
+                    // 统一退化成 Object 足够本插桩用（不改语义，只加日志）
+                    return "java/lang/Object";
+                }
+            };
             final String[] cls = {null};
             cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
                 @Override
@@ -68,6 +75,34 @@ public final class TracePatcher {
                                 super.visitLdcInsn(tag + " 返回");
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/TracePatcher", "leave", "(Ljava/lang/String;)V", false);
+                                boolean boxed = true;
+                                switch (opcode) {
+                                    case Opcodes.IRETURN:
+                                        super.visitInsn(Opcodes.DUP);
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                                "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false);
+                                        break;
+                                    case Opcodes.LRETURN:
+                                        super.visitInsn(Opcodes.DUP2);
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                                "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false);
+                                        break;
+                                    case Opcodes.ARETURN:
+                                        super.visitInsn(Opcodes.DUP);
+                                        break;
+                                    case Opcodes.RETURN:
+                                        boxed = false;
+                                        break;
+                                    default:
+                                        boxed = false;
+                                        break;
+                                }
+                                if (boxed) {
+                                    super.visitLdcInsn(tag);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "bridge/TracePatcher", "value",
+                                            "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                }
                             }
                             super.visitInsn(opcode);
                         }
@@ -80,6 +115,11 @@ public final class TracePatcher {
             System.err.println("[trace] 插桩失败，按原字节码加载: " + t);
             return bytes;
         }
+    }
+
+    /** 打返回值（boolean/int/long/String 都能看） */
+    public static void value(String tag, Object v) {
+        System.err.println("[trace] = " + tag + " → " + v);
     }
 
     public static void enter(String tag) { System.err.println("[trace] → " + tag); }
