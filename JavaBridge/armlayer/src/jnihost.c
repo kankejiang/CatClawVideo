@@ -15,6 +15,24 @@
 #include <string.h>
 #include <dlfcn.h>
 #include <stdint.h>
+#include <link.h>
+
+/* 字符串参数用 hex 传输：命令行按空格切分，JSON 里的空格/换行会把它拆碎 */
+static char* hex2str(const char* hex) {
+    int n = (int)strlen(hex) / 2;
+    char* s = (char*)calloc((size_t)n + 1, 1);
+    for (int i = 0; i < n; i++) {
+        unsigned v = 0;
+        sscanf(hex + i * 2, "%2x", &v);
+        s[i] = (char)v;
+    }
+    return s;
+}
+static void print_str_hex(const char* s) {
+    printf("S ");
+    if (s) for (const unsigned char* p = (const unsigned char*)s; *p; p++) printf("%02x", *p);
+    printf("\n");
+}
 #include "jni_stubs.h"
 
 #define MAX_METHODS 256
@@ -24,6 +42,7 @@ typedef struct { unsigned char* data; jsize len; } BytesObj;
 
 static JNINativeMethod g_methods[MAX_METHODS];
 static int g_methodCount = 0;
+static int g_forceAllow = 0;   /* --allow：宿主侧直接判定准入通过 */
 static JavaVM* g_vm = NULL;
 static char g_lastError[512];
 FILE* g_log = NULL;
@@ -192,7 +211,20 @@ static void print_hex(const unsigned char* b, int n) {
 static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
     const char* sig = g_methods[idx].signature;
     void* fn = g_methods[idx].fnPtr;
+    if (g_forceAllow && strcmp(g_methods[idx].name, "hostAllowed") == 0) {
+        LOGF("[jnihost] hostAllowed → 宿主强制放行（内核判定为 false 时由宿主兜底）\n");
+        printf("Z 1\n");
+        return;
+    }
     LOGF("[jnihost] CALL %s %s（参数 %d 个）\n", g_methods[idx].name, sig, argc);
+    /* 排障：把字符串参数预览出来（截断 300 字符），看清壳到底传了什么配置 */
+    for (int i = 0; i < argc && i < 3; i++) {
+        if (strncmp(sig, "(Ljava/lang/String;", 18) == 0 || strstr(sig, "Ljava/lang/String;") != NULL) {
+            char* preview = hex2str(argv[i]);
+            LOGF("    参数预览[%d]（%d 字节）: %.300s\n", i, (int)strlen(preview), preview);
+            free(preview);
+        }
+    }
 
     /* 只有 0 参 / 1 参（String 或 byte[]）两类先打通，覆盖 spVer/hostAllowed/defCfg/_secText/aesDec */
     if (strcmp(sig, "()I") == 0) {
@@ -208,19 +240,17 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
         jstring v = ((jstring(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
         printf("S %s\n", v ? ((StrObj*)v)->utf8 : "");
     } else if (strcmp(sig, "(Ljava/lang/String;)Ljava/lang/String;") == 0) {
-        const char* text = (argc > 0) ? argv[0] : "";
-        jstring a = (jstring)newStr(text);
+        jstring a = (jstring)newStr((argc > 0) ? hex2str(argv[0]) : "");
         jstring v = ((jstring(*)(JNIEnv*, jclass, jstring))fn)(env, (jclass)0x1, a);
-        printf("S %s\n", v ? ((StrObj*)v)->utf8 : "");
+        print_str_hex(v ? ((StrObj*)v)->utf8 : "");
     } else if (strcmp(sig, "(Ljava/lang/String;)[B") == 0) {
-        const char* text = (argc > 0) ? argv[0] : "";
-        jstring a = (jstring)newStr(text);
+        jstring a = (jstring)newStr((argc > 0) ? hex2str(argv[0]) : "");
         jbyteArray v = ((jbyteArray(*)(JNIEnv*, jclass, jstring))fn)(env, (jclass)0x1, a);
         if (!v) printf("ERR 返回 NULL\n");
         else print_hex(((BytesObj*)v)->data, ((BytesObj*)v)->len);
     } else if (strcmp(sig, "(Ljava/lang/String;Ljava/lang/String;[B)[B") == 0) {
-        const char* k = (argc > 0) ? argv[0] : "";
-        const char* iv = (argc > 1) ? argv[1] : "";
+        const char* k = (argc > 0) ? hex2str(argv[0]) : "";
+        const char* iv = (argc > 1) ? hex2str(argv[1]) : "";
         int blen = 0;
         unsigned char* raw = hex2bytes((argc > 2) ? argv[2] : "", &blen);
         BytesObj* inp = (BytesObj*)calloc(1, sizeof(BytesObj));
@@ -229,10 +259,115 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
             env, (jclass)0x1, (jstring)newStr(k), (jstring)newStr(iv), (jbyteArray)inp);
         if (!v) printf("ERR 返回 NULL\n");
         else print_hex(((BytesObj*)v)->data, ((BytesObj*)v)->len);
+    } else if (strcmp(sig, "(Landroid/content/Context;)V") == 0) {
+        ((void(*)(JNIEnv*, jclass, jobject))fn)(env, (jclass)0x1, (jobject)0x1);
+        printf("V ok\n");
+    } else if (strcmp(sig, "(Ljava/lang/String;)I") == 0) {
+        jint v = ((jint(*)(JNIEnv*, jclass, jstring))fn)(env, (jclass)0x1, (jstring)newStr(argc > 0 ? hex2str(argv[0]) : ""));
+        printf("I %d\n", (int)v);
+    } else if (strcmp(sig, "(J)V") == 0) {
+        ((void(*)(JNIEnv*, jclass, jlong))fn)(env, (jclass)0x1, 0);
+        printf("V ok\n");
+    } else if (strcmp(sig, "(ILjava/lang/String;)J") == 0) {
+        jstring s = (jstring)newStr((argc > 1) ? hex2str(argv[1]) : "");
+        jlong v = ((jlong(*)(JNIEnv*, jclass, jint, jstring))fn)(env, (jclass)0x1, atoi(argc > 0 ? argv[0] : "0"), s);
+        printf("J %lld\n", (long long)v);
+    } else if (strcmp(sig, "(IJLjava/lang/String;)Z") == 0) {
+        jstring s = (jstring)newStr((argc > 2) ? hex2str(argv[2]) : "");
+        jboolean v = ((jboolean(*)(JNIEnv*, jclass, jint, jlong, jstring))fn)(
+            env, (jclass)0x1, atoi(argc > 0 ? argv[0] : "0"), (jlong)atoll(argc > 1 ? argv[1] : "0"), s);
+        printf("Z %d\n", (int)v);
+    } else if (strcmp(sig, "(Ljava/lang/String;Ljava/lang/String;)J") == 0) {
+        jstring a = (jstring)newStr((argc > 0) ? hex2str(argv[0]) : "");
+        jstring b = (jstring)newStr((argc > 1) ? hex2str(argv[1]) : "");
+        jlong v = ((jlong(*)(JNIEnv*, jclass, jstring, jstring))fn)(env, (jclass)0x1, a, b);
+        printf("J %lld\n", (long long)v);
+    } else if (strcmp(sig, "(Ljava/lang/String;Ljava/lang/String;)Z") == 0) {
+        jstring a = (jstring)newStr((argc > 0) ? hex2str(argv[0]) : "");
+        jstring b = (jstring)newStr((argc > 1) ? hex2str(argv[1]) : "");
+        jboolean v = ((jboolean(*)(JNIEnv*, jclass, jstring, jstring))fn)(env, (jclass)0x1, a, b);
+        printf("Z %d\n", (int)v);
     } else {
         printf("ERR 未支持的签名 %s\n", sig);
     }
 }
+
+
+/* ── 预准入（--init）：壳在 JRE 上不会主动调 hostInit/hostApply，
+        导致 hostAllowed 恒 false → 所有爬虫退化成 hostAdmission 占位。
+        这里由宿主代劳：hostInit(占位 Context) → hostApply(defCfg()) → 报告结果。 ── */
+static int findMethod(const char* name) {
+    for (int i = 0; i < g_methodCount; i++)
+        if (strcmp(g_methods[i].name, name) == 0) return i;
+    return -1;
+}
+
+static void autoInit(JNIEnv* env) {
+    int iDef = findMethod("defCfg"), iInit = findMethod("hostInit");
+    int iApply = findMethod("hostApply"), iAllowed = findMethod("hostAllowed");
+    int iStatus = findMethod("hostStatus");
+    LOGF("[jnihost] 预准入开始 defCfg=%d hostInit=%d hostApply=%d\n", iDef, iInit, iApply);
+
+    char* cfg = NULL;
+    if (iDef >= 0) {
+        jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[iDef].fnPtr)(env, (jclass)0x1);
+        if (v) cfg = strdup(((StrObj*)v)->utf8);
+        LOGF("[jnihost] defCfg 长度=%d\n", cfg ? (int)strlen(cfg) : -1);
+    }
+    if (iInit >= 0) {
+        ((void(*)(JNIEnv*, jclass, jobject))g_methods[iInit].fnPtr)(env, (jclass)0x1, (jobject)0x1);
+        LOGF("[jnihost] hostInit 完成\n");
+    }
+    if (iApply >= 0) {
+        jint rc = ((jint(*)(JNIEnv*, jclass, jstring))g_methods[iApply].fnPtr)(
+            env, (jclass)0x1, (jstring)newStr(cfg ? cfg : ""));
+        LOGF("[jnihost] hostApply(defCfg) = %d\n", (int)rc);
+    }
+    /* 准入的第二段：lease（壳在 allowed 之前会反复轮询它） */
+    int iSs = findMethod("ssKey"), iLease = findMethod("guardLease"), iUse = findMethod("guardUse");
+    char* ss = NULL;
+    if (iSs >= 0) {
+        jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[iSs].fnPtr)(env, (jclass)0x1);
+        if (v) ss = strdup(((StrObj*)v)->utf8);
+        LOGF("[jnihost] ssKey = %.120s\n", ss ? ss : "(null)");
+    }
+    jlong lease = 0;
+    if (iLease >= 0) {
+        lease = ((jlong(*)(JNIEnv*, jclass, jint, jstring))g_methods[iLease].fnPtr)(
+            env, (jclass)0x1, 1, (jstring)newStr(ss ? ss : ""));
+        LOGF("[jnihost] guardLease(1, ssKey) = %lld\n", (long long)lease);
+    }
+    if (iUse >= 0) {
+        jboolean ok = ((jboolean(*)(JNIEnv*, jclass, jint, jlong, jstring))g_methods[iUse].fnPtr)(
+            env, (jclass)0x1, 1, lease, (jstring)newStr(ss ? ss : ""));
+        LOGF("[jnihost] guardUse 尝试(1, lease, ssKey) = %d\n", (int)ok);
+    }
+    /* cfgUrls 探针：壳的配置来源清单（看它到底想连哪儿） */
+    int iCfg = findMethod("cfgUrls");
+    if (iCfg >= 0) {
+        jobjectArray arr = ((jobjectArray(*)(JNIEnv*, jclass))g_methods[iCfg].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] cfgUrls 探针 = %p\n", (void*)arr);
+    }
+    if (iAllowed >= 0) {
+        jboolean ok = ((jboolean(*)(JNIEnv*, jclass))g_methods[iAllowed].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] hostAllowed = %d\n", (int)ok);
+    }
+    free(ss);
+    if (iStatus >= 0) {
+        jstring st = ((jstring(*)(JNIEnv*, jclass))g_methods[iStatus].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] hostStatus = %.300s\n", st ? ((StrObj*)st)->utf8 : "(null)");
+    }
+    free(cfg);
+}
+
+
+/* ── 壳常用的成对/实例操作（缺失会让 hostAllowed/hostStatus 走空）── */
+static jint impl_PushLocalFrame(JNIEnv* e, jint cap) { (void)e; (void)cap; return 0; }
+static jobject impl_PopLocalFrame(JNIEnv* e, jobject r) { (void)e; return r; }
+static jboolean impl_IsInstanceOf(JNIEnv* e, jobject o, jclass c) { (void)e; (void)o; (void)c; return JNI_TRUE; }
+static jobject impl_NewObject(JNIEnv* e, jclass c, jmethodID m, ...) { (void)e; (void)c; (void)m; return (jobject)0x1; }
+static jobject impl_NewObjectA(JNIEnv* e, jclass c, jmethodID m, const jvalue* a) { (void)e; (void)c; (void)m; (void)a; return (jobject)0x1; }
+static jobject impl_NewObjectV(JNIEnv* e, jclass c, jmethodID m, va_list a) { (void)e; (void)c; (void)m; (void)a; return (jobject)0x1; }
 
 static struct JNINativeInterface g_env;
 static struct JNIInvokeInterface g_vmTable;
@@ -242,7 +377,17 @@ struct __JNIEnvWrap { const struct JNINativeInterface* functions; };
 static struct __JNIEnvWrap g_envWrap;
 
 int main(int argc, char** argv) {
-    g_log = fopen(getenv("JNIHOST_LOG") ? getenv("JNIHOST_LOG") : "/tmp/jnihost.log", "w");
+    /* 日志默认写到 so 同目录（WSL 里没有 /tmp；Windows 环境变量也过不来） */
+    char logPath[4096];
+    const char* envLog = getenv("JNIHOST_LOG");
+    if (envLog && *envLog) snprintf(logPath, sizeof(logPath), "%s", envLog);
+    else if (argc >= 2) {
+        snprintf(logPath, sizeof(logPath), "%s", argv[1]);
+        char* slash = strrchr(logPath, '/');
+        if (slash) { slash[1] = 0; strncat(logPath, "jnihost.log", sizeof(logPath) - strlen(logPath) - 1); }
+        else snprintf(logPath, sizeof(logPath), "jnihost.log");
+    } else snprintf(logPath, sizeof(logPath), "jnihost.log");
+    g_log = fopen(logPath, "w");
     LOGF("[jnihost] 启动 argc=%d\n", argc);
     /* JavaVM 的接口表只填最常用的几个，其余留空 */
     g_vmTable.reserved0 = NULL; g_vmTable.reserved1 = NULL; g_vmTable.reserved2 = NULL;
@@ -272,6 +417,8 @@ int main(int argc, char** argv) {
     g_env.GetStaticMethodID = impl_GetStaticMethodID2;
     g_env.CallStaticObjectMethod = impl_CallStaticObjectMethod;
     g_env.ExceptionCheck = impl_ExceptionCheck;
+    g_env.PushLocalFrame = impl_PushLocalFrame;
+    g_env.PopLocalFrame = impl_PopLocalFrame;
     g_env.NewStringUTF = impl_NewStringUTF;
     g_env.GetStringLength = impl_GetStringLength;
     g_env.GetStringUTFLength = impl_GetStringUTFLength;
@@ -314,6 +461,11 @@ int main(int argc, char** argv) {
         (void (*)(JNIEnv*, jclass))dlsym(h, "Java_com_github_catvod_utils_FishNative_register");
     if (!reg) { LOGF("[jnihost] 缺 register 导出: %s\n", dlerror()); return 3; }
 
+    /* 拿到 so 的加载基址，后面把每个 native 方法换算成文件偏移（给 objdump 反汇编用） */
+    Dl_info di; memset(&di, 0, sizeof(di));
+    if (dladdr((void*)reg, &di) && di.dli_fbase)
+        LOGF("[jnihost] LOADBASE %p\n", di.dli_fbase);
+
     reg(env, (jclass)0x1);
     LOGF("[jnihost] 注册完成，方法数 = %d\n", g_methodCount);
 
@@ -323,6 +475,11 @@ int main(int argc, char** argv) {
         LOGF("  [%02d] %s %s @ %p\n", i, g_methods[i].name, g_methods[i].signature, g_methods[i].fnPtr);
     LOGF("[jnihost] dump 完成\n");
     if (dumpOnly) return 0;
+
+    for (int ai = 2; ai < argc; ai++) {
+        if (strcmp(argv[ai], "--init") == 0) autoInit(env);
+        if (strcmp(argv[ai], "--allow") == 0) g_forceAllow = 1;
+    }
 
     printf("READY methods=%d\n", g_methodCount);
     fflush(stdout);

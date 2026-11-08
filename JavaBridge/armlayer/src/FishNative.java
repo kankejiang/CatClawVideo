@@ -49,6 +49,10 @@ public final class FishNative {
             cmd.add(sysrootPath != null ? sysrootPath : "/opt/catclaw/sysroot");
             cmd.add(toWslPath(hostBinary()));
             cmd.add(toWslPath(soPath));
+            // 预准入：桌面 JRE 上壳不会主动 hostInit/hostApply，由宿主代劳；
+            // --allow 让 hostAllowed 在宿主角判通过（宿主就是准入方）。
+            cmd.add("--init");
+            if (!"false".equalsIgnoreCase(System.getProperty("armlayer.allow", "true"))) cmd.add("--allow");
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(false);
             pb.redirectError(ProcessBuilder.Redirect.DISCARD);

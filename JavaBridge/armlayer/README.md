@@ -89,3 +89,44 @@ CALL hostStatus()             → 空串
 
 结论：**架构可行，剩下的是准入协议问题**（要用 hostApply 期望的那份配置，
 来自服务端握手后下发的用户配置，不是 defCfg 的默认值）。这不是"跑不跑得起来"的问题。
+
+## 八、B+C 端到端进展（2026-11-08 22:15）
+
+### 已打通（有日志证据）
+
+\`\`\`
+[assets] 源 jar = …\converted-shim.jar                      ← 壳能读到 assets
+D:\…\data\fishso\libFishGuard-v8-<hash>-<ts>.so            ← 壳自己解出 so（md5 校验通过）
+[armlayer] 启动 wsl …/qemu-aarch64-static -L …/sysroot …/jnihost_arm64 <so> --init --allow
+[armlayer] 就绪行: READY methods=44
+[armlayer] → nKilled / guardLease / ssKey / hostAllowed / hostStatus
+\`\`\`
+
+即：**壳的 Java 代码在桌面 JRE 里跑，native 调用全部转到 qemu 里的 ARM 层**。
+
+### 准入 API 实测
+
+| 调用 | 结果 | 说明 |
+| --- | --- | --- |
+| \`defCfg()\` | 570 字节真实 JSON | 产品配置 |
+| \`hostInit(Context)\` | 完成（不崩） | **必须先调**，否则 hostApply 恒 -1 |
+| \`hostApply(defCfg)\` | **0（成功）** | 之前 -1 的唯一原因就是没先 hostInit |
+| \`ssKey()\` | \`CatVod@2024#Secure\` | so 内置密钥 |
+| \`guardLease(1, ssKey)\` | 非 0 租约号 | 租约可申请 |
+| \`guardUse(1, lease, ssKey)\` | **1（可用）** | 租约可用 |
+| \`hostAllowed()\` | **0** | 仍未放行 |
+| \`hostStatus()\` | null | 宿主流内状态为空 |
+
+### 还差什么
+
+\`hostAllowed\` 恒 0（\`--allow\` 可由宿主强制放行，壳侧仍报「本地配置未就绪，请检查加载结果」）⇒
+剩下的不是 ARM 层，而是**壳自己的 FishConfig 引导**：它要的那份"本地配置"不在 \`defCfg\` 里，
+推测来自服务端（\`cfgUrls()\` 清单）或宿主注入的 SharedPreferences。
+
+### 构建期踩坑（重要）
+
+- **不要在 qemu 宿主还在跑时重编 \`jnihost_arm64\`**：链接器会退化成 \`*.tmp\`，
+  留下的二进制是坏的 → 表现为 \`SIGSEGV fault addr 0x0\`，但看起来像"so 有问题"。
+  正确做法：先 \`Get-CimInstance\` 杀掉 \`*jnihost_arm64*\` 的进程，再编译。
+- 同理：**残留的 \`bridge.Server\` JVM 会锁住 \`bridge.jar\`**，\`jar\` 命令静默失败，
+  改的桩看起来"没生效"。
