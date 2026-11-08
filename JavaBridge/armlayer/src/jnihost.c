@@ -265,6 +265,12 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
         printf("S %s\n", g_statusOverride);
         return;
     }
+    /* 闸门三连里 y() 的候选就是 _guardReady：宿主侧一并放行，看能否推进 */
+    if (g_forceAllow && strcmp(g_methods[idx].name, "_guardReady") == 0) {
+        LOGF("[jnihost] _guardReady → 宿主强制放行\n");
+        printf("Z 1\n");
+        return;
+    }
     if (g_forceAllow && strcmp(g_methods[idx].name, "hostAllowed") == 0) {
         LOGF("[jnihost] hostAllowed → 宿主强制放行（内核判定为 false 时由宿主兜底）\n");
         printf("Z 1\n");

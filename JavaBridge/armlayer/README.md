@@ -234,3 +234,26 @@ hostStatus() 仍返回 null（壳靠它判断"配置就绪"），所以 homeCont
 
 直接跟踪 com.github.catvod.spider.merge.A.N1，把 E/y/z 三个判定与我们的
 hostAllowed/hostStatus/guardLease 返回值对齐，找出它们真正读的东西。
+
+## 十二、第五轮：闸门三连的实测排除（2026-11-08 23:10）
+
+对 merge.A.N1 的三个布尔判定做了逐一对照：
+
+| 判定 | 取值来源（反汇编） | 我们的处理 | 结果 |
+| --- | --- | --- | --- |
+| E()Z | moyu VM id 51665（与 FishCrypto.hostAllowed 同 id） | hostAllowed 强制 1 | 未解锁 |
+| y()Z | moyu VM id 5111 | _guardReady 强制 1 | 未解锁 |
+| z(J)Z | 带 long 的 VM 调用 | guardLease 本就有值 | 未解锁 |
+
+### 同时排除的其它假设
+
+- prefs：给 Context.getSharedPreferences 加全量读日志，跑完整 homeContent 一次都没读 ⇒ 配置不在 SharedPreferences
+- 设备身份：把真机时代的 spUtils.xml（hide_appgz_android_id / token / utdid / new_key）灌进数据目录，仍占位且没触发任何 prefs 读
+- 设置中心优先：先 load FishConfig 再 load PianDan，两个站点都回同一个占位
+- hostStatus 内容：覆盖成 defCfg / "1" / okjson 无变化（并确认 --status= 参数确实到了宿主）
+
+### 结论
+
+壳的“本地配置”既不在 prefs、也不是 hostStatus 字符串，也与我们放行的几个 native 判定无关；
+最可能来自它自己向服务端拉取（cfgUrls() 的 5 条密文 + _sv 的 updateUrl/content 键）。
+下一步应验证网络面：给 JVM 挂本地代理，看壳是否发起 HTTP、请求什么、响应是否被它拒。

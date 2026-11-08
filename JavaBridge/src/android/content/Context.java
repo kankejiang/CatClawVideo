@@ -188,7 +188,11 @@ public class Context {
             // 留痕：凭据类键的"读"必须看得见 —— 只看到写会误判"没写"，
             // 实际可能是 jar 根本没走 SharedPreferences 这条路（2026-09-25 网盘登录态排障）
             boolean cred = key != null && (key.contains("_ck") || key.endsWith("St") || key.contains("token") || key.contains("_ut"));
-            if (cred) System.err.println("[prefs] get " + name + "." + key + " → " + (v instanceof String s ? (s.isEmpty() ? "空" : s.length() + "B") : "缺省"));
+            // 2026-11-08：FishGuard 壳的"本地配置"就存在 prefs 里（键名 fish_req/fish_resp/content/tag…），
+            // 排障时必须看到**全部**读键，只打凭据类会漏掉配置本身。
+            System.err.println("[prefs 全量读] " + name + "." + key + " → "
+                    + (v instanceof String s2 ? (s2.isEmpty() ? "空" : s2.length() + "B") : v == null ? "缺省" : String.valueOf(v)));
+            if (cred) { }
             return v instanceof String ? (String) v : defValue;
         }
         @Override public java.util.Set<String> getStringSet(String key, java.util.Set<String> defValue) { Object v = store().get(key); return v instanceof java.util.Set ? (java.util.Set<String>) v : defValue; }
