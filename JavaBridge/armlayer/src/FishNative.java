@@ -51,6 +51,12 @@ public final class FishNative {
             cmd.add(toWslPath(soPath));
             cmd.add("--init");
             if (!"false".equalsIgnoreCase(System.getProperty("armlayer.allow", "true"))) cmd.add("--allow");
+            String st = System.getProperty("armlayer.status", "");
+            if (!st.isEmpty()) {
+                StringBuilder hx = new StringBuilder("--status=");
+                for (byte bb : st.getBytes("UTF-8")) hx.append(String.format("%02x", bb & 0xff));
+                cmd.add(hx.toString());
+            }
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(false);
             pb.redirectError(ProcessBuilder.Redirect.DISCARD);

@@ -54,7 +54,8 @@ static const char* impl_GetStringUTFChars(JNIEnv*, jstring, jboolean*);
 static char g_lastInstId[256];   /* GetMethodID 记录的方法名+签名 */
 static JNINativeMethod g_methods[MAX_METHODS];
 static int g_methodCount = 0;
-static int g_forceAllow = 0;   /* --allow：宿主侧直接判定准入通过 */
+static int g_forceAllow = 0;
+static char g_statusOverride[4096];   /* --status <hex>：宿主直接给 hostStatus 一个值 */   /* --allow：宿主侧直接判定准入通过 */
 static JavaVM* g_vm = NULL;
 static char g_lastError[512];
 FILE* g_log = NULL;
@@ -234,6 +235,36 @@ static void print_hex(const unsigned char* b, int n) {
 static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
     const char* sig = g_methods[idx].signature;
     void* fn = g_methods[idx].fnPtr;
+    /* 壳自己调 hostInit 之后补一次 apply：实测壳只 init 不 apply，hostStatus 就永远是 null */
+    if (strcmp(g_methods[idx].name, "hostInit") == 0) {
+        ((void(*)(JNIEnv*, jclass, jobject))g_methods[idx].fnPtr)(env, (jclass)0x1, (jobject)0x1);
+        int iDef = -1, iApp = -1;
+        for (int i = 0; i < g_methodCount; i++) {
+            if (!strcmp(g_methods[i].name, "defCfg")) iDef = i;
+            if (!strcmp(g_methods[i].name, "hostApply")) iApp = i;
+        }
+        if (iDef >= 0 && iApp >= 0) {
+            jstring cfg = ((jstring(*)(JNIEnv*, jclass))g_methods[iDef].fnPtr)(env, (jclass)0x1);
+            jint rc = ((jint(*)(JNIEnv*, jclass, jstring))g_methods[iApp].fnPtr)(env, (jclass)0x1, cfg);
+            LOGF("[jnihost] 壳自己调 hostInit 之后补一次 apply = %d\n", (int)rc);
+        }
+        printf("V ok\n");
+        return;
+    }
+    if (g_statusOverride[0] && strcmp(g_methods[idx].name, "hostStatus") == 0) {
+        if (strcmp(g_statusOverride, "auto") == 0) {
+            /* auto：直接把 defCfg 当状态回给壳（实验用） */
+            for (int i = 0; i < g_methodCount; i++) {
+                if (strcmp(g_methods[i].name, "defCfg") == 0) {
+                    jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[i].fnPtr)(env, (jclass)0x1);
+                    printf("S %s\n", v ? ((StrObj*)v)->utf8 : "");
+                    return;
+                }
+            }
+        }
+        printf("S %s\n", g_statusOverride);
+        return;
+    }
     if (g_forceAllow && strcmp(g_methods[idx].name, "hostAllowed") == 0) {
         LOGF("[jnihost] hostAllowed → 宿主强制放行（内核判定为 false 时由宿主兜底）\n");
         printf("Z 1\n");
@@ -603,6 +634,39 @@ static jobject impl_CallObjectMethodCB(JNIEnv* e, jobject obj, jmethodID mid, ..
     return r;
 }
 
+
+/* 其它返回类型的回调（壳对 File/prefs 这类对象会调 getAbsolutePath/exists/length…） */
+static int cbRaw(jobject recv) {
+    /* 统一走一次回调，返回原始应答首行 */
+    if (!g_lastInstId[0]) return 0;
+    cbInvoke(tokenId(recv), g_lastInstId, NULL, 0);
+    return 1;
+}
+static jint impl_CallIntMethodCB(JNIEnv* e, jobject o, jmethodID m, ...) {
+    (void)e; (void)m;
+    if (!cbRaw(o)) return 0;
+    if (g_cbReply[0] == 'R' && g_cbReply[1] == 'I') return (jint)atol(g_cbReply + 3);
+    return 0;
+}
+static jlong impl_CallLongMethodCB(JNIEnv* e, jobject o, jmethodID m, ...) {
+    (void)e; (void)m;
+    if (!cbRaw(o)) return 0;
+    if (g_cbReply[0] == 'R' && g_cbReply[1] == 'I') return (jlong)atoll(g_cbReply + 3);
+    return 0;
+}
+static jboolean impl_CallBooleanMethodCB(JNIEnv* e, jobject o, jmethodID m, ...) {
+    (void)e; (void)m;
+    if (!cbRaw(o)) return JNI_FALSE;
+    if (g_cbReply[0] == 'R' && g_cbReply[1] == 'Z') return g_cbReply[3] == '1' ? JNI_TRUE : JNI_FALSE;
+    return JNI_FALSE;
+}
+static void impl_CallVoidMethodCB(JNIEnv* e, jobject o, jmethodID m, ...) {
+    (void)e; (void)m;
+    cbRaw(o);
+}
+/* GetObjectClass：把接收者自己当"类"返回（壳随后用它取方法，tokenId 一致即可） */
+static jclass impl_GetObjectClassCB(JNIEnv* e, jobject o) { (void)e; return (jclass)o; }
+
 static struct JNINativeInterface g_env;
 static struct JNIInvokeInterface g_vmTable;
 /* C++ 编译的 .so 里 JNIEnv 是 _JNIEnv*：首字段才是函数表指针。
@@ -655,7 +719,11 @@ int main(int argc, char** argv) {
     g_env.CallObjectMethod = impl_CallObjectMethodCB;
     g_env.CallObjectMethodV = impl_CallObjectMethodV;
     g_env.CallObjectMethodA = impl_CallObjectMethodA;
-    g_env.CallBooleanMethod = impl_CallBooleanMethod;
+    g_env.CallBooleanMethod = impl_CallBooleanMethodCB;
+    g_env.CallIntMethod = impl_CallIntMethodCB;
+    g_env.CallLongMethod = impl_CallLongMethodCB;
+    g_env.CallVoidMethod = impl_CallVoidMethodCB;
+    g_env.GetObjectClass = impl_GetObjectClassCB;
     g_env.NewObjectArray = impl_NewObjectArray;
     g_env.GetObjectArrayElement = impl_GetObjectArrayElement;
     g_env.SetObjectArrayElement = impl_SetObjectArrayElement;
@@ -723,6 +791,11 @@ int main(int argc, char** argv) {
     for (int ai = 2; ai < argc; ai++) {
         if (strcmp(argv[ai], "--init") == 0) doInit = 1;
         if (strcmp(argv[ai], "--allow") == 0) g_forceAllow = 1;
+        if (strncmp(argv[ai], "--status=", 9) == 0) {
+            char* s = hex2str(argv[ai] + 9);
+            snprintf(g_statusOverride, sizeof(g_statusOverride), "%s", s);
+            free(s);
+        }
     }
 
     /*

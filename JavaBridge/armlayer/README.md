@@ -204,3 +204,33 @@ rebuild 前必须 wsl -e pkill -f jnihost_arm64：Windows 侧 kill 不到真正�
 hostStatus() 仍返回 null（壳靠它判断"配置就绪"），所以 homeContent 还是占位。
 下一轮：让 hostStatus 有值 —— 大概率它内部还要回调 Java 读某个文件/pref，
 把回调面扩大（getSharedPreferences / getExternalFilesDir / exists / length 等）再观察。
+
+## 十一、第四轮：字节码跟踪器修好 + 定位到闸门类（2026-11-08 22:52）
+
+### 修好 TracePatcher
+
+之前它在 visitMaxs 里注入 try/catch —— 那是无效字节码，被跟踪的类直接加载失败
+（现象：开跟踪后 load 就报 site not loaded）。现在只保留方法入口/返回日志，安全。
+
+实测（-Dcatclaw.trace.prefix=com.github.catvod.spider.）一次 homeContent 产出
+1080 行跟踪，类加载/调用链完整可见。这是后续排障的关键工具。
+
+### 找到闸门类
+
+跟踪尾部（占位返回前的最后几步）：
+
+    merge.A.N1.M() → N1.Z() → N1.l0() → N1.E()Z → N1.y()Z → N1.z(J)Z → B1.<init> → InitOrigin.schedule(...)
+
+即壳在返回占位之前，会依次问 merge.A.N1 的 E() / y() / z(J) 三个布尔判定 ——
+这几乎肯定就是"宿主就绪/配置就绪/授权"三连。当前它们返回 false，于是走占位分支。
+
+### 另外验证过（都不成立）
+
+- hostStatus 覆盖成 defCfg / "1" / okjson → homeContent 仍是占位 ⇒ 不是状态字符串内容问题
+- 在壳的 hostInit 之后自动补 hostApply（返回 0 成功）→ 仍然占位
+- 扩大回调面（CallInt/Boolean/Long/Void + GetObjectClass）→ 壳只回调 getFilesDir，没有新增
+
+### 下一轮
+
+直接跟踪 com.github.catvod.spider.merge.A.N1，把 E/y/z 三个判定与我们的
+hostAllowed/hostStatus/guardLease 返回值对齐，找出它们真正读的东西。

@@ -72,23 +72,6 @@ public final class TracePatcher {
                             super.visitInsn(opcode);
                         }
 
-                        @Override
-                        public void visitMaxs(int maxStack, int maxLocals) {
-                            // 兜一个 catch-all：把逃出方法的异常打全栈再抛回去
-                            Label start = new Label();
-                            Label end = new Label();
-                            Label handler = new Label();
-                            super.visitTryCatchBlock(start, end, handler, "java/lang/Throwable");
-                            super.visitLabel(start);
-                            super.visitLabel(end);
-                            super.visitLabel(handler);
-                            super.visitLdcInsn(tag);
-                            super.visitInsn(Opcodes.DUP);
-                            super.visitMethodInsn(Opcodes.INVOKESTATIC,
-                                    "bridge/TracePatcher", "threw", "(Ljava/lang/String;Ljava/lang/Throwable;)V", false);
-                            super.visitInsn(Opcodes.ATHROW);
-                            super.visitMaxs(maxStack, maxLocals);
-                        }
                     };
                 }
             }, 0);
