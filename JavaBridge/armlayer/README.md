@@ -257,3 +257,27 @@ hostAllowed/hostStatus/guardLease 返回值对齐，找出它们真正读的东�
 壳的“本地配置”既不在 prefs、也不是 hostStatus 字符串，也与我们放行的几个 native 判定无关；
 最可能来自它自己向服务端拉取（cfgUrls() 的 5 条密文 + _sv 的 updateUrl/content 键）。
 下一步应验证网络面：给 JVM 挂本地代理，看壳是否发起 HTTP、请求什么、响应是否被它拒。
+
+## 十三、第六/七轮：又排除了四条（2026-11-08 23:20）
+
+| 假设 | 实验 | 结果 |
+| --- | --- | --- |
+| 网络拉配置 | JVM 挂本地代理，跑完整 homeContent | 代理收到 0 个请求，壳根本不发 HTTP |
+| 加密状态文件是配置 | 解出 files/moyu/smart_history_collection_config（ENC:+base64，53B） | 是播放历史类状态，不是配置；用壳自己的 _secAesCbcDec/extDe/urlDe 解都返回 NULL |
+| 异步初始化后重试 | 连打 5 次 homeContent（8/16/24/32/40s） | 5 次全是占位 |
+| 非 ART 走降级分支 | -Djava.vm.name=Dalvik 伪装 | 无变化 |
+
+### 另外记录
+
+- Context 面只用到 getFilesDir()（3 次）；getPackageName / getApplicationInfo 一次都没调
+- Build 桩早已对齐真机（MODEL=M2011K2C / SDK_INT=33 / SUPPORTED_ABIS=arm64-v8a）
+- 壳确实会往 filesDir 写状态，说明文件系统与 JNI 通路完全正常
+
+### 结论
+
+壳的就绪判定只取决于它自己 VM（moyu.fucking.*）里的内部值；这些值不来自 prefs、网络、
+hostStatus 字符串、hostAllowed、_guardReady、guardLease、Context 缺失方法、Dalvik 伪装。
+
+### 下一步（唯一还没做的对照实验）
+
+在真机/模拟器上用同一个 jar 跑一次，抓它成功时的 native 调用序列与参数，与桌面 JRE 侧逐条对比。
