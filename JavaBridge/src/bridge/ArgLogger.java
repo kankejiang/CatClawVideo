@@ -102,7 +102,7 @@ public final class ArgLogger {
 
     public static void log2(String tag, int v, Object o) {
         String s = String.valueOf(o);
-        if (s.length() > 80) s = s.substring(0, 80) + "…";
+        if (s.length() > 220) s = s.substring(0, 220) + "…";
         System.err.println("[args] " + tag + " ← " + v + " = " + s);
     }
 

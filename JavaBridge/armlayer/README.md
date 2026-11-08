@@ -608,3 +608,47 @@ hostEntry 段内实际发生的事情（按顺序）：
 
 - homeContent：✅ 真实数据（走 PianDan.V() 纯 Java 通路）
 - detailContent / searchContent：❌ hostEntry 返回 null，尚未定位到具体分支
+
+## 二十五、第十九轮：hostEntry 的会话对象与 null 分支（2026-11-09 00:40）
+
+### 段内成员映射（这次把截断放宽到 220 字符，看全了）
+
+    b.e        public boolean com.github.catvod.spider.b.e        ← 会话标志，先读后写
+    b.a        public final long com.github.catvod.spider.b.a     ← 时间戳
+    82103      public static long java.lang.Math.min(long,long)
+    71183      public static boolean FishCrypto.businessReady()
+    68692      public static boolean FishCrypto.d(long)
+    7377/42033 两个 short[] 解码器（返回静态 String）
+
+### b.e 只有三处写
+
+| 方法 | 位置 |
+| --- | --- |
+| FishCrypto.beginHostEntry | @94 / @170 |
+| FishCrypto.invokeHost | @138 |
+
+### beginHostEntry 的分派方式
+
+    [72] const v3, 33985            ← VM 里 33985 = 字符串 "homeContent"
+    [79] VM.n(33985, 会话, [args])  → Boolean
+    [94] b.e = 该布尔
+    [100] VM.n(11755, ...)          ← 另一层分派
+    [112] VM.n(57070, null, [ctx, op]) → String
+
+也就是说：**beginHostEntry 用“操作名”当键在 VM 注册表里查处理器**，
+查不到就走不到业务逻辑。homeContent 能出数据是因为它走的是 PianDan 自己的 V()；
+detail 走到 hostEntry 后返回 null，说明这一层的处理器没有被正确装配。
+
+### 结论（第十九轮的判断）
+
+- 壳的业务入口依赖一张**以操作名为键的 VM 处理器表**，这张表由 NP 加固的 native 侧在
+  boot guard 完成时装配；我们这边 guard 永远 pending，表就是空的 → hostEntry 返回 null。
+- 继续往下推，需要把 NP 加固的 guard 完成条件逆向出来（工作量远大于前面所有轮次）。
+
+### 目前可交付的能力边界
+
+| 能力 | 状态 |
+| --- | --- |
+| ARM 层执行 FishGuard（qemu-user + 真 bionic） | ✅ 稳定 |
+| 壳 Java 侧完整跑起来、homeContent 真实数据 | ✅ |
+| detailContent / searchContent / playerContent | ❌ 受 guard 装配限制 |
