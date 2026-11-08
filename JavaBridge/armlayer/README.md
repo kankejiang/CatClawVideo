@@ -504,3 +504,40 @@ hostEntry [960] VM.n(66182) → Boolean → v3 → [974] if-eqz v3 → 失败分
 
 detailContent 返回空串（native 侧只有 nKilled/guardLease 轮询，没有真实调用）。
 下一轮：分清是 vid 形式不对（msearch: 需要再搜一次）还是 FishCrypto#* 通配钉过头。
+
+## 二十二、第十六轮：找到壳的“毒化方法”，但 detail 仍空（2026-11-09 00:10）
+
+### 关键发现：壳里有个方法被故意写成“运行时抛异常”
+
+com.github.catvod.spider.merge.A.z1.c() 在**原始 dex 里**就是：
+
+    new-instance v0, Ljava/lang/RuntimeException;
+    const-string v1, "d2j fail translate: java.lang.NullPointerException...np.guard.NPIrGuard..."
+    invoke-direct {v0, v1, ...}
+    throw v0
+
+栈里能看到 np.proguard / np.guard.NPIrGuard —— 厂商的保护器（NP 加固）在编译期把方法体换成了这段，
+真正的实现在 .so 里，Android 上由它运行时还原。我们 JRE 侧没有这个还原机制，
+所以 z1.run()（3388 条指令的初始化任务）一跑到 c() 就抛，日志即
+"[Init] async task failed: RuntimeException: d2j fail translate"。
+
+处理：用 -Dcatclaw.gates=...merge.A.z1#c 把 c() 改成空实现（不抛）。
+异常消失了，但 detailContent / searchContent 仍然是空：
+
+    detail(msearch:谷雨) = 0B
+    detail(1292052)      = 0B
+    search(肖申克)        = {"list":[],"parse":0,"jx":0}
+
+而 homeContent 照常 7.4KB 真实数据。
+
+### 结论
+
+- homeContent 走的是壳里的 Java 数据通路（豆瓣 API），已经通了
+- search/detail 走的是**宿主入口（native）**，而我们这边没有产生真实调用
+  （native 日志里只有 nKilled/guardLease 轮询）
+- z1 那个初始化任务被 NP 加固破坏，很可能是 detail/search 依赖的前置步骤
+
+### 下一步
+
+1. 看 z1.run() 里除 c() 之外还做了什么（3388 条指令，可能包含 detail 所需的环境准备）
+2. 若确实依赖 c()，就得从 .so 里找回它的实现（或按调用约定用 native 侧补上）
