@@ -130,3 +130,35 @@ D:\…\data\fishso\libFishGuard-v8-<hash>-<ts>.so            ← 壳自己解出
   正确做法：先 \`Get-CimInstance\` 杀掉 \`*jnihost_arm64*\` 的进程，再编译。
 - 同理：**残留的 \`bridge.Server\` JVM 会锁住 \`bridge.jar\`**，\`jar\` 命令静默失败，
   改的桩看起来"没生效"。
+
+## 九、第二轮：准入链的真实卡点（2026-11-08 22:40）
+
+### 新拿到的内部事实
+
+| 探针 | 结果 | 含义 |
+| --- | --- | --- |
+| cfgUrls() | 5 条 base64 密文 | 配置来源清单，需壳内部密钥解 |
+| _sv(i) | fish_req / fish_resp / kill / killMsg / updateUrl / content / tag | 壳的存储键名，配置就在这些键里 |
+| ssKey() | CatVod@2024#Secure | so 内置对称密钥 |
+
+### 壳在 JNI 里实际调了哪些函数
+
+日志里的未实现槽位：#19 PushLocalFrame、#20 PopLocalFrame、#28 NewObject、
+#32 IsInstanceOf、#34 CallObjectMethod、#172 NewObjectArray（已实现）、#228 ExceptionCheck。
+
+其中 **#34 CallObjectMethod 是关键**：壳要回调 Java 侧（读 Context 的设备标识 / SharedPreferences），
+而我们目前只做了 Java → ARM 单向转发。设备身份（真机 prefs 里的 hide_appgz_android_id /
+hide_appgz_token / hide_appgz_utdid）正是壳完成 host 准入所需的材料，拿不到 →
+hostAllowed=0、hostStatus=null → 所有站点回「本地配置未就绪」。
+
+### 下一轮的具体动作
+
+1. jnihost 里加回调通道：ARM 侧 CallObjectMethod / GetMethodID / GetObjectClass 通过同一条管道
+   发 CB <objid> <method> <args> 给 Java 侧，Java 侧（FishNative 门面背后）执行后回结果。
+2. 首批要打通的方法：Context.getPackageName / getSharedPreferences / getFilesDir / getApplicationInfo。
+3. 有了真实 Context 回调，hostInit 才能拿到设备身份 → hostAllowed 才有机会为 1。
+
+### 构建脚本修正
+
+rebuild 前必须 wsl -e pkill -f jnihost_arm64：Windows 侧 kill 不到真正的 qemu 进程
+（Windows 看到的是 wsl.exe），不杀就会生成 *.tmp、留下坏二进制。

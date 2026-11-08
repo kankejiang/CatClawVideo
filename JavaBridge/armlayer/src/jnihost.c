@@ -37,8 +37,18 @@ static void print_str_hex(const char* s) {
 
 #define MAX_METHODS 256
 
-typedef struct { char* utf8; jsize len; } StrObj;
-typedef struct { unsigned char* data; jsize len; } BytesObj;
+#define MAGIC_STR   0x53545231u
+#define MAGIC_BYTES 0x42595431u
+#define MAGIC_ARR   0x41525231u
+typedef struct { unsigned int magic; char* utf8; jsize len; } StrObj;
+typedef struct { unsigned int magic; unsigned char* data; jsize len; } BytesObj;
+typedef struct { unsigned int magic; jobject* items; jsize len; } ObjArray;
+
+
+/* 前向声明：autoInit 里要用到这些（定义在下面） */
+static jsize impl_GetArrayLength(JNIEnv*, jarray);
+static jobject impl_GetObjectArrayElement(JNIEnv*, jobjectArray, jsize);
+static const char* impl_GetStringUTFChars(JNIEnv*, jstring, jboolean*);
 
 static JNINativeMethod g_methods[MAX_METHODS];
 static int g_methodCount = 0;
@@ -54,6 +64,7 @@ FILE* g_log = NULL;
 /* ── 字符串/数组 ── */
 static StrObj* newStr(const char* utf8) {
     StrObj* s = (StrObj*)calloc(1, sizeof(StrObj));
+    s->magic = MAGIC_STR;
     s->utf8 = strdup(utf8 ? utf8 : "");
     s->len = (jsize)strlen(s->utf8);
     return s;
@@ -89,12 +100,20 @@ static void impl_GetStringUTFRegion(JNIEnv* e, jstring js, jsize start, jsize le
 static jbyteArray impl_NewByteArray(JNIEnv* e, jsize len) {
     (void)e;
     BytesObj* b = (BytesObj*)calloc(1, sizeof(BytesObj));
+    b->magic = MAGIC_BYTES;
     b->len = len;
     b->data = (unsigned char*)calloc((size_t)(len > 0 ? len : 1), 1);
     return (jbyteArray)b;
 }
 
-static jsize impl_GetArrayLength(JNIEnv* e, jarray arr) { (void)e; return arr ? ((BytesObj*)arr)->len : 0; }
+static jsize impl_GetArrayLength(JNIEnv* e, jarray arr) {
+    (void)e;
+    if (!arr) return 0;
+    unsigned int m = *(unsigned int*)arr;
+    if (m == MAGIC_ARR) return ((ObjArray*)arr)->len;
+    if (m == MAGIC_BYTES) return ((BytesObj*)arr)->len;
+    return 0;
+}
 
 static jbyte* impl_GetByteArrayElements(JNIEnv* e, jbyteArray arr, jboolean* isCopy) {
     (void)e; if (isCopy) *isCopy = JNI_FALSE;
@@ -347,6 +366,38 @@ static void autoInit(JNIEnv* env) {
     if (iCfg >= 0) {
         jobjectArray arr = ((jobjectArray(*)(JNIEnv*, jclass))g_methods[iCfg].fnPtr)(env, (jclass)0x1);
         LOGF("[jnihost] cfgUrls 探针 = %p\n", (void*)arr);
+        if (arr) {
+            jsize n = impl_GetArrayLength(env, (jarray)arr);
+            LOGF("[jnihost] cfgUrls 内容（%d 条）:\n", (int)n);
+            for (jsize k = 0; k < n && k < 8; k++) {
+                jobject el = impl_GetObjectArrayElement(env, arr, k);
+                const char* s = el ? impl_GetStringUTFChars(env, (jstring)el, NULL) : NULL;
+                LOGF("    [%d] %.200s\n", (int)k, s ? s : "(null)");
+            }
+        }
+    }
+    /* _sv(i)：壳的"服务端值"取用口，试 0..7 看能否直接拿到明文 URL */
+    int iSv = findMethod("_sv");
+    if (iSv >= 0) {
+        LOGF("[jnihost] _sv 探针:\n");
+        for (int k = 0; k < 8; k++) {
+            jstring v = ((jstring(*)(JNIEnv*, jclass, jint))g_methods[iSv].fnPtr)(env, (jclass)0x1, k);
+            LOGF("    sv[%d] = %.200s\n", k, v ? ((StrObj*)v)->utf8 : "(null)");
+        }
+    }
+    /* Go 引擎探针：so 里带 fishGoAbiVersion / startGo，hostAllowed 可能依赖它 */
+    int iGoVer = findMethod("fishGoAbiVersion");
+    if (iGoVer >= 0) {
+        jint v = ((jint(*)(JNIEnv*, jclass))g_methods[iGoVer].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] fishGoAbiVersion 探针 = %d\n", (int)v);
+    }
+    int iStartGo = findMethod("startGo");
+    if (iStartGo >= 0) {
+        BytesObj* empty = (BytesObj*)calloc(1, sizeof(BytesObj));
+        empty->data = (unsigned char*)calloc(1, 1); empty->len = 0;
+        jint rc = ((jint(*)(JNIEnv*, jclass, jint, jstring, jstring, jbyteArray))g_methods[iStartGo].fnPtr)(
+            env, (jclass)0x1, 1, (jstring)newStr(""), (jstring)newStr(""), (jbyteArray)empty);
+        LOGF("[jnihost] startGo 探针(1,\"\",\"\",空) = %d\n", (int)rc);
     }
     if (iAllowed >= 0) {
         jboolean ok = ((jboolean(*)(JNIEnv*, jclass))g_methods[iAllowed].fnPtr)(env, (jclass)0x1);
@@ -365,9 +416,40 @@ static void autoInit(JNIEnv* env) {
 static jint impl_PushLocalFrame(JNIEnv* e, jint cap) { (void)e; (void)cap; return 0; }
 static jobject impl_PopLocalFrame(JNIEnv* e, jobject r) { (void)e; return r; }
 static jboolean impl_IsInstanceOf(JNIEnv* e, jobject o, jclass c) { (void)e; (void)o; (void)c; return JNI_TRUE; }
-static jobject impl_NewObject(JNIEnv* e, jclass c, jmethodID m, ...) { (void)e; (void)c; (void)m; return (jobject)0x1; }
 static jobject impl_NewObjectA(JNIEnv* e, jclass c, jmethodID m, const jvalue* a) { (void)e; (void)c; (void)m; (void)a; return (jobject)0x1; }
 static jobject impl_NewObjectV(JNIEnv* e, jclass c, jmethodID m, va_list a) { (void)e; (void)c; (void)m; (void)a; return (jobject)0x1; }
+
+
+/* ── 对象数组 / 实例（cfgUrls 返回 String[]，hostStatus 里 NewObject）── */
+static jobjectArray impl_NewObjectArray(JNIEnv* e, jsize len, jclass cls, jobject init) {
+    (void)e; (void)cls;
+    ObjArray* a = (ObjArray*)calloc(1, sizeof(ObjArray));
+    a->magic = MAGIC_ARR;
+    a->len = len > 0 ? len : 0;
+    a->items = (jobject*)calloc((size_t)(a->len > 0 ? a->len : 1), sizeof(jobject));
+    for (jsize i = 0; i < a->len; i++) a->items[i] = init;
+    return (jobjectArray)a;
+}
+
+static jobject impl_GetObjectArrayElement(JNIEnv* e, jobjectArray arr, jsize i) {
+    (void)e;
+    if (!arr || *(unsigned int*)arr != MAGIC_ARR) return NULL;
+    ObjArray* a = (ObjArray*)arr;
+    return (i >= 0 && i < a->len) ? a->items[i] : NULL;
+}
+
+static void impl_SetObjectArrayElement(JNIEnv* e, jobjectArray arr, jsize i, jobject v) {
+    (void)e;
+    if (!arr || *(unsigned int*)arr != MAGIC_ARR) return;
+    ObjArray* a = (ObjArray*)arr;
+    if (i >= 0 && i < a->len) a->items[i] = v;
+}
+
+/* NewObject 返回**唯一**句柄：实测返回 0x1 共享句柄会让壳误判类型后崩（SIGSEGV） */
+static jobject impl_NewObject(JNIEnv* e, jclass cls, jmethodID mid, ...) {
+    (void)e; (void)cls; (void)mid;
+    return (jobject)calloc(1, 16);
+}
 
 static struct JNINativeInterface g_env;
 static struct JNIInvokeInterface g_vmTable;
@@ -417,6 +499,10 @@ int main(int argc, char** argv) {
     g_env.GetStaticMethodID = impl_GetStaticMethodID2;
     g_env.CallStaticObjectMethod = impl_CallStaticObjectMethod;
     g_env.ExceptionCheck = impl_ExceptionCheck;
+    g_env.NewObjectArray = impl_NewObjectArray;
+    g_env.GetObjectArrayElement = impl_GetObjectArrayElement;
+    g_env.SetObjectArrayElement = impl_SetObjectArrayElement;
+    g_env.NewObject = impl_NewObject;
     g_env.PushLocalFrame = impl_PushLocalFrame;
     g_env.PopLocalFrame = impl_PopLocalFrame;
     g_env.NewStringUTF = impl_NewStringUTF;
