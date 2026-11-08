@@ -113,6 +113,18 @@ public final class FishNative {
     }
 
     private static synchronized String call(String method, String sig, String... hexArgs) {
+        // 壳可能在 FishNative.load(path) 之前就来问（实测：置位静态标志后先调 nKilled）。
+        // 此时 ARM 宿主还没起，按"未就绪"返回默认值，别抛异常打断壳的初始化。
+        if (!started && soPath == null) {
+            char r0 = sig.charAt(sig.indexOf(')') + 1);
+            switch (r0) {
+                case 'Z': return "Z 0";
+                case 'I': case 'J': return "I 0";
+                case 'V': return "V ok";
+                case '[': return "B ";
+                default: return "S ";
+            }
+        }
         ensure();
         try {
             StringBuilder sb = new StringBuilder("CALL ").append(method);

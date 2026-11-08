@@ -807,6 +807,35 @@ public class Server {
         }
     }
 
+
+    /** 见 -Dcatclaw.setfields：把壳的静态标志位直接钉成指定值。 */
+    private static void applyFieldOverrides(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.setfields", "");
+        if (spec.isEmpty()) return;
+        for (String part : spec.split(",")) {
+            String s = part.trim();
+            int hash = s.indexOf('#');
+            int eq = s.indexOf('=');
+            if (hash < 0 || eq < hash) continue;
+            String cls = s.substring(0, hash);
+            String field = s.substring(hash + 1, eq);
+            String val = s.substring(eq + 1);
+            try {
+                Class<?> c = Class.forName(cls, true, loader);
+                java.lang.reflect.Field f = c.getDeclaredField(field);
+                f.setAccessible(true);
+                Class<?> t = f.getType();
+                if (t == boolean.class) f.setBoolean(null, "1".equals(val) || "true".equalsIgnoreCase(val));
+                else if (t == int.class) f.setInt(null, Integer.parseInt(val));
+                else if (t == long.class) f.setLong(null, Long.parseLong(val));
+                else if (t == String.class) f.set(null, val);
+                System.err.println("[fields] " + cls + "." + field + " = " + val + "（已设置）");
+            } catch (Throwable t) {
+                System.err.println("[fields] 设置失败 " + cls + "." + field + " : " + t);
+            }
+        }
+    }
+
     private static String loadFull(String site, String className, String ext, org.json.JSONArray jars,
                                    String shellJar, String rawJar, String realJar, int guardPort,
                                    boolean force) throws Exception {
@@ -926,6 +955,8 @@ public class Server {
             }
 
             URLClassLoader loader = loaderFor(jars);
+            // 先于实例化把壳的静态标志位钉住（壳在 <clinit>/构造里就会读它们）
+            applyFieldOverrides(loader);
 
             // ⚠⚠ 必须在**实例化之前**注入 TVBox 公共类的 Context/Application。
             //   实测 2026-09-16：csp_S_zpsGuard（JPan/ZPan 等一批站点）的构造函数与 init(ext)
@@ -973,6 +1004,9 @@ public class Server {
             }
 
             SPIDERS.put(site, instance);
+            // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
+            //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
+            applyFieldOverrides(loader);
             return "loaded";
         }
     }

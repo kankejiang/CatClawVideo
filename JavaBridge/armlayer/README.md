@@ -298,3 +298,35 @@ hostStatus 字符串、hostAllowed、_guardReady、guardLease、Context 缺失�
 
 对壳内部类做栈变换型插桩（打印返回值）会让它们加载失败（site not loaded）。
 FishCrypto / merge.* 这类类只能用只加日志、不动栈的方式跟踪。
+
+## 十五、第九轮：把壳的 VM 句柄表挖出来了（2026-11-08 23:40）
+
+新增 ArgLogger（-Dcatclaw.logargs=包前缀）：只在方法入口 load 已有参数再打日志，
+不动栈，所以壳的类不会像之前那样加载失败。实测一次 homeContent 产出 3496 行。
+
+### 关键发现：VM 的 int id 缓存的是反射成员
+
+| VM id | 对应成员 | 含义 |
+| --- | --- | --- |
+| 51665 | public static volatile boolean FishCrypto.a | hostAllowed() 就是返回这个字段 |
+| 5111 | public static volatile boolean merge.A.N1.O | N1 的就绪位 |
+| 14346 | public static volatile boolean merge.A.N1.y | N1.y() 返回它 |
+| 65218 | public static long merge.A.N1.P | 时间戳类 |
+| 97124 | public static Runnable merge.A.N1.S | 延迟任务 |
+| 58884 | public static final long[] merge.A.N1.X | 数组 |
+| 10640 | public static int merge.A.N1.R | 计数 |
+| 82840/69518/84745 | private static final short[] | 字符串解码表 |
+
+即 hostAllowed 不是 native 判定，而是壳自己的静态布尔字段 FishCrypto.a。
+
+### 新增能力
+
+- -Dcatclaw.setfields=类#字段=值：加载前后各设一次静态字段（已验证打印“已设置”）
+- -Dcatclaw.logargs=包前缀：安全参数日志（可看 VM id 与成员对应）
+- 把 FishCrypto.a 置 1 后壳的行为确实变了（开始在 load() 之前就调 nKilled），
+  说明这个标志位是真闸门之一；但内容仍是占位，说明还有别的条件。
+
+### 下一步
+
+继续用 ArgLogger 把 N1 的状态机跑一遍：注意 N1.S(Runnable) 与 N1.P(long 时间戳)，
+很可能是“延迟初始化任务 + 截止时间”，那么真正的就绪条件是那个 Runnable 跑完。

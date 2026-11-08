@@ -35,6 +35,8 @@ public class SleepPatchingLoader extends URLClassLoader {
                 byte[] patched = SleepPatcher.patch(raw);
                 // 把壳的"就绪判定"钉成常量（排障开关，-Dcatclaw.gates=）
                 if (GatePatcher.enabled() && GatePatcher.wants(name)) patched = GatePatcher.patch(patched);
+                // 只打印参数的安全插桩（-Dcatclaw.logargs=包前缀）
+                if (ArgLogger.enabled() && ArgLogger.wants(name)) patched = ArgLogger.patch(patched);
                 // 排障插桩（默认关闭，-Dcatclaw.trace.prefix=xxx 打开）
                 if (TracePatcher.enabled() && name.startsWith(System.getProperty("catclaw.trace.prefix", "\u0000")))
                     patched = TracePatcher.patch(patched);
