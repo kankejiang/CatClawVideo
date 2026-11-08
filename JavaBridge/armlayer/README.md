@@ -570,3 +570,41 @@ endHostEntry(null) 说明 hostEntry 正常返回了 null（不是异常），壳
 
 - -Dcatclaw.logmethods=<包前缀>：只打方法名（不碰栈，最安全的插桩）
 - endHostEntry(Throwable) 的参数会被打全栈（本轮靠它确认不是异常而是返回 null）
+
+## 二十四、第十八轮：hostEntry 内部到底读什么（2026-11-09 00:30）
+
+### 新增能力
+
+-Dcatclaw.gates=类#!方法 —— 把方法钉成 **false**（默认钉 true）。
+
+### 对 detail 调用做了「方法名 + VM 取值」双路跟踪
+
+hostEntry 段内实际发生的事情（按顺序）：
+
+    VM.n(87646)                     ← ThreadLocal
+    VM.n(53285)                     ← 新建会话对象 com.github.catvod.spider.b
+    VM.p2(39488) = b.e              ← 读会话的 boolean 字段
+    VM.n(78457) = Thread.currentThread
+    VM.n(32544) = Thread.isInterrupted
+    VM.n(31828) = FishCrypto.short  ← 字符串表
+    VM.n(7377) / n(42033) = 静态 String（注册 "homeContent" / "homeVideoContent"）
+    VM.n(54821)
+    VM.p2(32386) = b.a              ← 写会话的 long（时间戳）
+    VM.n(82103) = 某静态方法
+    → endHostEntry(null)
+
+### 试过的止血方案（都无效）
+
+| 方案 | pending 日志 | detail |
+| --- | --- | --- |
+| 钉 FishCrypto.i(int,String)=false | 37 条 | 0B |
+| 钉 InitOrigin.l()（整个 guard 循环）为空实现 | 0 条 | 0B |
+| InitOrigin 所有 boolean 置真 | 0 条 | 0B |
+
+⇒ boot guard 的日志只是“症状”，不是原因。hostEntry 内部是**另一套会话状态机**
+（com.github.catvod.spider.b 的 e/a 字段），它在某个分支直接返回 null。
+
+### 现状
+
+- homeContent：✅ 真实数据（走 PianDan.V() 纯 Java 通路）
+- detailContent / searchContent：❌ hostEntry 返回 null，尚未定位到具体分支

@@ -28,11 +28,30 @@ public final class GatePatcher {
 
     private static final Set<String> TARGETS = new HashSet<>();
 
+    /** 用「类#!方法」形式指定"钉成 false"的目标（默认是 true）。 */
+    private static final Set<String> FALSE_TARGETS = new HashSet<>();
+
+    private static boolean wantFalse(String className, String method) {
+        for (String t : FALSE_TARGETS) {
+            int i = t.indexOf('#');
+            if (i < 0) continue;
+            String cls = t.substring(0, i), m = t.substring(i + 1);
+            if ((className.equals(cls) || className.endsWith("." + cls)) && method.equals(m)) return true;
+        }
+        return false;
+    }
+
     static {
         String spec = System.getProperty("catclaw.gates", "");
         for (String part : spec.split(",")) {
             String s = part.trim();
-            if (!s.isEmpty()) TARGETS.add(s);
+            if (s.isEmpty()) continue;
+            if (s.contains("#!")) {
+                FALSE_TARGETS.add(s.replace("#!", "#"));
+                TARGETS.add(s.replace("#!", "#"));
+            } else {
+                TARGETS.add(s);
+            }
         }
     }
 
@@ -100,7 +119,7 @@ public final class GatePatcher {
                             char r = desc.charAt(desc.indexOf(')') + 1);
                             switch (r) {
                                 case 'Z': case 'I': case 'S': case 'B': case 'C':
-                                    super.visitInsn(Opcodes.ICONST_1);
+                                    super.visitInsn(wantFalse(dotted, name) ? Opcodes.ICONST_0 : Opcodes.ICONST_1);
                                     super.visitInsn(Opcodes.IRETURN);
                                     break;
                                 case 'J':
