@@ -364,3 +364,26 @@ InitOrigin.h(String) 的字节码（节选）：
 - 待解决：hostStatus() 仍为 null；壳在等它
 - 下一步：让 hostStatus 有值 —— 试 startGo（so 里的 Go 引擎）/ 用 hostApply 之后的正确配置，
   或查 hostStatus 内部回调面
+
+## 十七、第十一轮：hostStatus 仍是 null（2026-11-08 24:00）
+
+新增 JNIHOST_STATUSPROBE 分步探针，一次跑完所有前置动作并逐步读 hostStatus：
+
+    [probe] 起点 hostStatus = (null)
+    [probe] hostInit 后 = (null)
+    [probe] hostApply=0 后 = (null)
+    [probe] checkAlive 后 = (null)
+    [probe] guardUse=1 后 = (null)
+
+另外补了 UTF-16 系列 JNI（NewString / GetStringChars / ReleaseStringChars / GetStringRegion），
+排除“壳用 NewString 拼状态串、我们返回 NULL 导致它放弃”这条 —— 补完仍然 null。
+
+### 当前判断
+
+hostStatus() 在 so 里就是不产出字符串（不是我们 JNI 能力不足）。
+
+### 下一步（换思路）
+
+不再纠结 hostStatus，改为定位占位文案的生产者：壳的字符串由 short[]/byte[] 表在运行时拼出来
+（ArgLogger 已能看到 private static final short[]），把 merge.* 里这些表解出来搜“本地配置未就绪”，
+就能定位到那个方法并读它的分支条件。

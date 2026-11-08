@@ -673,6 +673,96 @@ static void impl_CallVoidMethodCB(JNIEnv* e, jobject o, jmethodID m, ...) {
 /* GetObjectClass：把接收者自己当"类"返回（壳随后用它取方法，tokenId 一致即可） */
 static jclass impl_GetObjectClassCB(JNIEnv* e, jobject o) { (void)e; return (jclass)o; }
 
+
+/* ── hostStatus 取值实验：逐步施加前置动作，看哪一步之后它才有值 ── */
+static const char* statusOnce(JNIEnv* env, int idx) {
+    if (idx < 0) return "(无该方法)";
+    jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[idx].fnPtr)(env, (jclass)0x1);
+    return v ? ((StrObj*)v)->utf8 : "(null)";
+}
+
+static void statusProbe(JNIEnv* env) {
+    int iInit = findMethod("hostInit"), iApply = findMethod("hostApply");
+    int iDef = findMethod("defCfg"), iStatus = findMethod("hostStatus");
+    int iAlive = findMethod("checkAlive"), iGo = findMethod("startGo");
+    int iGoVer = findMethod("fishGoAbiVersion");
+    int iLease = findMethod("guardLease"), iUse = findMethod("guardUse");
+    int iSs = findMethod("ssKey");
+
+    char* cfg = NULL;
+    if (iDef >= 0) {
+        jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[iDef].fnPtr)(env, (jclass)0x1);
+        if (v) cfg = strdup(((StrObj*)v)->utf8);
+    }
+    LOGF("[probe] 起点 hostStatus = %.200s\n", statusOnce(env, iStatus));
+    if (iInit >= 0) {
+        ((void(*)(JNIEnv*, jclass, jobject))g_methods[iInit].fnPtr)(env, (jclass)0x1, (jobject)0x1);
+        LOGF("[probe] hostInit 后 = %.200s\n", statusOnce(env, iStatus));
+    }
+    if (iApply >= 0) {
+        jint rc = ((jint(*)(JNIEnv*, jclass, jstring))g_methods[iApply].fnPtr)(env, (jclass)0x1, (jstring)newStr(cfg ? cfg : ""));
+        LOGF("[probe] hostApply=%d 后 = %.200s\n", (int)rc, statusOnce(env, iStatus));
+    }
+    if (iAlive >= 0) {
+        ((void(*)(JNIEnv*, jclass))g_methods[iAlive].fnPtr)(env, (jclass)0x1);
+        LOGF("[probe] checkAlive 后 = %.200s\n", statusOnce(env, iStatus));
+    }
+    if (iGoVer >= 0) {
+        jint v = ((jint(*)(JNIEnv*, jclass))g_methods[iGoVer].fnPtr)(env, (jclass)0x1);
+        LOGF("[probe] fishGoAbiVersion = %d\n", (int)v);
+    }
+    if (iGo >= 0) {
+        BytesObj* empty = (BytesObj*)calloc(1, sizeof(BytesObj));
+        empty->magic = MAGIC_BYTES; empty->data = (unsigned char*)calloc(1, 1); empty->len = 0;
+        jint rc = ((jint(*)(JNIEnv*, jclass, jint, jstring, jstring, jbyteArray))g_methods[iGo].fnPtr)(
+            env, (jclass)0x1, 1, (jstring)newStr(""), (jstring)newStr(""), (jbyteArray)empty);
+        LOGF("[probe] startGo(1,\"\",\"\",空)=%d 后 = %.200s\n", (int)rc, statusOnce(env, iStatus));
+    }
+    if (iSs >= 0 && iLease >= 0 && iUse >= 0) {
+        jstring ss = ((jstring(*)(JNIEnv*, jclass))g_methods[iSs].fnPtr)(env, (jclass)0x1);
+        char* s = ss ? strdup(((StrObj*)ss)->utf8) : strdup("");
+        jlong lease = ((jlong(*)(JNIEnv*, jclass, jint, jstring))g_methods[iLease].fnPtr)(env, (jclass)0x1, 1, (jstring)newStr(s));
+        jboolean ok = ((jboolean(*)(JNIEnv*, jclass, jint, jlong, jstring))g_methods[iUse].fnPtr)(env, (jclass)0x1, 1, lease, (jstring)newStr(s));
+        LOGF("[probe] guardUse=%d 后 = %.200s\n", (int)ok, statusOnce(env, iStatus));
+        free(s);
+    }
+    free(cfg);
+}
+
+
+/* ── UTF-16 字符串（壳可能用 NewString 拼状态串；缺了它 hostStatus 只会拿到 NULL）── */
+static StrObj* newStrW(const jchar* chars, jsize len) {
+    StrObj* s = (StrObj*)calloc(1, sizeof(StrObj));
+    s->magic = MAGIC_STR;
+    s->utf8 = (char*)calloc((size_t)len * 4 + 1, 1);
+    jsize n = 0;
+    for (jsize i = 0; i < len; i++) {
+        unsigned int c = chars[i];
+        if (c < 0x80) s->utf8[n++] = (char)c;
+        else if (c < 0x800) { s->utf8[n++] = (char)(0xC0 | (c >> 6)); s->utf8[n++] = (char)(0x80 | (c & 0x3F)); }
+        else { s->utf8[n++] = (char)(0xE0 | (c >> 12)); s->utf8[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); s->utf8[n++] = (char)(0x80 | (c & 0x3F)); }
+    }
+    s->utf8[n] = 0;
+    s->len = len;
+    return s;
+}
+static jstring impl_NewString(JNIEnv* e, const jchar* chars, jsize len) {
+    (void)e;
+    if (!chars) return NULL;
+    return (jstring)newStrW(chars, len);
+}
+static const jchar* impl_GetStringChars(JNIEnv* e, jstring js, jboolean* isCopy) {
+    (void)e; if (isCopy) *isCopy = JNI_FALSE;
+    return js ? (const jchar*)((StrObj*)js)->utf8 : NULL;
+}
+static void impl_ReleaseStringChars(JNIEnv* e, jstring js, const jchar* c) { (void)e; (void)js; (void)c; }
+static void impl_GetStringRegion2(JNIEnv* e, jstring js, jsize start, jsize len, jchar* buf) {
+    (void)e;
+    if (!js || !buf) return;
+    const char* u = ((StrObj*)js)->utf8;
+    for (jsize i = 0; i < len; i++) buf[i] = (jchar)(unsigned char)u[start + i];
+}
+
 static struct JNINativeInterface g_env;
 static struct JNIInvokeInterface g_vmTable;
 /* C++ 编译的 .so 里 JNIEnv 是 _JNIEnv*：首字段才是函数表指针。
@@ -736,6 +826,10 @@ int main(int argc, char** argv) {
     g_env.NewObject = impl_NewObject;
     g_env.PushLocalFrame = impl_PushLocalFrame;
     g_env.PopLocalFrame = impl_PopLocalFrame;
+    g_env.NewString = impl_NewString;
+    g_env.GetStringChars = impl_GetStringChars;
+    g_env.ReleaseStringChars = impl_ReleaseStringChars;
+    g_env.GetStringRegion = impl_GetStringRegion2;
     g_env.NewStringUTF = impl_NewStringUTF;
     g_env.GetStringLength = impl_GetStringLength;
     g_env.GetStringUTFLength = impl_GetStringUTFLength;
@@ -812,6 +906,7 @@ int main(int argc, char** argv) {
     printf("READY methods=%d\n", g_methodCount);
     fflush(stdout);
     if (doInit) autoInit(env);
+    if (getenv("JNIHOST_STATUSPROBE")) statusProbe(env);
     fflush(stdout);
 
     char line[65536];
