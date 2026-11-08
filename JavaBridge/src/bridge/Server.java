@@ -808,6 +808,27 @@ public class Server {
     }
 
 
+
+    /** -Dcatclaw.readfields=类#字段,...：只读并打印当前值（排障用）。 */
+    private static void readFieldValues(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.readfields", "");
+        if (spec.isEmpty()) return;
+        for (String part : spec.split(",")) {
+            String s = part.trim();
+            int hash = s.indexOf('#');
+            if (hash < 0) continue;
+            String cls = s.substring(0, hash), field = s.substring(hash + 1);
+            try {
+                Class<?> c = Class.forName(cls, false, loader);
+                java.lang.reflect.Field f = c.getDeclaredField(field);
+                f.setAccessible(true);
+                System.err.println("[fields] 读 " + cls + "." + field + " = " + f.get(null));
+            } catch (Throwable t) {
+                System.err.println("[fields] 读失败 " + cls + "." + field + " : " + t);
+            }
+        }
+    }
+
     /** 见 -Dcatclaw.setfields：把壳的静态标志位直接钉成指定值。 */
     private static void applyFieldOverrides(ClassLoader loader) {
         String spec = System.getProperty("catclaw.setfields", "");
@@ -1007,6 +1028,7 @@ public class Server {
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
             applyFieldOverrides(loader);
+            readFieldValues(loader);
             return "loaded";
         }
     }

@@ -36,7 +36,14 @@ public final class FishNative {
 
     public static synchronized void loadAndRegister(String path) {
         soPath = path;
-        ensure();
+        // ★ 绝不能抛：壳的 InitOrigin.h 是
+        //     FishNative.loadAndRegister(path); FishCrypto.a = true;
+        //   我们一抛异常，壳就把"宿主就绪"标志留在 false，之后所有站点都回占位。
+        try {
+            ensure();
+        } catch (Throwable t) {
+            System.err.println("[armlayer] loadAndRegister 失败但不外抛（保住壳的就绪标志）: " + t);
+        }
     }
 
     private static synchronized void ensure() {

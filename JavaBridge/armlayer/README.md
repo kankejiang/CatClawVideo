@@ -330,3 +330,37 @@ FishCrypto / merge.* 这类类只能用只加日志、不动栈的方式跟踪�
 
 继续用 ArgLogger 把 N1 的状态机跑一遍：注意 N1.S(Runnable) 与 N1.P(long 时间戳)，
 很可能是“延迟初始化任务 + 截止时间”，那么真正的就绪条件是那个 Runnable 跑完。
+
+## 十六、第十轮：拿到壳自己的"宿主就绪"标志（2026-11-08 23:50）
+
+### 反汇编定案：FishCrypto.a 只在一处被置真
+
+InitOrigin.h(String) 的字节码（节选）：
+
+    [11] if-eqz v2, +023h                 // path == null → 异常分支
+    [16] FishCrypto.b = ""
+    [18] FishNative.loadAndRegister(v2)   // ← 真正加载 so
+    [19] const/4 v1, 1
+    [20] FishCrypto.a = true              // ← 只有上面没抛异常才置真
+    [23] catch: m0.h(path) / FishCrypto.b = 错误信息
+
+⇒ 我们之前的 shim 在 loadAndRegister 里会抛 IllegalStateException，
+壳 catch 住 → **a 永远 false** → 所有站点占位。这就是"本地配置未就绪"的直接来源之一。
+
+### 修复与验证
+
+把 loadAndRegister 改成"绝不外抛"（失败只打日志）后：
+
+    [fields] 读 com.github.catvod.spider.FishCrypto.a = true    ← 壳自己把它置真了
+
+### 但仍未出内容
+
+壳现在开始按节奏轮询 nKilled / guardLease / hostStatus —— 也就是它在等
+**hostStatus() 有值**。so 侧目前返回 null，所以还差这一环。
+
+### 第十轮的结论
+
+- 已解决：壳的"宿主就绪"标志（FishCrypto.a）现在由壳自己置真（不再靠 setfields 硬塞）
+- 待解决：hostStatus() 仍为 null；壳在等它
+- 下一步：让 hostStatus 有值 —— 试 startGo（so 里的 Go 引擎）/ 用 hostApply 之后的正确配置，
+  或查 hostStatus 内部回调面
