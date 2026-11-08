@@ -399,8 +399,21 @@ static void autoInit(JNIEnv* env) {
             env, (jclass)0x1, 1, (jstring)newStr(""), (jstring)newStr(""), (jbyteArray)empty);
         LOGF("[jnihost] startGo 探针(1,\"\",\"\",空) = %d\n", (int)rc);
     }
+    /* 再试几种可能把 allowed 拉起来的前置调用 */
+    int iAlive = findMethod("checkAlive"), iGcfg = findMethod("_guardConfig");
+    if (iAlive >= 0) {
+        ((void(*)(JNIEnv*, jclass))g_methods[iAlive].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] checkAlive 之后\n");
+    }
+    if (iGcfg >= 0) {
+        jint rc = ((jint(*)(JNIEnv*, jclass, jstring))g_methods[iGcfg].fnPtr)(
+            env, (jclass)0x1, (jstring)newStr(cfg ? cfg : ""));
+        LOGF("[jnihost] _guardConfig(defCfg) = %d\n", (int)rc);
+    }
     if (iAllowed >= 0) {
         jboolean ok = ((jboolean(*)(JNIEnv*, jclass))g_methods[iAllowed].fnPtr)(env, (jclass)0x1);
+        LOGF("[jnihost] hostAllowed（前置调用后）= %d\n", (int)ok);
+        ok = ((jboolean(*)(JNIEnv*, jclass))g_methods[iAllowed].fnPtr)(env, (jclass)0x1);
         LOGF("[jnihost] hostAllowed = %d\n", (int)ok);
     }
     free(ss);
