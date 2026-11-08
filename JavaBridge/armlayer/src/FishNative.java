@@ -49,8 +49,6 @@ public final class FishNative {
             cmd.add(sysrootPath != null ? sysrootPath : "/opt/catclaw/sysroot");
             cmd.add(toWslPath(hostBinary()));
             cmd.add(toWslPath(soPath));
-            // 预准入：桌面 JRE 上壳不会主动 hostInit/hostApply，由宿主代劳；
-            // --allow 让 hostAllowed 在宿主角判通过（宿主就是准入方）。
             cmd.add("--init");
             if (!"false".equalsIgnoreCase(System.getProperty("armlayer.allow", "true"))) cmd.add("--allow");
             ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -60,23 +58,38 @@ public final class FishNative {
             proc = pb.start();
             in = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream(), "UTF-8"));
             out = new java.io.OutputStreamWriter(proc.getOutputStream(), "UTF-8");
-            String ready = in.readLine();
-            System.err.println("[armlayer] 就绪行: " + ready);
+            System.err.println("[armlayer] 等 READY…");
+            // 壳在 RegisterNatives 阶段就会回调 Java（实测 getFilesDir），
+            // 那行 CB 可能排在 READY 之前 —— 必须边读边处理，直到真正读到 READY。
+            String ready;
+            while ((ready = in.readLine()) != null) {
+                System.err.println("[armlayer] 首行: " + ready);
+                if (ready.startsWith("CB ")) {
+                    System.err.println("[armlayer] 处理回调: " + ready);
+                    ArmLayer.handleCb(ready, out);
+                    System.err.println("[armlayer] 回调已回");
+                    continue;
+                }
+                break;
+            }
+            System.err.println("[armlayer] READY 行 = " + ready);
             if (ready == null || !ready.startsWith("READY")) throw new IllegalStateException("armlayer 没就绪: " + ready);
             started = true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            System.err.println("[armlayer] 启动异常: " + e);
             throw new IllegalStateException("armlayer 启动失败: " + e, e);
         }
     }
 
-    /** Windows 路径 → WSL 路径（D:\\a\\b → /mnt/d/a/b）。已经是 / 开头就原样返回。 */
+    /** Windows 路径 → WSL 路径（D:\a\b → /mnt/d/a/b）；已是 / 开头就原样。 */
     private static String toWslPath(String win) {
         if (win == null) return null;
         if (win.startsWith("/")) return win;
         if (win.length() >= 2 && win.charAt(1) == ':' && Character.isLetter(win.charAt(0))) {
-            char d = Character.toLowerCase(win.charAt(0));
-            String rest = win.substring(2).replace('\\', '/');
-            return "/mnt/" + d + rest;
+            StringBuilder sb = new StringBuilder("/mnt/");
+            sb.append(Character.toLowerCase(win.charAt(0)));
+            for (char c : win.substring(2).toCharArray()) sb.append(c == 0x5C ? '/' : c);
+            return sb.toString();
         }
         return win;
     }
@@ -99,12 +112,16 @@ public final class FishNative {
             StringBuilder sb = new StringBuilder("CALL ").append(method);
             for (String a : hexArgs) sb.append(' ').append(a == null ? "" : a);
             sb.append('\n');
-            System.err.println("[armlayer] → " + method);
             out.write(sb.toString());
             out.flush();
             while (true) {
                 String line = in.readLine();
                 if (line == null) throw new IllegalStateException("armlayer 进程已退出");
+                if (line.startsWith("CB ")) {
+                    // ARM 侧反过来要 Java 的东西（Context/File/prefs…）：交给 ArmLayer 执行并回一行
+                    ArmLayer.handleCb(line, out);
+                    continue;
+                }
                 if (line.equals("BEGIN")) continue;
                 if (line.equals("END")) break;
                 return line;
@@ -115,7 +132,7 @@ public final class FishNative {
         }
     }
 
-    /** 原 jar 里的同名方法（load 内部用来校验 so 只读）；桌面 JRE 直接放行。 */
+    /** 原 jar 里的同名方法（load 内部校验 so 只读）；壳会反射调用，缺了就是 NPE */
     public static void requireReadOnly(java.io.File f) {
         if (f == null) return;
         try { f.setReadOnly(); } catch (Throwable ignored) { }

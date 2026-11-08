@@ -162,3 +162,45 @@ hostAllowed=0、hostStatus=null → 所有站点回「本地配置未就绪」�
 
 rebuild 前必须 wsl -e pkill -f jnihost_arm64：Windows 侧 kill 不到真正的 qemu 进程
 （Windows 看到的是 wsl.exe），不杀就会生成 *.tmp、留下坏二进制。
+
+## 十、第三轮：ARM → Java 回调通道打通（2026-11-08 22:40）
+
+### 实现了什么
+
+壳是 ARM 代码，它通过 JNI 的 CallObjectMethod 反过来要 Java 侧的东西。现在这条回程通了：
+
+    ARM(so) --CallObjectMethod--> jnihost --"CB <javaId> <方法名+签名> [hex 参数]"--> FishNative/ArmLayer
+                                     ^                                                        |
+                                     +------------------- "R O/S/I/Z/N ..." ------------------+
+
+实测（日志原文）：
+
+    [armlayer] 首行: CB 0 getFilesDir()Ljava/io/File;
+    [armlayer] 处理回调: CB 0 getFilesDir()Ljava/io/File;
+    [armlayer] 回调已回
+    [armlayer] READY 行 = READY methods=44
+    [jnihost] 回调 getFilesDir()Ljava/io/File; → R O 1
+    [jnihost] 回调 getFilesDir()Ljava/io/File; → R O 2   ← 第二次也正常，不再串包
+
+### 效果（端到端日志）
+
+壳开始**自己**调 hostInit / hostStatus 了（以前连调都不调）：
+
+    [jnihost] CALL hostInit (Landroid/content/Context;)V（参数 1 个）
+    [jnihost] CALL hostStatus ()Ljava/lang/String;
+    [jnihost] CALL hostStatus ()Ljava/lang/String;   ← 轮询等配置就绪
+
+### 过程中修掉的三个死锁/竞态
+
+1. **CB 排在 READY 前面**：壳在 RegisterNatives 阶段就回调 getFilesDir，那行 CB 比 READY 早。
+   Java 侧若只读一行当 READY 就会拿到 CB 行 → 改成边读边处理直到真 READY。
+2. **预准入必须晚于 READY**：--init 在 READY 之前跑会触发回调，而 Java 还在等 READY → 互等死锁。
+   现在先打 READY 再跑预准入。
+3. **回调线程与主循环抢 stdin**：实测出现「回调 getFilesDir → CALL nKilled」这种串包。
+   现在 stdin 读取加互斥，抢到的命令行进队列交给主循环，迟到应答直接丢弃。
+
+### 还差
+
+hostStatus() 仍返回 null（壳靠它判断"配置就绪"），所以 homeContent 还是占位。
+下一轮：让 hostStatus 有值 —— 大概率它内部还要回调 Java 读某个文件/pref，
+把回调面扩大（getSharedPreferences / getExternalFilesDir / exists / length 等）再观察。

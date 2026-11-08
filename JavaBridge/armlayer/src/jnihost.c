@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <link.h>
+#include <pthread.h>
 
 /* 字符串参数用 hex 传输：命令行按空格切分，JSON 里的空格/换行会把它拆碎 */
 static char* hex2str(const char* hex) {
@@ -50,6 +51,7 @@ static jsize impl_GetArrayLength(JNIEnv*, jarray);
 static jobject impl_GetObjectArrayElement(JNIEnv*, jobjectArray, jsize);
 static const char* impl_GetStringUTFChars(JNIEnv*, jstring, jboolean*);
 
+static char g_lastInstId[256];   /* GetMethodID 记录的方法名+签名 */
 static JNINativeMethod g_methods[MAX_METHODS];
 static int g_methodCount = 0;
 static int g_forceAllow = 0;   /* --allow：宿主侧直接判定准入通过 */
@@ -181,7 +183,9 @@ static jint impl_GetJavaVM(JNIEnv* e, JavaVM** vm) { (void)e; if (vm) *vm = g_vm
 static jint impl_MonitorEnter(JNIEnv* e, jobject o) { (void)e; (void)o; return 0; }
 static jint impl_MonitorExit(JNIEnv* e, jobject o) { (void)e; (void)o; return 0; }
 static jmethodID impl_GetMethodID(JNIEnv* e, jclass c, const char* n, const char* s) {
-    (void)e; (void)c; (void)n; (void)s; return (jmethodID)0x1;
+    (void)e; (void)c;
+    snprintf(g_lastInstId, sizeof(g_lastInstId), "%s%s", n ? n : "?", s ? s : "?");
+    return (jmethodID)0x1;
 }
 static jmethodID impl_GetStaticMethodID(JNIEnv* e, jclass c, const char* n, const char* s) {
     (void)e; (void)c; (void)n; (void)s; return (jmethodID)0x1;
@@ -464,6 +468,141 @@ static jobject impl_NewObject(JNIEnv* e, jclass cls, jmethodID mid, ...) {
     return (jobject)calloc(1, 16);
 }
 
+
+/* ── 回调面发现：壳通过 CallObjectMethod 想调 Java 侧什么方法 ── */
+static jobject impl_CallObjectMethod(JNIEnv* e, jobject obj, jmethodID mid, ...) {
+    (void)e; (void)obj; (void)mid;
+    LOGF("[jnihost] 回调请求 CallObjectMethod -> %s（返回 NULL）\n", g_lastInstId);
+    return NULL;
+}
+static jobject impl_CallObjectMethodV(JNIEnv* e, jobject obj, jmethodID mid, va_list a) {
+    (void)a; return impl_CallObjectMethod(e, obj, mid);
+}
+static jobject impl_CallObjectMethodA(JNIEnv* e, jobject obj, jmethodID mid, const jvalue* a) {
+    (void)a; return impl_CallObjectMethod(e, obj, mid);
+}
+static jboolean impl_CallBooleanMethod(JNIEnv* e, jobject obj, jmethodID mid, ...) {
+    (void)e; (void)obj; (void)mid;
+    LOGF("[jnihost] 回调请求 CallBooleanMethod -> %s（返回 0）\n", g_lastInstId);
+    return JNI_FALSE;
+}
+
+
+/* ═══════════════════════════════════════════════════════════════
+ * ARM → Java 回调通道
+ *
+ * 壳（ARM 代码）用 CallObjectMethod 反过来调 Java 侧的方法（首个实测是
+ * Context.getFilesDir()）。我们是"半边 JNI"，得把这类调用送回 JRE 执行。
+ *
+ * 协议（复用同一条 stdio）：
+ *   请求  CB <javaId> <方法名+签名> [hex 参数...]
+ *   应答  R N | R S <hex> | R I <int> | R Z <0|1> | R O <javaId> | R B <hex>
+ * javaId 是 Java 侧的对象句柄；ARM 侧只持有 Token（不透明指针）。
+ * ═══════════════════════════════════════════════════════════════ */
+typedef struct { int javaId; } Token;
+
+#define MAX_TOKENS 128
+static Token* g_tokens[MAX_TOKENS];
+static int g_tokenCount = 0;
+
+static Token* tokenNew(int javaId) {
+    if (g_tokenCount >= MAX_TOKENS) return NULL;
+    Token* t = (Token*)calloc(1, sizeof(Token));
+    t->javaId = javaId;
+    g_tokens[g_tokenCount++] = t;
+    return t;
+}
+
+static int tokenId(jobject o) {
+    for (int i = 0; i < g_tokenCount; i++) if ((jobject)g_tokens[i] == o) return g_tokens[i]->javaId;
+    return 0;   /* 0 = 未知接收者（按 App Context 处理） */
+}
+
+/* 发一条回调请求，读一行应答（阻塞） */
+static char g_cbReply[8192];
+static pthread_mutex_t g_ioLock = PTHREAD_MUTEX_INITIALIZER;
+/* 回调线程和主循环都在读 stdin —— 必须互斥，且把抢到的"非应答行"留给主循环 */
+static char g_queued[4][4096];
+static int g_qHead = 0, g_qTail = 0;
+static const char* cbInvoke(int javaId, const char* sig, const char* const* argHex, int argc) {
+    printf("CB %d %s", javaId, sig);
+    for (int i = 0; i < argc; i++) printf(" %s", argHex[i] ? argHex[i] : "");
+    printf("\n");
+    fflush(stdout);
+    pthread_mutex_lock(&g_ioLock);
+    /* 只认 "R " 开头的应答；抢到的命令行走队列，别丢 */
+    g_cbReply[0] = 0;
+    for (;;) {
+        char buf[4096];
+        if (!fgets(buf, sizeof(buf), stdin)) { g_cbReply[0] = 0; break; }
+        if (strncmp(buf, "R ", 2) == 0 || strcmp(buf, "R\n") == 0) { snprintf(g_cbReply, sizeof(g_cbReply), "%s", buf); break; }
+        if (g_qTail - g_qHead < 4) { snprintf(g_queued[g_qTail % 4], sizeof(g_queued[0]), "%s", buf); g_qTail++; }
+    }
+    pthread_mutex_unlock(&g_ioLock);
+    size_t n = strlen(g_cbReply);
+    while (n && (g_cbReply[n-1] == '\n' || g_cbReply[n-1] == '\r')) g_cbReply[--n] = 0;
+    LOGF("[jnihost] 回调 %s → %s\n", sig, g_cbReply);
+    return g_cbReply;
+}
+
+static char* tohex(const char* s) {
+    if (!s) return strdup("");
+    size_t n = strlen(s);
+    char* out = (char*)calloc(n * 2 + 1, 1);
+    for (size_t i = 0; i < n; i++) sprintf(out + i * 2, "%02x", (unsigned char)s[i]);
+    return out;
+}
+
+/* 解析签名参数个数（只用于把 variadic 参数取出成 hex） */
+static jobject cbCallObject(jobject recv, const char* sig, va_list ap) {
+    const char* p = strchr(sig, '(');
+    if (!p) return NULL;
+    p++;
+    const char* argHex[8]; char* owned[8]; int argc = 0;
+    while (*p && *p != ')' && argc < 8) {
+        if (*p == 'L' || *p == '[') {
+            jobject o = va_arg(ap, jobject);
+            owned[argc] = strdup(o ? "(obj)" : "(null)");
+            argHex[argc] = owned[argc];
+            while (*p && *p != ';' && *p != ')') p++;
+            if (*p == ';') p++;
+        } else if (*p == 'I' || *p == 'Z') {
+            int v = va_arg(ap, int);
+            owned[argc] = (char*)calloc(24, 1);
+            sprintf(owned[argc], "%08x", (unsigned)v);
+            argHex[argc] = owned[argc];
+            p++;
+        } else if (*p == 'J') {
+            long long v = va_arg(ap, long long);
+            owned[argc] = (char*)calloc(24, 1);
+            sprintf(owned[argc], "%016llx", (unsigned long long)v);
+            argHex[argc] = owned[argc];
+            p++;
+        } else { p++; continue; }
+        argc++;
+    }
+    const char* reply = cbInvoke(tokenId(recv), sig, argHex, argc);
+    for (int i = 0; i < argc; i++) free(owned[i]);
+
+    if (reply[0] != 'R') return NULL;
+    if (reply[1] == 'N') return NULL;                       /* R N */
+    if (reply[1] == 'O') {                                  /* R O <javaId> */
+        int jid = atoi(reply + 3);
+        Token* t = tokenNew(jid);
+        return (jobject)t;
+    }
+    return NULL;
+}
+
+static jobject impl_CallObjectMethodCB(JNIEnv* e, jobject obj, jmethodID mid, ...) {
+    (void)e; (void)mid;
+    va_list ap; va_start(ap, mid);
+    jobject r = NULL;
+    if (g_lastInstId[0]) r = cbCallObject(obj, g_lastInstId, ap);
+    va_end(ap);
+    return r;
+}
+
 static struct JNINativeInterface g_env;
 static struct JNIInvokeInterface g_vmTable;
 /* C++ 编译的 .so 里 JNIEnv 是 _JNIEnv*：首字段才是函数表指针。
@@ -512,6 +651,11 @@ int main(int argc, char** argv) {
     g_env.GetStaticMethodID = impl_GetStaticMethodID2;
     g_env.CallStaticObjectMethod = impl_CallStaticObjectMethod;
     g_env.ExceptionCheck = impl_ExceptionCheck;
+    g_env.IsInstanceOf = impl_IsInstanceOf;   /* 壳用它在 hostInit 后判类型；返回 TRUE 才能往下走 */
+    g_env.CallObjectMethod = impl_CallObjectMethodCB;
+    g_env.CallObjectMethodV = impl_CallObjectMethodV;
+    g_env.CallObjectMethodA = impl_CallObjectMethodA;
+    g_env.CallBooleanMethod = impl_CallBooleanMethod;
     g_env.NewObjectArray = impl_NewObjectArray;
     g_env.GetObjectArrayElement = impl_GetObjectArrayElement;
     g_env.SetObjectArrayElement = impl_SetObjectArrayElement;
@@ -575,16 +719,30 @@ int main(int argc, char** argv) {
     LOGF("[jnihost] dump 完成\n");
     if (dumpOnly) return 0;
 
+    int doInit = 0;
     for (int ai = 2; ai < argc; ai++) {
-        if (strcmp(argv[ai], "--init") == 0) autoInit(env);
+        if (strcmp(argv[ai], "--init") == 0) doInit = 1;
         if (strcmp(argv[ai], "--allow") == 0) g_forceAllow = 1;
     }
 
+    /*
+     * ★ 必须先 READY 再跑预准入：预准入会触发壳回调 Java（Context.getFilesDir 等），
+     *   而回调要等 Java 侧回一行。Java 侧在READY 之前还在等 READY，双方互等会死锁
+     *   （实测现象：armlayer 没就绪: CB 0 getFilesDir()...）。
+     */
     printf("READY methods=%d\n", g_methodCount);
+    fflush(stdout);
+    if (doInit) autoInit(env);
     fflush(stdout);
 
     char line[65536];
-    while (fgets(line, sizeof(line), stdin)) {
+    for (;;) {
+        char* got = NULL;
+        pthread_mutex_lock(&g_ioLock);
+        if (g_qHead < g_qTail) { snprintf(line, sizeof(line), "%s", g_queued[g_qHead % 4]); g_qHead++; got = line; }
+        pthread_mutex_unlock(&g_ioLock);
+        if (!got) { if (!fgets(line, sizeof(line), stdin)) break; }
+        if (strncmp(line, "R ", 2) == 0) continue;   /* 迟到的回调应答，忽略 */
         size_t n = strlen(line);
         while (n && (line[n-1] == '\n' || line[n-1] == '\r')) line[--n] = 0;
         if (n == 0) continue;
