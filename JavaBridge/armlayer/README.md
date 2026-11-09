@@ -1234,3 +1234,52 @@ armlayer 目前只能通过我们手工搭的 bridge.Server 验证。
 
 目标里“GUI 可选”这条，在 detail 打通之前做出来价值很低（用户只能看首页），
 而且工作量远大于最初估计。建议等 detail 能通再做，否则做完也是残废功能。
+
+## 四十三、第三十八轮：两个新发现（2026-11-09 22:05）
+
+### 发现一：so 里有 JNI_OnLoad，我们从来没调过
+
+    nm -D fishv8.so  ->  只有两个导出符号
+        0000ff00 T Java_com_github_catvod_utils_FishNative_register
+        000086d0 T JNI_OnLoad
+
+Android 上 System.load() 会**先调 JNI_OnLoad**，我们一直是直接调 register，等于跳过了标准装载流程。
+本轮补上：
+
+    jint (*onLoad)(JavaVM*, void*) = dlsym(h, "JNI_OnLoad");
+    onLoad(fakeVm, NULL);
+    -> [jnihost] JNI_OnLoad 调用 返回 0x10006   (JNI_VERSION_1_6)
+
+这是宿主保真度上的一处真修复（守卫很可能在这里做内部初始化）。
+但注册方法数仍是 44，detail 仍然 0B。
+
+### 发现二：48 个声明里有 4 个永远不会被注册
+
+    jar 里 FishNative 声明:  48 个 native
+    so 通过 RegisterNatives:  44 个
+    未注册: register / startGo / stop / fishGoAbiVersion
+
+- register 是引导函数（so 的 Java_..._register 就是它），不算缺席
+- **startGo / stop / fishGoAbiVersion 是真没实现**
+
+试过“再注册一次”（JNIHOST_REREG=1）：只是把同样的 44 个重复登记成 88 个，不会补出这 4 个。
+
+⇒ 结论：**Go 引擎是独立于守卫 so 的另一个库**，jar 里只有 FishGuard-v7/v8，
+说明它要么由壳在运行时下载（cfgUrls 那 5 条密文很可能就是它的地址/凭证），
+要么在 Android 应用侧另有投放。
+
+### 这条发现的意义
+
+之前一直假设“业务逻辑在 NP 加固的 Java 里”，本轮证据表明更可能是：
+**业务逻辑在 Go 引擎里，而 Go 引擎既不在 jar 里，也没被守卫 so 实现**。
+这解释了为什么我们在 Java 侧怎么补都补不出来。
+
+### cfgUrls 也试过解密
+
+5 条都是 base64 的密文（首字节像随机数据），用 ssKey + 三种 IV 调 _secAesCbcDec 全部返回 NULL，
+说明它用了另一把密钥/IV，我们拿不到。
+
+### 本轮净结果
+
+- 宿主保真度：补上 JNI_OnLoad（真修复）
+- 认知：定位到 Go 引擎这一层，说明缺的不只是“Java 装配”，还有一个**运行时下载的引擎库**

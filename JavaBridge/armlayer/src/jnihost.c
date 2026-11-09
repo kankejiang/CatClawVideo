@@ -303,6 +303,18 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
     } else if (strcmp(sig, "()V") == 0) {
         ((void(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
         printf("V ok\n");
+    } else if (strcmp(sig, "()[Ljava/lang/String;") == 0) {
+        /* 字符串数组：逐项打印 E <hex> */
+        jobjectArray arr = ((jobjectArray(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
+        if (!arr || *(unsigned int*)arr != MAGIC_ARR) {
+            printf("ERR 返回 NULL\n");
+        } else {
+            ObjArray* a = (ObjArray*)arr;
+            for (jsize i = 0; i < a->len; i++) {
+                StrObj* s = (StrObj*)a->items[i];
+                printf("E %s\n", (s && s->magic == MAGIC_STR && s->utf8) ? s->utf8 : "");
+            }
+        }
     } else if (strcmp(sig, "()Ljava/lang/String;") == 0) {
         jstring v = ((jstring(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
         printf("S %s\n", v ? ((StrObj*)v)->utf8 : "");
@@ -895,6 +907,23 @@ int main(int argc, char** argv) {
     if (!h) { LOGF("[jnihost] dlopen 失败: %s\n", dlerror()); return 2; }
     LOGF("[jnihost] dlopen OK: %s\n", argv[1]);
 
+    /* ★ Android 上 System.load() 会先调 JNI_OnLoad —— 我们之前**从来没调过它**，
+       而 so 只导出两个符号：Java_..._register 和 JNI_OnLoad。
+       守卫很可能把关键初始化放在 JNI_OnLoad 里（比如 Go 引擎/分派表的准备）。 */
+    {
+        jint (*onLoad)(JavaVM*, void*) = (jint (*)(JavaVM*, void*))dlsym(h, "JNI_OnLoad");
+        if (onLoad) {
+            extern struct JNIInvokeInterface g_vmTable;
+            /* JavaVM 的布局就是 { functions 指针 }，用本地结构体模拟即可 */
+            struct { struct JNIInvokeInterface* functions; } fakeVmS;
+            fakeVmS.functions = &g_vmTable;
+            jint ver = onLoad((JavaVM*)&fakeVmS, NULL);
+            LOGF("[jnihost] JNI_OnLoad 调用 返回 %#x\n", (unsigned)ver);
+        } else {
+            LOGF("[jnihost] so 里没有 JNI_OnLoad\n");
+        }
+    }
+
     void (*reg)(JNIEnv*, jclass) =
         (void (*)(JNIEnv*, jclass))dlsym(h, "Java_com_github_catvod_utils_FishNative_register");
     if (!reg) { LOGF("[jnihost] 缺 register 导出: %s\n", dlerror()); return 3; }
@@ -906,6 +935,15 @@ int main(int argc, char** argv) {
 
     reg(env, (jclass)0x1);
     LOGF("[jnihost] 注册完成，方法数 = %d\n", g_methodCount);
+
+    /* RE-REGISTER 实验：jar 里声明了 48 个 native，so 首次只注册 44 个
+       （未注册：register / startGo / stop / fishGoAbiVersion）。
+       如果这几个是"守卫通过后才会补注册"，那么再调一次 register 就会多出来。 */
+    if (getenv("JNIHOST_REREG")) {
+        int before = g_methodCount;
+        reg(env, (jclass)0x1);
+        LOGF("[jnihost] 再注册一次：%d -> %d\n", before, g_methodCount);
+    }
 
     int dumpOnly = (argc > 2 && strcmp(argv[2], "--dump") == 0);
     /* 先把手里的方法表打出来 */
