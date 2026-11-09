@@ -1283,3 +1283,35 @@ Android 上 System.load() 会**先调 JNI_OnLoad**，我们一直是直接调 re
 
 - 宿主保真度：补上 JNI_OnLoad（真修复）
 - 认知：定位到 Go 引擎这一层，说明缺的不只是“Java 装配”，还有一个**运行时下载的引擎库**
+
+## 四十四、第三十九轮：更正上一轮的 Go 引擎猜测（2026-11-09 22:15）
+
+上一轮看到 startGo/stop/fishGoAbiVersion 没被注册，我推测“业务逻辑在一个独立的 Go 引擎库里”。
+本轮做了两个静态检查，这个推测不成立：
+
+### 证据一：全库只有一处 System.load
+
+    唯一调用点：com.github.catvod.utils.FishNative.load @15
+    -> 只加载一个库（就是守卫 so）
+
+即壳的 Java 侧只加载一个 native 库，没有第二个 Go 引擎。
+
+### 证据二：那三个 native 从来没有被调用
+
+    搜 FishNative;->startGo            0 处
+    搜 FishNative;->stop               0 处
+    搜 FishNative;->fishGoAbiVersion   0 处
+
+即它们是声明了但没人用的僵尸方法（多半历史遗留/占位）。
+
+### 结论（更正）
+
+- 业务逻辑不是在独立 Go 引擎里；壳只加载一个守卫 so
+- detail 的缺失只能来自：守卫 so 内部的逻辑，或它对应的 Java 侧还原
+- 上一轮“可能需要下载引擎库”的猜测，本轮撤回
+
+### 方法学收获
+
+“某个 native 没被注册”不等于“它缺失了”。还要检查：
+1. 它有没有调用点（0 处调用说明是僵尸声明）
+2. 有没有第二个库被加载（System.load 只有一处）
