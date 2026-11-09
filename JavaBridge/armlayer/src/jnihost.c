@@ -303,6 +303,35 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
     } else if (strcmp(sig, "()V") == 0) {
         ((void(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
         printf("V ok\n");
+    } else if (strcmp(sig, "([B[B[B)[B") == 0) {
+        /* AESDEC-3ARR：数据/密钥/IV 三个字节数组，返回字节数组（参数均为 hex） */
+        if (argc < 3) {
+            printf("ERR 需要 3 个 hex 参数\n");
+        } else {
+            jbyteArray arrs[3];
+            for (int k = 0; k < 3; k++) {
+                int blen = 0;
+                unsigned char* buf = hex2bytes(argv[k], &blen);
+                jbyteArray a = impl_NewByteArray(env, (jsize)blen);
+                impl_SetByteArrayRegion(env, a, 0, (jsize)blen, (const jbyte*)buf);
+                arrs[k] = a;
+                free(buf);
+            }
+            jobject r = ((jobject(*)(JNIEnv*, jclass, jbyteArray, jbyteArray, jbyteArray))fn)(env, (jclass)0x1, arrs[0], arrs[1], arrs[2]);
+            if (!r) {
+                printf("ERR 返回 NULL\n");
+            } else {
+                int olen = 0;
+                int t = *(int*)r;
+                if (t == 0x0aabccdd || 1) {
+                    unsigned char* p2 = (unsigned char*)r;
+                    printf("B ");
+                    for (int i = 0; i < 64; i++) printf("%02x", p2[i]);
+                    printf("\n");
+                }
+                (void)olen;
+            }
+        }
     } else if (strcmp(sig, "()[Ljava/lang/String;") == 0) {
         /* 字符串数组：逐项打印 E <hex> */
         jobjectArray arr = ((jobjectArray(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);

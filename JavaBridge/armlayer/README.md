@@ -2034,3 +2034,32 @@ ext 取自 sites-cache.json 的真实配置，结果写 JSON 并生成 覆盖统
 1. 旧包 NP 加固的假设彻底出局（新包没加固，行为一样）
 2. 站点能不能用，取决于 ext 能否解密 → **下次直接攻 ext 解密**
 3. 新包的转换流程已跑通（dex2jar + 覆盖 shim + 补 assets），后续测试应改用新包
+
+## 六十四、第六十轮：给宿主加了 aesDec 三数组调用，开始攻 ext 解密（2026-11-10 04:10）
+
+### 密文形态
+
+    订阅里 NiuLai 的 ext：108 字符 base64 -> 81 字节，首字节 0x01
+    去掉首字节后正好 80 字节 = 5 个 AES 块
+
+### 宿主新能力
+
+jnihost 现在支持签名 `([B[B[B)[B` 的调用（数据/密钥/IV 三个字节数组）：
+
+    CALL aesDec <data-hex> <key-hex> <iv-hex>   -> 输出 B <返回字节的 hex>
+
+### 已知材料
+
+    ssKey()  -> "CatVod@2024#Secure"   （16 字节，正好是 AES-128 密钥长度）
+    cKey(String,String) 签名是 ([String,String)->byte[]，暂未接
+
+### 首轮尝试（全部 NULL）
+
+组合：数据 full / 去首字节 / 前 80 字节 × IV = 密钥 / 全零 / 密文前 16 字节
+结果：全都返回 NULL。
+
+### 下一步
+
+1. 试把 `_secText` / `urlDe` 的解密链路也接到同一套材料上
+2. 试 cKey(String,String)（需要扩展宿主支持 (String,String)[B）
+3. 或者干脆走 Java 侧：壳里解密 ext 的代码在站点类里，找到那段调用就能照抄参数
