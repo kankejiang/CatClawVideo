@@ -1803,3 +1803,48 @@ Libvio 返回的是站点自己的业务提示（要浏览器验证/Cookie），
 
 在缺少 NP 还原代码的前提下，**凡是依赖壳内 KV/分派的能力都拿不到**。
 这不是再试几次就能绕过的，属于同一处缺口的不同表现。
+
+## 五十八、第五十四轮：加了站点级诊断脚本 scripts/probe_detail.py（2026-11-10 01:40）
+
+### 为什么需要它
+
+前面几十轮反复踩同一个坑：**把站点问题误判成环境问题**（Wogg 在维护、SeedHub 404、
+Libvio 要 Cookie，却都被当成“我们没跑通”）。
+
+现在把判定做成脚本，一条命令给出每个站点到底卡在哪：
+
+    python JavaBridge/armlayer/scripts/probe_detail.py
+
+判定类别：
+
+    OK           detail 里有 vod_play_url（详情真的出来了）
+    COOKIE       站点要 Cookie/登录（环境没问题，缺登录态）
+    NOTFOUND     站点 404 / 内容不存在
+    MAINTENANCE  站点在维护
+    SITE_MSG     站点返回了业务提示
+    EMPTY        detail 空串或空壳（可能是环境，也可能是站点改版）
+    NO_LIST      homeContent 没有列表项
+    LOAD_FAIL    站点类都装不起来（ext 格式不对等）
+
+### 本轮实测结果（8 个站点，都带真实 ext）
+
+    站点          home     vod_id                    判定         摘要
+    PianDan     12508B   msearch:...               EMPTY
+    Libvio       7556B   714893769                 COOKIE       libvio_cookie「浏览器验证」
+    SeedHub      2990B   130096                    NOTFOUND     404
+    Wogg         2930B   /voddetail/134265.html    EMPTY
+    KZN          8933B   /book/21242.html          EMPTY
+    Xb6v         3113B   /dianshiju/guoju/29944    EMPTY
+    Gying         326B   gying_set_cookie          COOKIE
+    Kan360        219B   -                         NO_LIST
+
+### 怎么读这张表
+
+- COOKIE / NOTFOUND / NO_LIST：**站点侧原因**，跟我们的执行层无关
+- EMPTY：需要再区分——可能是站点改版，也可能是 VM 缺口（第 57 节）
+- 这张表把“环境 vs 站点”的判断从主观变成了可复现的
+
+### 目前整体判断（第 54 轮）
+
+纯 Java 能力（首页、HTTP、解析）可用；凡是需要壳内 KV/分派的能力（Cookie、登录态、
+宿主分派）都不可用，且这些能力全部收敛到同一处缺口：NP 抽取的 VM 实现。
