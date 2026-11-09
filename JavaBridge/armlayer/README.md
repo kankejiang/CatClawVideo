@@ -3165,3 +3165,37 @@ NiuLai 仍然报 ext 格式错。
 
 `n(6082)` 在本环境返回 ssKey，而壳期待的是配置 JSON。
 为什么同一个 id 在 ART 上返回别的东西——这才是要害。
+
+## 九十七、第九十五轮：g() 的第一步就是那个解析不出来的 id（2026-11-10 07:45）
+
+### `FishCrypto.g` 的开头（747 条指令里的前 20 条）
+
+    n(49658)                                  → Integer 4（构造数组长度）
+    new Object[]{ ext }
+    n(80169, null, [ext]) @ ۧۨ۠ۢ         → 期望 Boolean
+    check-cast Boolean; booleanValue()        ← 这里 NPE
+
+也就是说：**`g()` 一进门就要先问 80169「这个 ext 合不合法」，拿到 null 就炸。**
+这和前面 NPE 的堆栈完全对得上。
+
+### 直接拿真实 ext 去问 80169
+
+给 ncall 加了 `-Dcatclaw.ncall.arg=`（把 ext 作为 `n(int,Object,Object[])` 的第三个参数），
+拿 NiuLai 的真 ext 逐个类问：
+
+    [ncall@bridge-call] 80169 在 moyu.fucking.۟۟۟ۨۨ 抛异常: NullPointerException:
+        Cannot invoke "java.lang.reflect.Method.invoke(Object, Object[])"
+        because "<parameter1>" is null
+    ...（对 200 多个类都是同一个异常）
+
+注意异常位置：**是在 VM 自己的 `n()` 内部**（它去 `Method.invoke` 一个 null 的方法对象），
+不是我们调用姿势不对。
+
+### 由此得到的新判断
+
+- 我们插桩的 5 参查找器 145 次调用 0 次返回 null（第 84 轮）
+- 但 80169 这条链路上**确实有另一个查找器返回了 null**
+- 说明壳里不止一个查找器/不止一条解析路径，我只盯住了其中一个
+
+下一步应该是：把 `ۧۨ۠ۢ` 里 `n(I,Object,Object[])` 的字节码完整读一遍，
+看它调用的是哪个查找器、参数从哪来。这比继续在外部猜要靠谱。

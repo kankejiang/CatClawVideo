@@ -1489,10 +1489,12 @@ public class Server {
                     if (r == null) {
                         try {
                             java.lang.reflect.Method m3 = c.getMethod("n", int.class, Object.class, Object[].class);
-                            r = m3.invoke(null, id, new Object(), new Object[0]);
+                            String narg = System.getProperty("catclaw.ncall.arg", "");
+                            Object[] nargs = narg.isEmpty() ? new Object[0] : new Object[]{ narg };
+                            r = m3.invoke(null, id, new Object(), nargs);
                             if (r != null) which = "n(I,Object,Object[])+dummy";
                             else {
-                                r = m3.invoke(null, id, null, new Object[0]);
+                                r = m3.invoke(null, id, null, nargs);
                                 if (r != null) which = "n(I,Object,Object[])+null";
                             }
                         } catch (NoSuchMethodException ignored) { }
