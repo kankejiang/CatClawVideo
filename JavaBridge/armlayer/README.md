@@ -976,3 +976,38 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 - detail 的阻塞范围**比之前判断的小**：只影响走 hostEntry 的站点
 - 想让其余站点出真实数据，需要**真实内容 id**（分享链接、房间号等）
 - 产品意义：轻量 ARM 层对“Java 实现型”站点是完整可用的，对“宿主分派型”站点只有首页
+
+## 三十五、第二十九轮：再次更正 —— detail 其实全都走宿主（2026-11-09 20:45）
+
+上一轮我看到 Tiu6/ALLLive/Music24bit 的 detail 返回了中文业务提示，判断“detail 是分站点的”。
+本轮做了静态分类，把 82 个有 detailContent 的站点全扫了一遍：
+
+    有 detailContent 的站点：82
+      走宿主（body 里出现 FishCrypto）：82
+      纯 Java：0
+
+即没有一个站点的详情是纯 Java 实现。上一轮的判断是错的。
+
+### 那些中文提示是哪来的
+
+是站点自己的 Java 预检查发出的，比如 Tiu6 拿到 tiu6_search@@... 这种搜索伪条目，
+在调用宿主之前就先返回“不支持的网盘类型”。也就是说：
+
+    站点的 Java 代码 -> 预检查通过 -> beginHostEntry -> null -> 站点返回自己的错误文案
+
+所以“有业务提示”不能证明宿主通路可用，只能证明站点的 Java 外壳在跑。
+
+### 真实的内容 id 也试过了
+
+从应用数据库里翻出真实收藏（荐片 Jianpian，ItemId=561142/565862），用它们调 detailContent：
+
+    detail(561142) -> {"list":[],"parse":0,"jx":0}
+    detail(565862) -> {"list":[],"parse":0,"jx":0}
+
+同样是空，因为 Jianpian 的详情也走宿主。
+
+### 最终结论（两次更正后）
+
+- homeContent：部分站点是纯 Java（PianDan 的 V()、各站的分类接口），约一半站点可用
+- detailContent / playerContent：一律走宿主分派，全部受 NP 加固阻塞
+- 之前“分站点可用”的说法不成立，特此更正
