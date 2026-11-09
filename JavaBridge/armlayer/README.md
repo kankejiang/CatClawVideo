@@ -3127,3 +3127,41 @@ NiuLai 仍然报 ext 格式错。
 想用 `-Dcatclaw.logargs=org.json` 抓到是哪一处在解析坏 JSON ——
 **没有命中**：org.json 在系统类路径上，不在我们的转换链里，插桩挂不上去。
 要抓它得换手段（比如把桥梁自己的 JSON 入口全包一层）。
+
+## 九十六、第九十四轮：把 JSONException 的来龙去脉查清了（结论要收回一半）（2026-11-10 07:20）
+
+### 先看 `merge.A.N1.b()` 的真身（13 条指令）
+
+    new-instance v0, JSONObject
+    n(6082, null, {})           → String
+    invoke-direct JSONObject.<init>(String)
+    return-object v0
+    ---- 异常处理块 ----
+    new-instance JSONObject      ← 空构造
+    return-object v0
+
+即：`b()` 拿 VM 的 6082 当配置串解析，**解析失败会被自己 catch 掉并返回空对象**。
+
+所以那个 `JSONException: A JSONObject text must begin with '{'` **是壳预期的、被吞掉的异常**，
+不是我前几轮以为的“新出现的墙”。
+
+### 那 6082 在我们的环境里解析成什么
+
+    [ncall] 6082 由 moyu.fucking.۟ۦ۟ۥ۠ 的 n(I,Object,Object[])+dummy 解析 -> CatVod@2024#Secure
+
+**返回的是 ssKey（`CatVod@2024#Secure`），不是 JSON** —— 所以必然解析失败、走 catch。
+
+### 必须更正的一点
+
+第 88~91 轮我写“补 null 之后失败点变了，说明往前走了”。现在看：
+
+- JSONException 是**被 catch 的正常异常**，不是进展的证据
+- `-Dcatclaw.nullbool` 把 null 改成 FALSE，确实改变了控制流，但**不证明更接近正确答案**
+  （它可能只是让壳走了另一条分支）
+
+结论：**nullbool 不是修复，是个会影响行为的实验开关**。默认不开。
+
+### 现在真正该盯的点
+
+`n(6082)` 在本环境返回 ssKey，而壳期待的是配置 JSON。
+为什么同一个 id 在 ART 上返回别的东西——这才是要害。

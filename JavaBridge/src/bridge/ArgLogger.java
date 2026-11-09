@@ -26,6 +26,11 @@ public final class ArgLogger {
     private static final String NULLBOOL = decode(System.getProperty("catclaw.nullbool", ""));
     /** -Dcatclaw.logthrow=<类名>：把该类里每条 ATHROW 的异常打出来（不用装 try/catch，不碰栈帧）。 */
     private static final String THROW = decode(System.getProperty("catclaw.logthrow", ""));
+    /** -Dcatclaw.logjson=<类名前缀>：把该类里每次 new JSONObject(String) 的入参打出来。 */
+    private static final String LOGJSON = decode(System.getProperty("catclaw.logjson", ""));
+    public static boolean wantsJson(String className) {
+        return !LOGJSON.isEmpty() && className.startsWith(LOGJSON);
+    }
     public static boolean wantsThrow(String className) {
         return !THROW.isEmpty() && className.startsWith(THROW);
     }
@@ -47,7 +52,7 @@ public final class ArgLogger {
 
     public static boolean enabled() {
         return !PREFIX.isEmpty() || !METHODS.isEmpty() || !RET.isEmpty()
-                || !NULLBOOL.isEmpty() || !THROW.isEmpty();
+                || !NULLBOOL.isEmpty() || !THROW.isEmpty() || !LOGJSON.isEmpty();
     }
 
     /** 只打方法名的模式（-Dcatclaw.logmethods）：完全不碰栈，最安全。 */
@@ -57,7 +62,8 @@ public final class ArgLogger {
 
     public static boolean wants(String className) {
         return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className)
-                || wantsRet(className) || wantsNullBool(className) || wantsThrow(className);
+                || wantsRet(className) || wantsNullBool(className) || wantsThrow(className)
+                || wantsJson(className);
     }
 
     public static byte[] patch(byte[] bytes) {
@@ -135,6 +141,21 @@ public final class ArgLogger {
                                 super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
+                    if (wantsJson(cls[0] == null ? "" : cls[0].replace('/', '.'))) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) {
+                                if ("org/json/JSONObject".equals(owner) && "<init>".equals(name)
+                                        && "(Ljava/lang/String;)V".equals(desc)) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag + " ←JSON");
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                }
+                                super.visitMethodInsn(op, owner, name, desc, itf);
                             }
                         };
                     }
