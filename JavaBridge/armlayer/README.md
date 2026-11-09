@@ -3060,3 +3060,28 @@ NiuLai 仍然报 ext 格式错。
 
 这一轮**没有推进**。工具加了，但没拿到证据。
 下一轮要先确认插桩确实生效（比如先打印一行 `[patch] 命中 <类>`），再谈观察。
+
+## 九十三、第九十一轮：A/B 对照证实了 nullbool 的作用（2026-11-10 06:20）
+
+### 先确认插桩为什么没挂上
+
+加了 `[patch] 命中 <类>` 日志后重跑：**0 条命中**——说明这一轮 `FishCrypto` 根本没被加载，
+插桩没机会挂上去（不是“g 没抛异常”）。也就是说 load 在更早的地方就失败了。
+
+### A/B 对照（同一个 jar、同一份 ext、只差一个开关）
+
+    off -> load=False  IOException: NiuLai ext requires only php and site
+    on  -> load=False  JSONException: A JSONObject text must begin with '{' at 1 [character 2
+
+**只差 `-Dcatclaw.nullbool`，失败点就变了**，而且可稳定复现。
+
+这证实了：
+
+1. `moyu.fucking.۠ۧۦۡ.n(int)` 返回 null 确实会打断初始化（第 88 轮的判断成立）
+2. 补成 `Boolean.FALSE` 后，流程能走过那一步，往下卡在**某处 JSON 解析**
+
+### 现在的边界
+
+- 已知：NPE 是真实的第一道墙，且已经能绕过
+- 未知：绕过后解析的到底是什么文本（`g()` 仍没被观测到，因为类没加载到那一步）
+- 所以要继续推进，得先让 load 走到 FishCrypto 被加载的位置
