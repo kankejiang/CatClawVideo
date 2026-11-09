@@ -1180,3 +1180,25 @@ catclaw.music / catclaw.video 系列）。直接用 adb 操作它：
 
 真机可用的站点之一是「玩偶 4K」，详情页能列出真实夸克资源与文件名。
 后续若要继续，可以拿这个站点作为“成功基线”，对比它在两个环境里的日志差异。
+
+## 四十一、第三十六轮：真机日志里拿不到壳的痕迹（2026-11-09 21:45）
+
+想在真机上抓“成功路径”的日志做对照，结果：
+
+- logcat 全缓冲 152942 行，用 FishCrypto / hostAdmission / SpiderDebug / hostEntry /
+  detailContent / InitOrigin 做关键字过滤：**命中 0 条**
+- 说明发布版应用把壳的日志关掉了（或者壳走的是自己的 Log 通道但被 release 裁剪）
+
+另外想比对“设备上释放出来的 .so 是否和我们手上的不同”：
+
+- /sdcard/Android/data/com.catclaw.video/files 是空的（只有 total 0）
+- 内部目录 /data/data/... 需要 run-as，而发布包不是 debuggable，进不去
+
+⇒ 这一轮没有拿到新证据。真机对照能提供的**行为层面**结论已经在第 40 节拿到
+（同一 jar 在 ART 上 detail 正常），日志层面的对照在当前条件下做不到。
+
+### 后续若要继续，需要其中之一
+
+1. 装一个 debuggable 的桥 APK（需要在手机上允许 USB 安装）
+2. 或者改用「对比两次运行的 native 调用序列」这种不依赖日志的方式
+3. 或者直接进入 .so 的逆向
