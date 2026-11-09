@@ -905,3 +905,34 @@ hostEntry 的设计是：先执行一段业务逻辑（把结果写进会话对�
 - 语义搞清了：二参 n(id,obj) = 字段读取
 - 17452 很可能是会话上的 String 结果字段
 - 卡点没变：写结果的那段逻辑在 NP 加固的 native 侧
+
+## 三十三、第二十七轮：抽 24 个站点做覆盖率（2026-11-09 20:35）
+
+从 jar 里的 98 个可测站点类中等距抽 24 个，统一用当前开关跑 load + homeContent
+（ext 一律给空串 —— 所以这算**下限**，真机上配了 ext 的应该更多）：
+
+可加载 22 个，其中 **首页可用 12 个（约 55%）**。
+
+| 站点 | home | 站点 | home |
+| --- | ---: | --- | ---: |
+| Tiu6 | 10351B OK | KZN | 8933B OK |
+| Bili | 2291B OK | DJHub | 2159B OK |
+| Kanqiu | 765B OK | HonHon | 454B OK |
+| ALLLive | 401B OK | Music24bit | 341B OK |
+| ShuangXing | 326B OK | Wogg | 276B OK |
+| Guazi | 229B OK | Kan360 | 219B OK |
+| Buguyy / Duboku / GuangYa / Quark / TianYi / YiDongYun | 0B | AppYsV2 / zhiqiu | 12B |
+| Zwqf | 39B | VideoX | 101B |
+
+load 失败 2 个（都缺 ext）：App88（bridge URL 无效）、XieHui（服务地址为空）。
+
+### 解读
+
+- 「0B / 12B / 39B」这几类大概率也是缺 ext 或需要特定线路，不是架构问题
+- 能出的数据量差别很大（219B 只有分类，10351B 有完整条目），说明**不同站点的 Java 通路完成度不同**
+- 这批数据给了一个可对外说的口径：**轻量 ARM 层目前能让约一半站点的首页正常工作**
+
+### 提醒
+
+detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以即使首页能出，
+点进详情页仍然是空的 —— 这是当前能力的天花板。
