@@ -2279,3 +2279,35 @@ VM 不是“整体坏掉”，而是**部分 id 能解析、部分 id 根本不�
 把这个反射辅助类的**查找结果**打出来（改它的字节码记录 name/owner），
 就能知道“VM 想要但拿不到”的到底是哪个方法——那多半是一个我们没桩的 Android API。
 这一步做完，如果确认是缺桩，**补桩就能通**；如果是别的原因，也就有结论了。
+
+## 七十一、第六十七轮：反射辅助类里没有预建表（2026-11-10 06:40）
+
+### 新加 -Dcatclaw.fielddump=<类名>（支持 b64: 前缀传非 ASCII 类名）
+
+JVM 属性按平台编码解析，Braille 类名会变成问号，所以加了 b64 前缀。
+
+### 结果
+
+    [fielddump] moyu.fucking.(Braille 类名)
+    static int (...) = 92
+
+该类只有一个 static int 字段（值 92），没有任何 Method / Field / Map 缓存。
+
+也就是说反射查找是每次现查的：getDeclaredMethods() 再按名字筛，
+筛不到就返回 null，随后 invoke 崩 —— 这正是第 66 轮那个 NPE 的来源。
+
+### 完整因果链
+
+    VM.n(id)                      懒解析，先查 p1/p2/p3
+      -> 没命中，走反射辅助类
+         -> getDeclaredMethods() 按名筛
+            -> 目标类没有这个名字的方法（我们运行时缺）
+               -> 返回 null -> Method.invoke(null) -> NPE
+                  -> 异常被吞 -> n(id) 返回 null
+                     -> FishCrypto.g 返回空对象 / hostEntry 返回 null
+                        -> ext 解密失败 / detail 走兜底
+
+### 结论
+
+根因是 VM 想要的某个方法在我们的运行时里不存在，缺的多半是一个 Android API 桩。
+下一步要抓出那个名字，需要在辅助类里做字节码级插桩。

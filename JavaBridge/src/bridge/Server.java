@@ -1209,6 +1209,7 @@ public class Server {
             staticCall1(loader);
             vmDump(loader);
             nCall(loader);
+            fieldDump(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1219,6 +1220,58 @@ public class Server {
 
 
 
+
+
+    /** -Dcatclaw.fielddump=<类名>：打印该类的所有静态字段（含 Map/数组内部可见的 null 项）。 */
+    private static void fieldDump(ClassLoader loader) {
+        String cn = System.getProperty("catclaw.fielddump", "");
+        if (cn.isEmpty()) return;
+        if (cn.startsWith("b64:")) {
+            // 类名里有非 ASCII 字符时，用 base64(UTF-8) 传，避免 JVM 属性的平台编码破坏
+            cn = new String(java.util.Base64.getDecoder().decode(cn.substring(4)), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        try {
+            Class<?> c = Class.forName(cn, true, loader);
+            System.err.println("[fielddump] " + cn);
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                f.setAccessible(true);
+                boolean st = java.lang.reflect.Modifier.isStatic(f.getModifiers());
+                Object v = st ? f.get(null) : null;
+                String desc;
+                if (v == null) desc = "null";
+                else if (v instanceof java.util.Map) {
+                    java.util.Map<?, ?> m = (java.util.Map<?, ?>) v;
+                    int nulls = 0;
+                    StringBuilder sb = new StringBuilder("Map size=" + m.size() + " nullValues=");
+                    for (Object o : m.values()) if (o == null) nulls++;
+                    sb.append(nulls).append(" 样本:");
+                    int k = 0;
+                    for (java.util.Map.Entry<?, ?> e : m.entrySet()) {
+                        sb.append(" ").append(e.getKey()).append("=").append(e.getValue() == null ? "null" : String.valueOf(e.getValue()).substring(0, Math.min(40, String.valueOf(e.getValue()).length())));
+                        if (++k >= 5) break;
+                    }
+                    desc = sb.toString();
+                } else if (v.getClass().isArray()) {
+                    int len = java.lang.reflect.Array.getLength(v);
+                    int nulls = 0;
+                    StringBuilder sb = new StringBuilder("array len=" + len + " nulls=");
+                    for (int i = 0; i < len; i++) if (java.lang.reflect.Array.get(v, i) == null) nulls++;
+                    sb.append(nulls);
+                    int k = 0;
+                    for (int i = 0; i < len && k < 5; i++) {
+                        Object e = java.lang.reflect.Array.get(v, i);
+                        if (e == null) continue;
+                        sb.append(" [").append(i).append("]=").append(String.valueOf(e).substring(0, Math.min(40, String.valueOf(e).length())));
+                        k++;
+                    }
+                    desc = sb.toString();
+                } else desc = String.valueOf(v).substring(0, Math.min(80, String.valueOf(v).length()));
+                System.err.println("   " + (st ? "static " : "") + f.getType().getSimpleName() + " " + f.getName() + " = " + desc);
+            }
+        } catch (Throwable t) {
+            System.err.println("[fielddump] 失败: " + t);
+        }
+    }
 
     /** -Dcatclaw.ncall=<id>[,...]：直接调用 moyu 各类的 n(int)，把结果/异常打出来（排障用）。 */
     private static void nCall(ClassLoader loader) {
