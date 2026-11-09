@@ -1,0 +1,173 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CatClawVideo.Core.Providers;
+
+/// <summary>
+/// 「轻量 ARM 层」本地后端：直接在本机用 JRE 跑爬虫桥（bridge.Server --listen），
+/// 让桌面端像连模拟器里的桥一样连 127.0.0.1:&lt;port&gt;，不需要 Android 模拟器。
+///
+/// <para>开关：环境变量 <c>CATCLAW_ARM_BRIDGE=1</c>。可选：
+/// <c>CATCLAW_ARM_JAVA</c>（java.exe 路径）、<c>CATCLAW_ARM_BRIDGE_JAR</c>（bridge.jar 路径）。</para>
+///
+/// <para>注意：这是**实验性**后端。已知能力是首页（homeContent），
+/// 详情/播放受爬虫壳的准入限制，多数站点拿不到内容。见 JavaBridge/armlayer/结论与交付.md。</para>
+/// </summary>
+public static class LocalArmBridge
+{
+    private static Process? _proc;
+    private static readonly object Gate = new();
+
+    /// <summary>是否启用了本地 ARM 层后端。</summary>
+    public static bool Enabled =>
+        Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE") is "1" or "true" or "yes";
+
+    /// <summary>启动（或复用）本地桥并等到端口可连接。成功返回 true。</summary>
+    public static async Task<bool> TryStartAsync(int port, Action<string>? log = null, CancellationToken ct = default)
+    {
+        if (!Enabled) return false;
+        lock (Gate) { if (_proc is { HasExited: false }) return true; }
+
+        var java = Environment.GetEnvironmentVariable("CATCLAW_ARM_JAVA") ?? FindJava();
+        var jar = Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE_JAR") ?? FindBridgeJar();
+        if (java is null || jar is null)
+        {
+            log?.Invoke("[arm] 找不到 java 或 bridge.jar，回落到模拟器方案");
+            return false;
+        }
+
+        if (await CanConnectAsync(port, ct).ConfigureAwait(false))
+        {
+            log?.Invoke($"[arm] 127.0.0.1:{port} 已在监听，直接复用");
+            return true;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo(java)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = false,
+                WorkingDirectory = Path.GetDirectoryName(jar)!,
+            };
+            psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1");
+            psi.ArgumentList.Add("-Dcatclaw.gates=com.github.catvod.spider.merge.A.N1#C," +
+                                 "com.github.catvod.spider.FishCrypto#businessReady," +
+                                 "com.github.catvod.spider.FishCrypto#k," +
+                                 "com.github.catvod.spider.FishCrypto#l," +
+                                 "com.github.catvod.spider.FishCrypto#n," +
+                                 "com.github.catvod.spider.merge.A.z1#c");
+            psi.ArgumentList.Add("-Darmlayer.qemu=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_QEMU")
+                ?? "/mnt/d/Code/CatClawVideo/JavaBridge/qemu-src/art/qemu-aarch64-static"));
+            psi.ArgumentList.Add("-Darmlayer.sysroot=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_SYSROOT")
+                ?? "/mnt/d/Code/.armlayer/sysroot"));
+            psi.ArgumentList.Add("-Darmlayer.host=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_HOST")
+                ?? "/mnt/d/Code/.armlayer/jnihost_arm64"));
+            psi.ArgumentList.Add("-cp");
+            psi.ArgumentList.Add(ClassPath(jar));
+            psi.ArgumentList.Add("bridge.Server");
+            psi.ArgumentList.Add($"--listen={port}");
+
+            var proc = Process.Start(psi);
+            if (proc is null) return false;
+            lock (Gate) _proc = proc;
+            proc.ErrorDataReceived += (_, e) => { if (e.Data is { Length: > 0 }) log?.Invoke("[arm] " + e.Data); };
+            proc.BeginErrorReadLine();
+
+            for (var i = 0; i < 180; i++)
+            {
+                if (await CanConnectAsync(port, ct).ConfigureAwait(false))
+                {
+                    log?.Invoke($"[arm] 本地爬虫桥就绪：127.0.0.1:{port}");
+                    return true;
+                }
+                if (proc.HasExited) { log?.Invoke($"[arm] 桥进程退出，code={proc.ExitCode}"); return false; }
+                await Task.Delay(500, ct).ConfigureAwait(false);
+            }
+            log?.Invoke("[arm] 等待本地桥超时");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("[arm] 启动失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>停掉由本类拉起的桥进程（退出时调用）。</summary>
+    public static void Stop()
+    {
+        lock (Gate)
+        {
+            try { if (_proc is { HasExited: false }) _proc.Kill(entireProcessTree: true); } catch { }
+            _proc = null;
+        }
+    }
+
+    private static string ClassPath(string jar)
+    {
+        var dir = Path.GetDirectoryName(jar)!;
+        var deps = new[] { "org-json.jar", "gson.jar", "okhttp3.jar", "okio.jar", "kotlin-stdlib.jar", "asm-9.5.jar" };
+        var parts = new System.Collections.Generic.List<string>();
+        foreach (var d in deps)
+        {
+            var p = Path.Combine(dir, "vendor", "deps", d);
+            if (File.Exists(p)) parts.Add(p);
+        }
+        parts.Add(jar);
+        return string.Join(Path.PathSeparator, parts);
+    }
+
+    private static async Task<bool> CanConnectAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            using var c = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(700);
+            await c.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static string? FindJava()
+    {
+        foreach (var root in Candidates())
+        {
+            var p = Path.Combine(root, "JavaBridge", "jre", "bin", "java.exe");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    private static string? FindBridgeJar()
+    {
+        foreach (var root in Candidates())
+        {
+            var p = Path.Combine(root, "JavaBridge", "bridge.jar");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    private static System.Collections.Generic.IEnumerable<string> Candidates()
+    {
+        yield return AppContext.BaseDirectory;
+        var cur = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var i = 0; i < 6 && cur.Parent is not null; i++)
+        {
+            cur = cur.Parent;
+            yield return cur.FullName;
+            var sub = Path.Combine(cur.FullName, "CatClawVideo");
+            if (Directory.Exists(sub)) yield return sub;
+        }
+    }
+}

@@ -115,6 +115,24 @@ public class Server {
     }
 
     public static void main(String[] args) throws Exception {
+        // ★ 本地监听模式：--listen[=端口] 时把标准流换成一条 TCP 连接，
+        //   这样桌面应用可以像连模拟器里的桥那样连本机 JVM（127.0.0.1:端口）。
+        int listenPort = 0;
+        for (String a : args) {
+            if (a.equals("--listen")) listenPort = 18611;
+            else if (a.startsWith("--listen=")) listenPort = Integer.parseInt(a.substring(9));
+        }
+        if (listenPort > 0) {
+            java.net.ServerSocket ss = new java.net.ServerSocket(listenPort, 4, java.net.InetAddress.getByName("127.0.0.1"));
+            System.err.println("[srv] 本地监听 127.0.0.1:" + listenPort + "，等待宿主连接…");
+            java.net.Socket sk = ss.accept();
+            System.err.println("[srv] 宿主已连接: " + sk.getRemoteSocketAddress());
+            System.setProperty("bridge.keepStdio", "1");
+            System.setIn(new java.io.BufferedInputStream(sk.getInputStream()));
+            java.io.PrintStream ps = new java.io.PrintStream(sk.getOutputStream(), true, "UTF-8");
+            System.setOut(ps);
+            System.setErr(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.err), true, "UTF-8"));
+        }
         // 静默线程死亡的最后一道眼：网盘登录保存链若在某线程悄悄抛异常被壳吞掉，这里抓不到；
         // 但**未捕获**的异常（保存线程被炸死）一定会从这里过 —— 配合 stackdump 定位（2026-10-02）。
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {

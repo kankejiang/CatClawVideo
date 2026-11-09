@@ -654,6 +654,20 @@ public static class SpiderBridgeClient
     public static async Task<bool> EnsureReadyAsync(CancellationToken ct = default)
     {
         if (_ready) return true;
+        // ★ 轻量 ARM 层（实验性）：本机 JRE 直接跑爬虫桥，不需要模拟器。
+        //   开关 CATCLAW_ARM_BRIDGE=1；见 JavaBridge/armlayer/结论与交付.md。
+        if (LocalArmBridge.Enabled)
+        {
+            Report(0.05, "正在准备轻量 ARM 层…");
+            if (await LocalArmBridge.TryStartAsync(HostPort, Log, ct).ConfigureAwait(false))
+            {
+                _ready = true;
+                Report(1.0, "轻量 ARM 层就绪");
+                return true;
+            }
+            Log?.Invoke("[arm] 本地 ARM 层不可用，回落到模拟器方案");
+            Report(0.05, "正在准备 Android 运行环境…");
+        }
         await ReadyGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {

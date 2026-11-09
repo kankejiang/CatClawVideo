@@ -2534,3 +2534,41 @@ Android 桩的完整度提高了（209 个类），以后不会因为“查不�
 
 这一点已经超出“补充环境”的范畴——需要在壳的字节码里逐条追数据流，
 属于逆向工程量级，不再是“再试一个开关”能解决的。
+
+## 七十八、第七十四轮：把轻量 ARM 层接成了可选后端（2026-11-10 00:45）
+
+### 桥侧：新增本地监听模式
+
+bridge.Server 现在支持：
+
+    java -cp ... bridge.Server --listen=18700
+
+启动后在 127.0.0.1:18700 监听，把标准流换成这条 TCP 连接，
+协议与模拟器里的桥完全一致（换行分隔 JSON + id 回显）。
+
+实测：
+
+    ping          -> pong
+    load PianDan  -> ok
+    homeContent   -> 7397 字节真实数据
+
+### 桌面侧：新增 LocalArmBridge
+
+新建 CatClawVideo.Core/Providers/LocalArmBridge.cs：
+
+- 开关：CATCLAW_ARM_BRIDGE=1
+- 可覆盖：CATCLAW_ARM_JAVA / CATCLAW_ARM_BRIDGE_JAR / CATCLAW_ARM_QEMU / CATCLAW_ARM_SYSROOT / CATCLAW_ARM_HOST
+- 行为：拉起 JVM（bridge.Server --listen=<HostPort>），轮询端口直到可连
+
+并在 SpiderBridgeClient.EnsureReadyAsync 的最前面接入：
+
+    如果 LocalArmBridge.Enabled 且启动成功 -> 直接就绪，不再拉起模拟器
+
+### 编译与验证
+
+    dotnet build CatClawVideo.Core -> 0 错误
+
+### 能力边界（务必如实告诉用户）
+
+这个后端目前只有首页可用（约一半站点），详情/播放受壳的准入限制拿不到内容。
+所以它是实验性后端，默认关闭，需要环境变量显式开启。
