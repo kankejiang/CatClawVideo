@@ -2742,3 +2742,38 @@ bridge.Server 现在支持：
 修复：`loadFull` 入口统一剥掉 `csp_` 前缀。
 
 没有这一步，本地层在应用里根本装不上站点（我们的 python 脚本一直传的是裸类名，所以没暴露）。
+
+## 八十四、第八十轮：全量扫描 78 个站点的详情，结论仍是 0（并修正一次误判）（2026-11-10 02:35）
+
+### 扫了什么
+
+用原始订阅里的 78 个去重爬虫类、真实 ext，逐个 `load` → `homeContent` → `detailContent`。
+
+    LOAD_FAIL     24
+    NO_LIST       40   （首页没有列表项，拿不到 id）
+    DETAIL_EMPTY   7
+    DETAIL_MSG     5   （站点业务提示：要 Cookie / 404 等）
+    DETAIL_OK      2   ← 一度以为有突破
+
+### 但这两个「OK」是假的
+
+我的判定只看 `vod_play_url` 非空，实际内容是：
+
+    ChuXin: vod_play_url = "[\"mv_artist_manage\"]$[\"mv_artist_manage\"]"
+    Push  : vod_play_url = "[\"input\"]$[\"input\"]"
+
+**就是入参 id 原样回显**，不是播放地址。
+
+### 修正后的判定
+
+play 里必须出现 `http` / `magnet:` / `push://` 才算真地址：
+
+    DETAIL_OK    0
+    DETAIL_ECHO  2   （回显）
+
+⇒ **78 个站点里没有一个能拿到真实详情**。之前“detail 完全不可用”的结论成立。
+
+### 这轮的方法学收获
+
+「非空」不等于「有效」。判定标准要盯**内容形态**（URL），而不是字段是否存在。
+这是我在这个项目里第三次栽在同一类问题上（前两次：ext 空串、站点在维护）。
