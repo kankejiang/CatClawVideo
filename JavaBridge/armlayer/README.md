@@ -2894,3 +2894,41 @@ VM 的懒解析依赖某个静态状态（某个 static 字段/表），而它�
 
 在 JRE 侧跟踪 `NiuLai.init` 的完整调用链（不是手动调 `g()`，而是走真实装载路径），
 看 `FishCrypto.g(ext)` 到底在哪一步变成空——把 ART 上的成功路径当作参照。
+
+## 八十八、第八十六轮：跟踪 NiuLai 的装载路径（2026-11-10 04:05）
+
+### 抓到的事实
+
+1. **ARM 宿主对「新包」也能正常起来**
+
+       [armlayer] 启动 wsl .../qemu-aarch64-static -L .../sysroot .../jnihost_arm64 ...
+       [armlayer] 首行: CB 0 getFilesDir()Ljava/io/File;
+       [armlayer] READY methods=44
+
+2. **壳在装载期大量走通用分发**（FishNative 调用统计）
+
+       ensure ×61, call ×60, nKilled ×29, hex ×22, guardLease ×21,
+       hostStatus ×4, checkAlive ×3, ...
+
+   即 `FishNative.call(name, sig, args...)` 是主通道（我们自己生成的 Java 门面）。
+
+3. **`FishCrypto.o()` 在所有线程上都返回空串**
+
+       [ret@pool-2-thread-1] FishCrypto.o() = (空)
+       ... 6 条全部为空
+
+4. `FishCrypto.g(密文)` 在真实装载路径里被调到一次，之后 NiuLai 抛
+   「ext requires only php and site」——即解密结果不是含 php/site 的 JSON。
+
+### 踩到一个坑（记下来）
+
+`FishNative.java` 是 **`.gen_shim.py` 生成的**，每次重建 shim 都会覆盖手改。
+我这轮在 FishNative 里加的 `-Darmlayer.log` 支持就是在重建时被冲掉的
+（日志文件一直没出现，原因在此）。要加功能应该改**生成器**或 `.patch_shim2.py`。
+
+### 结论
+
+宿主侧没坏（READY methods=44、native 都在跑），问题在壳的 Java 逻辑：
+`g()` 拿到密文后没能解出内容，而同样输入在 ART 上能解出来（第 85 轮）。
+下一步应该直接看 `g()` 的实现路径里**它调了哪个 native**、返回值是什么——
+需要先把宿主日志通道修好（改生成器）。
