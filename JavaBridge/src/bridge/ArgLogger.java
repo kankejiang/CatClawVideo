@@ -90,6 +90,19 @@ public final class ArgLogger {
                     // 单对象参数的第一个参数：用于定位「壳在反射查找哪个类」
                     final boolean firstObj = desc.length() > 2 && desc.charAt(1) == 'L'
                             && !desc.startsWith("(Ljava/lang/Throwable;");
+                    // 5 个对象参数：专用日志（方法查找器）
+                    if (desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)")) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(tag);
+                                int base0 = isStatic ? 0 : 1;
+                                for (int k = 0; k < 5; k++) super.visitVarInsn(Opcodes.ALOAD, base0 + k);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger", "logObj5",
+                                        "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
                     if (firstObj) {
                         return new MethodVisitor(Opcodes.ASM9, mv) {
                             @Override public void visitCode() {
@@ -180,6 +193,26 @@ public final class ArgLogger {
         else if (v.getClass().isArray()) d = "array[" + java.lang.reflect.Array.getLength(v) + "]";
         else d = String.valueOf(v).substring(0, Math.min(90, String.valueOf(v).length()));
         System.err.println("[ret@" + th + "] " + tag + " = " + d);
+    }
+
+    /** 记录 5 个对象参数（方法查找器就是这形态）。 */
+    public static void logObj5(String tag, Object a, Object b, Object c, Object d, Object e) {
+        String th = Thread.currentThread().getName();
+        System.err.println("[args5@" + th + "] " + tag
+                + " | " + brief(a) + " | " + brief(b) + " | " + brief(c) + " | " + brief(d) + " | " + brief(e));
+    }
+
+    private static String brief(Object o) {
+        if (o == null) return "null";
+        if (o.getClass().isArray()) {
+            int n = java.lang.reflect.Array.getLength(o);
+            StringBuilder sb = new StringBuilder("array[" + n + "]{");
+            for (int i = 0; i < Math.min(n, 4); i++) sb.append(java.lang.reflect.Array.get(o, i)).append(i + 1 < Math.min(n, 4) ? "," : "");
+            return sb.append("}").toString();
+        }
+        String s = String.valueOf(o);
+        if (s.length() > 70) s = s.substring(0, 70) + "…";
+        return s;
     }
 
     public static void enter(String tag) {

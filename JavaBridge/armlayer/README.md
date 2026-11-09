@@ -2497,3 +2497,40 @@ Android 桩的完整度提高了（209 个类），以后不会因为“查不�
 那个 5 参查找器 `⁣⁣⁣⁣⁣⁠⁣⁤⁠⁠⁣⁣⁤⁤⁣⁤⁤⁤(Class, String, Class[], ...)`，
 只要把它的**全部 5 个入参**打出来，就能看到它到底在找哪个方法名。
 现在的插桩只能打第一个参数（Class），需要给 5 参签名加一个专用 logger。
+
+## 七十七、第七十三轮：把 5 参查找器的语义搞清楚了（2026-11-10 09:10）
+
+给插桩加了一个专用 logger（`logObj5`，处理 `(Object×5)Method` 签名），终于能看到全部五个参数：
+
+    查找 <目标类> . <方法名> : <返回类型> <参数类型数组>
+
+实例（真实抓包）：
+
+    java.lang.String           . toCharArray : [C       []
+    java.lang.String           . isEmpty     : boolean  []
+    java.lang.String           . startsWith  : boolean  [java.lang.String]
+    android.util.Base64        . decode      : [B       [java.lang.String,int]
+    com.github.catvod.utils.FishNative . ssKey : java.lang.String []
+    android.text.TextUtils     . isEmpty     : boolean  [java.lang.CharSequence]
+
+即 VM 的“懒解析”就是：**拿到目标类的全部方法数组，然后按 (名字, 返回类型, 参数类型) 三元组筛**。
+筛不到就返回 null，下游 invoke 崩，异常被吞，表现为 n(id) 返回 null。
+
+### 抓到的最后一次查找（崩溃前）
+
+    merge.k0.流水无情恋落花 . 琴弹流水送孤舟指点江山意气 : String [S,int,int,int]
+    java.lang.String . startsWith : boolean [String]
+    merge.A.t1 . a : String [String]
+    android.util.Base64 . decode : [B [String,int]
+    FishNative . ssKey : String []
+    android.text.TextUtils . isEmpty : boolean [CharSequence]
+
+**这些全都是合法查找**（我们的桩里都有），说明崩溃不是“缺方法”。
+
+### 最终判断
+
+查找器工作正常、目标方法都存在，那 NPE 只能来自**别的地方把 null 传进来了**
+（比如某个 native 返回 null，被当成 Method 继续用）。
+
+这一点已经超出“补充环境”的范畴——需要在壳的字节码里逐条追数据流，
+属于逆向工程量级，不再是“再试一个开关”能解决的。
