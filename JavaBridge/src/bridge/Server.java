@@ -1154,6 +1154,20 @@ public class Server {
             }
 
             SPIDERS.put(site, instance);
+            // ★ 再 init 一次（排障）：壳的 init 里可能有一处以 FishCrypto.a 为条件的注册步骤，
+            //   而 a 是在 loadAndRegister 之后才变真的 —— 第一次 init 时它还是 false，注册就被跳过了。
+            if ("1".equals(System.getProperty("catclaw.reinit", ""))) {
+                for (int round = 0; round < 2; round++) {
+                    try {
+                        cls.getMethod("init", Context.class, String.class)
+                                .invoke(instance, new Context(), ext == null ? "" : ext);
+                        System.err.println("[reinit] 第 " + (round + 1) + " 次 init 完成");
+                    } catch (Throwable t) {
+                        System.err.println("[reinit] 第 " + (round + 1) + " 次失败: " + t);
+                    }
+                    try { Thread.sleep(800); } catch (InterruptedException ignored) { }
+                }
+            }
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
             // ★ 用「spider 实例自己的 classloader」再注册一次：壳的类可能由 SleepPatchingLoader

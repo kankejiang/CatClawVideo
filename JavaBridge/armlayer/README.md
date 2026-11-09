@@ -1086,3 +1086,30 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 | 补 JNI 能力（new String 等） | 补上了，但不是这条路径 |
 
 要再往前，只能逆向 .so 里 NP 加固的装配逻辑。
+
+## 三十八、第三十三轮：再 init 一次也没用（2026-11-09 21:15）
+
+### 假设
+
+壳的 init 里可能有一处以 FishCrypto.a 为条件的注册步骤，而 a 是在 loadAndRegister 之后才变真，
+所以第一次 init（a 还是 false）时注册被跳过。
+
+### 实验
+
+加 -Dcatclaw.reinit=1：load 之后再调两次 spider.init(context, ext)（间隔 800ms）。
+
+    [reinit] 第 1 次 init 完成
+    [reinit] 第 2 次 init 完成
+    home: 7401（真数据）
+    detail: 0
+
+⇒ 假设不成立：重复 init 不会补上注册表。
+
+### 另一条也排除了：找“未加固的旧版 jar”
+
+全盘搜含 moyu/fucking 的 jar，只有我们自己的两个转换产物（converted.jar / converted-shim.jar），
+没有别的版本可以对照或提取原始的 z1.c 实现。
+
+### 状态
+
+保持 blocked。除非要去逆 .so 里的 NP 装配逻辑，否则没有新的技术路径了。
