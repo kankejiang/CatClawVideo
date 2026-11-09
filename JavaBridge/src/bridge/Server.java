@@ -1206,6 +1206,7 @@ public class Server {
             //   调的就是这几个；桌面 JRE 路径以前从来没走过，所以壳一直处于 boot guard pending。
             shellBootJre(loader, appContext, realJar);
             staticCalls(loader);
+            staticCall1(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1213,6 +1214,23 @@ public class Server {
         }
     }
 
+
+
+    /** -Dcatclaw.staticcall1=类#方法#参数：加载后调用「单个 String 参数」的静态方法（排障用）。 */
+    private static void staticCall1(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.staticcall1", "");
+        if (spec.isEmpty()) return;
+        String[] parts = spec.split("#", 3);
+        if (parts.length < 3) { System.err.println("[staticcall1] 格式应为 类#方法#参数"); return; }
+        try {
+            Class<?> c = Class.forName(parts[0], true, loader);
+            java.lang.reflect.Method m = c.getMethod(parts[1], String.class);
+            Object r = m.invoke(null, parts[2]);
+            System.err.println("[staticcall1] " + parts[0] + "#" + parts[1] + " -> " + r);
+        } catch (Throwable t) {
+            System.err.println("[staticcall1] 失败: " + t);
+        }
+    }
 
     /** 桌面 JRE 路径上的壳引导（等价于真机 DexSpiderRuntime ③）。 */
     private static void shellBootJre(ClassLoader loader, Context ctx, String realJar) {

@@ -2063,3 +2063,41 @@ jnihost 现在支持签名 `([B[B[B)[B` 的调用（数据/密钥/IV 三个字�
 1. 试把 `_secText` / `urlDe` 的解密链路也接到同一套材料上
 2. 试 cKey(String,String)（需要扩展宿主支持 (String,String)[B）
 3. 或者干脆走 Java 侧：壳里解密 ext 的代码在站点类里，找到那段调用就能照抄参数
+
+## 六十五、第六十一轮：新旧包的 z1.c 天差地别（2026-11-10 04:35）
+
+### 关键对比
+
+| | 旧包 cur.jar | 新包 cur2.jar |
+| --- | --- | --- |
+| `merge/A/z1.c()` | **4 条指令**：`throw new RuntimeException("d2j fail translate…")` | **806 条指令**：真实实现（走 moyu VM） |
+
+也就是说：**旧包里 z1.c 是 NP 加固留下的抛异常桩，新包里它是完整代码。**
+
+### 这直接影响我们的开关策略
+
+我们之前的 gate 里一直有 `merge.A.z1#c`（把 c() 钉成空实现），
+在旧包上是“消掉异常”的权宜之计，但在新包上等于**把真实实现替换成空的**。
+
+实测（新包）：
+
+| 开关 | PianDan load | homeContent |
+| --- | --- | ---: |
+| 完全不加 gates | True | 149 B（宿主占位） |
+| 保留 N1/FishCrypto 四个 gate、**去掉 z1#c** | True | **7399 B（真实数据）** |
+
+⇒ 新包的正确开关集是：`N1#C` / `FishCrypto#businessReady|k|l|n`，**不要 gate z1#c**。
+
+### 直接调 ext 解密函数
+
+用新增的 `-Dcatclaw.staticcall1=类#方法#参数` 直接调：
+
+    FishCrypto.g(<108 字符密文>)  ->  {}
+
+即解密链路**跑了**，但结果是空对象（不是密文、也不是 null）。
+NiuLai 的其他逻辑再基于它找 php/site 字段，自然报“ext requires only php and site”。
+
+### 下一步
+
+顺着 `FishCrypto.g` 的 747 条虚拟机指令往下追，看它期望的输入形态
+（是否要先 base64、是否要配合 `cKey`/`_secText`），以及为什么输出是空对象。
