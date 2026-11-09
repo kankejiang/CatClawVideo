@@ -1208,6 +1208,7 @@ public class Server {
             staticCalls(loader);
             staticCall1(loader);
             vmDump(loader);
+            nCall(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1217,6 +1218,47 @@ public class Server {
 
 
 
+
+
+    /** -Dcatclaw.ncall=<id>[,...]：直接调用 moyu 各类的 n(int)，把结果/异常打出来（排障用）。 */
+    private static void nCall(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.ncall", "");
+        if (spec.isEmpty()) return;
+        java.net.URLClassLoader ucl = (loader instanceof java.net.URLClassLoader) ? (java.net.URLClassLoader) loader : null;
+        if (ucl == null) { System.err.println("[ncall] loader 不是 URLClassLoader"); return; }
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (java.net.URL url : ucl.getURLs()) {
+            java.io.File jf = new java.io.File(url.getFile());
+            if (!jf.isFile()) continue;
+            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jf)) {
+                java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (n.endsWith(".class") && n.startsWith("moyu/fucking"))
+                        names.add(n.substring(0, n.length() - 6).replace('/', '.'));
+                }
+            } catch (Throwable ignored) { }
+        }
+        for (String idText : spec.split(",")) {
+            int id = Integer.parseInt(idText.trim());
+            int tried = 0;
+            for (String cn : names) {
+                try {
+                    Class<?> c = Class.forName(cn, true, loader);
+                    java.lang.reflect.Method mt = c.getMethod("n", int.class);
+                    Object r = mt.invoke(null, id);
+                    tried++;
+                    if (r != null) {
+                        System.err.println("[ncall] " + id + " 由 " + cn + " 解析 -> " + r);
+                        break;
+                    }
+                } catch (java.lang.reflect.InvocationTargetException ite) {
+                    System.err.println("[ncall] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
+                } catch (Throwable ignored) { }
+            }
+            System.err.println("[ncall] " + id + " 尝试过 " + tried + " 个类");
+        }
+    }
 
     /** -Dcatclaw.vmdump=1：打印 moyu VM 类里的静态 Map 规模与样本（排障用）。 */
     private static void vmDump(ClassLoader loader) {
