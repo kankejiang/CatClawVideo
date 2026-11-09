@@ -1042,3 +1042,47 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 - JNI 宿主又补上一块真实实现（NewObject + String 构造），不再靠占位对象糊弄
 - 记录了壳原生侧完整的一次 JNI 交互清单，后续排查有据可查
 - detail 依旧 0B，卡点未变
+
+## 三十七、第三十一轮：缓存就是普通 HashMap，但替换它没有任何效果（2026-11-09 21:05）
+
+### 反汇编确认了 p1/p2/p3 的真身
+
+    private static Map p1;
+    private static Map p2;
+    private static Map p3;
+
+    <clinit>: 三个 new HashMap() -> sput
+    p1(I)        -> p1.get(Integer.valueOf(i))
+    p1(I,Object) -> p1.put(...)
+    （p2 / p3 同理）
+
+即它们就是普通 HashMap，不是线程局部、也不是计算型解析器。
+
+### 但“写进缓存”依旧不生效（这次连类加载器都排除了）
+
+怀疑过“壳的类由 SleepPatchingLoader 自己定义，静态 Map 各有一份”，
+于是改成在 spider 实例自己的 classloader 上也注册一次：
+
+    [vmreg] 注册 39488 -> bridge.VmProbe#q（写入 3 张缓存表）   第一次 URLClassLoader
+    [vmreg] 注册 39488 -> bridge.VmProbe#q（写入 3 张缓存表）   第二次 实例的 loader
+
+用已知会被 hostEntry 读取的 id 39488（b.e 字段）做对照，探针命中次数：0
+
+### 结论
+
+- 缓存结构搞清楚了（HashMap），也能写进去（两次写入都成功）
+- 但壳的 n(id, obj) 既没有调用我们塞的方法，也没有因此改变行为
+- 最可能的解释：n() 对缓存里的对象做了类型/来源校验，或者失败被静默吞掉
+
+### 至此，“从外部补齐宿主分派”的所有路径都已排除
+
+| 思路 | 结果 |
+| --- | --- |
+| 预加载全部类 | 无效 |
+| 等 native 回调注册 | 无效（native 只查了 Init/Context/String 三个类） |
+| 写 VM 缓存（方法） | 写成功，无效果 |
+| 写 VM 缓存（字段） | 写成功，无效果 |
+| 双 classloader 注册 | 写成功，无效果 |
+| 补 JNI 能力（new String 等） | 补上了，但不是这条路径 |
+
+要再往前，只能逆向 .so 里 NP 加固的装配逻辑。

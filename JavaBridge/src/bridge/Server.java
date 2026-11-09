@@ -1156,6 +1156,11 @@ public class Server {
             SPIDERS.put(site, instance);
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
+            // ★ 用「spider 实例自己的 classloader」再注册一次：壳的类可能由 SleepPatchingLoader
+            //   自己定义，和外面这个 URLClassLoader 不是同一个 Class 对象，静态 Map 也各有一份。
+            ClassLoader real = instance.getClass().getClassLoader();
+            applyFieldOverrides(real);
+            registerVmMembers(real);
             applyFieldOverrides(loader);
             registerVmMembers(loader);
             preloadAll(loader, loader);
