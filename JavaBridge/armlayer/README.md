@@ -1986,3 +1986,51 @@ ext 取自 sites-cache.json 的真实配置，结果写 JSON 并生成 覆盖统
 - 50/97 条目、39 个爬虫类能出真实首页
 - 失败项全部可解释（配置缺失）
 - 明细写入 覆盖统计.md，改任何东西后重跑 sweep_home.py 就能对比
+
+## 六十三、第五十九轮：订阅现在下发的是**没加固的新包**（2026-11-10 03:40）
+
+### 怎么发现的
+
+从应用数据库里翻出订阅地址（`http://我不是.摸鱼儿.cc`），拉原始订阅配置（35 KB）：
+
+    spider: .../2026-11-09/.../654477805_4_1794197377422.jar;md5;c91563ada7c35b4f33bd81c50c96eab5
+    站点数: 107（我们缓存里是 104）
+
+下载并校验 md5 一致后，对比新旧两包：
+
+| 项 | 旧包（2026-11-03） | 新包（2026-11-09） |
+| --- | ---: | ---: |
+| classes.dex | 11075548 | 11098616 |
+| 含 `d2j fail translate` | **1** | **0** |
+| 含 `np.guard` | **9** | **0** |
+| 含 `moyu/fucking` | 100 | 101 |
+
+**新包没有 NP 加固的痕迹**（没有 d2j 桩、没有 np.guard 字符串）。
+即我们前 40 多轮一直在用旧包，而壳现在的实际版本是没加固的。
+
+### 用新包重测
+
+流程：dex2jar（11 MB dex → 4.9 MB jar）→ 覆盖 FishNative/ArmLayer → 补 assets → converted-shim2.jar。
+
+    Libvio    home= 7556B  detail= 230B（空壳）
+    Wogg      home= 2930B  detail= 229B（站点维护中）
+    PianDan   home= 7399B  detail=   0B
+
+**结果和旧包一样**。说明 NP 桩并不是 detail 失败的原因（这点被彻底证伪了）。
+
+### 但也发现了新的关键点：站点要的是**加密 ext**
+
+原始订阅里，NiuLai/AppUn 这些站点的 ext 是 108~132 字符的密文（base64）。
+拿密文直接喂给壳：
+
+    NiuLai  -> IOException: NiuLai ext requires only php and site
+    AppUn   -> IOException: AppUn encrypted ext requires php and playname
+
+即壳要先**解密 ext** 才能用。这个解密用的应该是壳自己的密码学原语
+（`FishCrypto.aesDec` / `urlDe` 这些 native，我们手里有 so 可以调）——这是明确的下一步。
+
+### 本轮结论
+
+1. 旧包 NP 加固的假设彻底出局（新包没加固，行为一样）
+2. 站点能不能用，取决于 ext 能否解密 → **下次直接攻 ext 解密**
+3. 新包的转换流程已跑通（dex2jar + 覆盖 shim + 补 assets），后续测试应改用新包
