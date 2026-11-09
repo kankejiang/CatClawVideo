@@ -2932,3 +2932,47 @@ VM 的懒解析依赖某个静态状态（某个 static 字段/表），而它�
 `g()` 拿到密文后没能解出内容，而同样输入在 ART 上能解出来（第 85 轮）。
 下一步应该直接看 `g()` 的实现路径里**它调了哪个 native**、返回值是什么——
 需要先把宿主日志通道修好（改生成器）。
+
+## 八十九、第八十七轮：修好宿主日志通道，抓到 hostStatus 返回 null（2026-11-10 04:40）
+
+### 先把日志通道修好（踩了三层坑）
+
+1. `FishNative.java` 是 `.gen_shim.py` 生成的 → 手改会被覆盖，必须改**生成器**
+2. 生成器里的 Java 模板要拼 Windows 路径，`\\` 转义被吃了 → 改用 `(char) 92`
+3. `.rebuild_shimjar2.py` 读 javac 输出用 GBK 解码报错 → 加 `encoding='utf-8'`
+
+修完后宿主日志真的落到文件里了（187 行）。
+
+### 抓到两条关键事实
+
+**① 装载期间壳调用了哪些 native**
+
+    ensure ×61, call ×60, nKilled ×29, hex ×22, guardLease ×21,
+    hostStatus ×4, checkAlive, popupCheck, loadAndRegister …
+
+**注意：没有 hostApply。**
+
+**② `hostStatus()` 返回 null**
+
+    [jnihost] hostStatus = (null)
+
+### 单独测 native 侧的准入
+
+    hostApply(无参数)        -> I -1      ← 之前看到的 -1 是这个
+    hostApply(defCfg 570B)   -> I 0       且 hostAllowed -> Z 1（真）
+    hostApply("{}")         -> I 0
+    hostInit; hostApplice()  -> I -1
+
+即：**只要带上配置，hostApply 就是 0、hostAllowed 就是真**——这一环其实是通的。
+
+### 试过但无效
+
+用 `-Darmlayer.status=auto` 让宿主把 hostStatus 的返回值替换成 defCfg（570B JSON）→
+NiuLai 仍然报 ext 格式错。
+
+### 现在的判断
+
+- native 侧准入能过（hostApply=0 / hostAllowed=1）
+- 但**壳在装载时压根没调用 hostApply**，它走的是 `guardLease`（21 次）和 `call`（60 次）
+- `hostStatus` 为 null 这一点很可疑，但直接替换它并不能解决 ext 解密
+- ext 解密失败仍是最具体的失败点（ART 上能解、JRE 上不能）

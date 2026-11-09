@@ -50,7 +50,11 @@ public final class FishNative {
         if (started) return;
         try {
             java.util.List<String> cmd = new java.util.ArrayList<>();
-            if (useWsl) cmd.add("wsl");
+            String logPath = System.getProperty("armlayer.log", "");
+            if (useWsl) {
+                cmd.add("wsl");
+                if (!logPath.isEmpty()) { cmd.add("env"); cmd.add("JNIHOST_LOG=" + logPath); }
+            }
             cmd.add(qemuPath != null ? qemuPath : "qemu-aarch64-static");
             cmd.add("-L");
             cmd.add(sysrootPath != null ? sysrootPath : "/opt/catclaw/sysroot");
@@ -66,7 +70,18 @@ public final class FishNative {
             }
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(false);
-            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            java.io.File logFile = null;
+            if (!logPath.isEmpty()) {
+                String win = logPath;
+                if (win.startsWith("/mnt/") && win.length() > 7 && win.charAt(6) == '/') {
+                    char drive = win.charAt(5);
+                    win = Character.toUpperCase(drive) + String.valueOf((char) 92) + win.substring(7).replace((char) 47, (char) 92);
+                }
+                logFile = new java.io.File(win);
+                if (logFile.getParentFile() != null) logFile.getParentFile().mkdirs();
+            }
+            pb.redirectError(logFile != null ? ProcessBuilder.Redirect.appendTo(logFile)
+                                             : ProcessBuilder.Redirect.DISCARD);
             System.err.println("[armlayer] 启动 " + String.join(" ", cmd));
             proc = pb.start();
             in = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream(), "UTF-8"));
