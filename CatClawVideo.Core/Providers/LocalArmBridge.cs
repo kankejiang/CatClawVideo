@@ -22,9 +22,12 @@ public static class LocalArmBridge
     private static Process? _proc;
     private static readonly object Gate = new();
 
-    /// <summary>是否启用了本地 ARM 层后端。</summary>
+    /// <summary>界面开关（null = 未设置，回落到环境变量）。</summary>
+    public static bool? ForceEnabled;
+
+    /// <summary>是否启用了本地 ARM 层后端（界面开关优先，其次环境变量）。</summary>
     public static bool Enabled =>
-        Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE") is "1" or "true" or "yes";
+        ForceEnabled ?? (Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE") is "1" or "true" or "yes");
 
     /// <summary>启动（或复用）本地桥并等到端口可连接。成功返回 true。</summary>
     public static async Task<bool> TryStartAsync(int port, Action<string>? log = null, CancellationToken ct = default)
