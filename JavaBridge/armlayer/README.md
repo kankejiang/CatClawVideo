@@ -2243,3 +2243,39 @@ VM 不是“整体坏掉”，而是**部分 id 能解析、部分 id 根本不�
 
 **VM 的一部分 id 解析依赖守卫侧（.so）做的工作**，我们这边永远拿不到。
 这跟前面的结论一致：detail、ext 解密、hostEntry 三条路最终都汇到同一处。
+
+## 七十、第六十六轮：抓到了 VM 失败的具体位置（2026-11-10 06:20）
+
+### 给 ncall 加了异常栈，终于看到 NPE 从哪来
+
+    [ncall] 80169 在 moyu.fucking.۟۟۟ۨۨ 抛异常:
+      java.lang.NullPointerException: Cannot invoke "java.lang.reflect.Method.invoke(Object, Object[])"
+                                         because "<parameter1>" is null
+      at moyu.fucking.⁣⁣⁣⁣⁣⁠⁤⁤⁠⁤⁠⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠(Unknown Source)
+      at moyu.fucking.ۣۤ۟ۨ.ۥۣۥۣ(Unknown Source)
+      at moyu.fucking.۟۟۟ۨۨ.n(Unknown Source)
+
+即：**VM 在解析 id 时，用反射拿到一个 `Method`，但拿到的是 null，然后直接 invoke 崩了。**
+
+### 反射辅助类
+
+在 dex 里找到 moyu 包下唯一做反射查找的类
+`moyu.fucking.⁣⁣⁣⁣⁣⁠⁤⁤⁠⁤⁠⁤⁠⁤⁠`，它的方法都很小（26 条指令），形如：
+
+    sparse-switch(id) -> 取字段/方法名 -> getMehtod/getField -> 返回
+
+名字是运行时用 `xor` 常量拼出来的（每条都先算 1598922^1598939 之类），
+所以静态看不出它到底找哪个方法。
+
+### 这解释了全部现象
+
+- 有的 id 能解析（49658 -> 0、87978 -> short[]）：那些不需要反射查找
+- 有的 id 永远 null（80169/71502/17452）：反射查找返回 null，异常被吞
+- `FishCrypto.g` 用 80169/71502 -> 返回空对象 `{}` -> NiuLai 报 ext 格式错
+- `hostEntry` 用 17452 -> null -> 详情只能走兜底
+
+### 下一步（唯一有意义的）
+
+把这个反射辅助类的**查找结果**打出来（改它的字节码记录 name/owner），
+就能知道“VM 想要但拿不到”的到底是哪个方法——那多半是一个我们没桩的 Android API。
+这一步做完，如果确认是缺桩，**补桩就能通**；如果是别的原因，也就有结论了。

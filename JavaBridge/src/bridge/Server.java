@@ -1245,15 +1245,36 @@ public class Server {
             for (String cn : names) {
                 try {
                     Class<?> c = Class.forName(cn, true, loader);
-                    java.lang.reflect.Method mt = c.getMethod("n", int.class);
-                    Object r = mt.invoke(null, id);
+                    Object r = null;
+                    String which = "n(I)";
+                    try {
+                        java.lang.reflect.Method m1 = c.getMethod("n", int.class);
+                        r = m1.invoke(null, id);
+                    } catch (NoSuchMethodException ignored) { }
+                    if (r == null) {
+                        try {
+                            java.lang.reflect.Method m2 = c.getMethod("n", int.class, Object.class);
+                            r = m2.invoke(null, id, null);
+                            if (r != null) which = "n(I,Object)";
+                        } catch (NoSuchMethodException ignored) { }
+                    }
+                    if (r == null) {
+                        try {
+                            java.lang.reflect.Method m3 = c.getMethod("n", int.class, Object.class, Object[].class);
+                            r = m3.invoke(null, id, null, new Object[0]);
+                            if (r != null) which = "n(I,Object,Object[])";
+                        } catch (NoSuchMethodException ignored) { }
+                    }
                     tried++;
                     if (r != null) {
-                        System.err.println("[ncall] " + id + " 由 " + cn + " 解析 -> " + r);
+                        System.err.println("[ncall] " + id + " 由 " + cn + " 的 " + which + " 解析 -> " + String.valueOf(r).substring(0, Math.min(80, String.valueOf(r).length())));
                         break;
                     }
                 } catch (java.lang.reflect.InvocationTargetException ite) {
                     System.err.println("[ncall] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
+                    StackTraceElement[] st = ite.getCause() == null ? new StackTraceElement[0] : ite.getCause().getStackTrace();
+                    for (int si = 0; si < Math.min(6, st.length); si++)
+                        System.err.println("      at " + st[si]);
                 } catch (Throwable ignored) { }
             }
             System.err.println("[ncall] " + id + " 尝试过 " + tried + " 个类");
