@@ -652,3 +652,43 @@ detail 走到 hostEntry 后返回 null，说明这一层的处理器没有被正
 | ARM 层执行 FishGuard（qemu-user + 真 bionic） | ✅ 稳定 |
 | 壳 Java 侧完整跑起来、homeContent 真实数据 | ✅ |
 | detailContent / searchContent / playerContent | ❌ 受 guard 装配限制 |
+
+## 二十六、第二十轮：缺的是 VM 注册表里的 17452（2026-11-09 19:40）
+
+### 先确认可用性（复跑一遍）
+
+    PianDan.homeContent → 分类 10 个、条目 20 条
+    首条：后会友期  https://img3.doubanio.com/view/photo/s_ratio_poste…
+
+三条开关的配置稳定可复现。
+
+### 把 hostEntry 的唯一出口找到了
+
+hostEntry 全长 2131 条指令，但只有一个 return-object（@723）：
+
+    [700] const/16 v3, 17452
+    [701] VM.n(17452, 会话) → String
+    [703] check-cast String
+    …
+    [719] const/16 v2, 17452
+    [720] VM.n(17452, 会话) → String
+    [723] return-object v2
+
+业务结果完全取决于 VM 里 id=17452 这条注册项。而 ArgLogger 的日志里：
+
+    17452 → 无注册记录
+    6252  → 无注册记录
+    20856 → 无注册记录
+
+这就是 hostEntry 返回 null 的直接原因：注册表里没有 17452。
+
+### 顺带排除了一个猜测
+
+按签名 (Lcom/github/catvod/spider/b;)Ljava/lang/String; 全库搜索：0 个匹配。
+说明 17452 不是“拿会话当参数”的静态方法，而是某个类的实例方法（会话当 this），
+无法从签名唯一确定，必须由 guard 在装配阶段写入。
+
+### 第二十轮的结论
+
+阻塞点收敛成一句话：VM 注册表缺 17452，而装配它的代码在 NP 加固的 native 侧。
+这与第 17 到 19 轮的结论一致，且现在有了最直接的证据（唯一 return 就是查 17452）。
