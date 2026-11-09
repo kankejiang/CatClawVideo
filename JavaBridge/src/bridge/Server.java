@@ -834,10 +834,26 @@ public class Server {
             try {
                 Class<?> vm = Class.forName("moyu.fucking.\u06e1\u06e4\u06e1\u06df", true, loader);
                 java.lang.reflect.Method target = null;
-                for (java.lang.reflect.Method m : Class.forName(cls, true, loader).getDeclaredMethods()) {
+                Class<?> targetClass = Class.forName(cls, true, loader);
+                for (java.lang.reflect.Method m : targetClass.getDeclaredMethods()) {
                     if (m.getName().equals(method)) { target = m; break; }
                 }
-                if (target == null) { System.err.println("[vmreg] 找不到方法 " + cls + "#" + method); continue; }
+                if (target == null) {
+                    // 也许是字段：VM 的 n(id, obj) 对字段 id 就是"取该对象的这个字段"
+                    java.lang.reflect.Field f = null;
+                    try { f = targetClass.getDeclaredField(method); } catch (Throwable ignored) { }
+                    if (f == null) { System.err.println("[vmreg] 找不到方法/字段 " + cls + "#" + method); continue; }
+                    target = null;
+                    int doneF = 0;
+                    for (java.lang.reflect.Method m : vm.getDeclaredMethods()) {
+                        String mn = m.getName();
+                        if (!(mn.equals("p1") || mn.equals("p2") || mn.equals("p3"))) continue;
+                        if (m.getParameterCount() != 2) continue;
+                        try { m.setAccessible(true); m.invoke(null, id, f); doneF++; } catch (Throwable ignored) { }
+                    }
+                    System.err.println("[vmreg] 注册字段 " + id + " -> " + cls + "#" + method + "（" + doneF + " 张表）");
+                    continue;
+                }
                 // ★ 关键：n(int) 用 p3 缓存、n(int,Object) 用 p2、n(int,Object,Object[]) 用 p1。
                 //   只写一个表是没用的（实测写 p1 之后 hostEntry 的 n(17452,会话) 照样拿不到）。
                 int done = 0;
