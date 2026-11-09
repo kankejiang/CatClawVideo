@@ -1280,9 +1280,15 @@ public class Server {
         java.net.URLClassLoader ucl = (loader instanceof java.net.URLClassLoader) ? (java.net.URLClassLoader) loader : null;
         if (ucl == null) { System.err.println("[ncall] loader 不是 URLClassLoader"); return; }
         java.util.List<String> names = new java.util.ArrayList<>();
+        // 优先用显式指定的 spider jar（loader 的 URL 可能不含它）
+        java.util.List<java.io.File> jars = new java.util.ArrayList<>();
+        String explicit = System.getProperty("catclaw.ncall.jar", "");
+        if (!explicit.isEmpty()) jars.add(new java.io.File(explicit));
         for (java.net.URL url : ucl.getURLs()) {
             java.io.File jf = new java.io.File(url.getFile());
-            if (!jf.isFile()) continue;
+            if (jf.isFile() && !jars.contains(jf)) jars.add(jf);
+        }
+        for (java.io.File jf : jars) {
             try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jf)) {
                 java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
                 while (en.hasMoreElements()) {
@@ -1292,9 +1298,10 @@ public class Server {
                 }
             } catch (Throwable ignored) { }
         }
+        System.err.println("[ncall] 待试 jar 数 " + jars.size() + "，moyu 类数 " + names.size());
         for (String idText : spec.split(",")) {
             int id = Integer.parseInt(idText.trim());
-            int tried = 0;
+            int tried = 0, loadFail = 0, npeCount = 0;
             for (String cn : names) {
                 try {
                     Class<?> c = Class.forName(cn, true, loader);
@@ -1318,19 +1325,23 @@ public class Server {
                             if (r != null) which = "n(I,Object,Object[])";
                         } catch (NoSuchMethodException ignored) { }
                     }
-                    tried++;
                     if (r != null) {
                         System.err.println("[ncall] " + id + " 由 " + cn + " 的 " + which + " 解析 -> " + String.valueOf(r).substring(0, Math.min(80, String.valueOf(r).length())));
                         break;
                     }
                 } catch (java.lang.reflect.InvocationTargetException ite) {
+                    tried++;
+                    npeCount++;
                     System.err.println("[ncall@" + Thread.currentThread().getName() + "] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
                     StackTraceElement[] st = ite.getCause() == null ? new StackTraceElement[0] : ite.getCause().getStackTrace();
                     for (int si = 0; si < Math.min(6, st.length); si++)
                         System.err.println("      at " + st[si]);
-                } catch (Throwable ignored) { }
+                } catch (Throwable t) {
+                    if (loadFail++ < 5)
+                        System.err.println("[ncall] 类装载失败 " + cn + " : " + t);
+                }
             }
-            System.err.println("[ncall] " + id + " 尝试过 " + tried + " 个类");
+            System.err.println("[ncall] " + id + " 尝试过 " + tried + " 个类（其中抛异常 " + npeCount + "，装载失败 " + loadFail + "）");
         }
     }
 
