@@ -1425,3 +1425,55 @@ r() 自己都返回 null，说明它同样拿不到 17452。
 
 连续三轮我的结论都被自己推翻（NP 运行时 -> Go 引擎 -> 现在）。
 共同原因是没拿真实配置和真实对照环境做实验。这一轮补上 ext 和真机桥对照，才看到真相。
+
+## 四十八、第四十三轮：补上应用真机的引导顺序（2026-11-09 23:10）
+
+### 从应用源码里找到了“真机到底多做了什么”
+
+CatClawVideo.Maui/Platforms/Android/DexSpiderRuntime.cs（③ 可选引导）里写得很清楚：
+对这个「没有 DexNative 的保护壳」，应用在跑任何爬虫之前会调：
+
+    Init.init(Context)                    // 静态，非 Guard 壳路径
+    Init.replaceCloudDiskNames()          // 可选
+    Init.startGoProxy(Context)            // 可选
+
+而我们的桌面 JRE 路径**从来没调过 Init.init(Context)**（只调了 spider 自己的 init(ctx, ext)）。
+
+### 本轮补上（JRE 路径的 shellBootJre）
+
+    [shellboot] Init.init(Context) 完成
+    [shellboot] replaceCloudDiskNames 失败: NoSuchMethodException
+    [shellboot] startGoProxy 失败: NoSuchMethodException
+
+后两个方法这个壳里根本没有（是 TVBox 标准 fork 才有的），所以真正生效的只有
+**Init.init(Context)** —— 现在它和真机一致了。
+
+### 但仍然没打通 detail
+
+    home: 2930 B
+    detail: 229 B（回显式兜底）
+
+而且日志显示 detail 会**卡 32 秒**然后返回兜底：
+
+    [srv] wogg.detailContent 耗时 32196ms，结果 229 字节
+
+期间壳一直在打：
+
+    [SpiderDebug] [Init] FishCrypto boot guard pending
+
+⇒ 壳在等一个“守卫变就绪”的信号，等不到就超时兜底。
+
+### 这轮的实际进展
+
+| 项 | 之前 | 现在 |
+| --- | --- | --- |
+| ext 配置 | 空串 | 真实 ext（home 276B → 2930B） |
+| Init.init(Context) | 从未调用 | ✅ 与真机一致 |
+| detail | 0B | 229B（有响应了，但是兜底） |
+| 卡点 | 未知 | 明确：等 boot guard 就绪，32s 超时 |
+
+### 下一步
+
+boot guard 的“就绪”到底由什么触发，现在是最好的线索：
+真机上应用进程内会被触发，桥进程和我们 JRE 都不会。差异很可能是
+**Android Context 的真实能力**（比如某个只有真 Context 才有的回调/服务）。

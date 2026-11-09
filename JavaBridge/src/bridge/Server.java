@@ -1201,11 +1201,38 @@ public class Server {
             registerVmMembers(real);
             applyFieldOverrides(loader);
             registerVmMembers(loader);
+            // ★ 复刻真机的引导：Init.init(Context) / replaceCloudDiskNames / startGoProxy(Context)
+            //   真机 Platforms/Android/DexSpiderRuntime ③ 里对这个壳（无 DexNative 的保护壳）
+            //   调的就是这几个；桌面 JRE 路径以前从来没走过，所以壳一直处于 boot guard pending。
+            shellBootJre(loader, appContext, realJar);
             staticCalls(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
             return "loaded";
+        }
+    }
+
+
+    /** 桌面 JRE 路径上的壳引导（等价于真机 DexSpiderRuntime ③）。 */
+    private static void shellBootJre(ClassLoader loader, Context ctx, String realJar) {
+        if ("0".equals(System.getProperty("catclaw.shellboot", ""))) return;
+        try {
+            Class<?> initCls = Class.forName("com.github.catvod.spider.Init", true, loader);
+            try {
+                initCls.getMethod("init", Context.class).invoke(null, ctx);
+                System.err.println("[shellboot] Init.init(Context) 完成");
+            } catch (Throwable t) { System.err.println("[shellboot] Init.init 失败: " + t); }
+            try {
+                initCls.getMethod("replaceCloudDiskNames").invoke(null);
+                System.err.println("[shellboot] replaceCloudDiskNames 完成");
+            } catch (Throwable t) { System.err.println("[shellboot] replaceCloudDiskNames 失败: " + t); }
+            try {
+                initCls.getMethod("startGoProxy", Context.class).invoke(null, ctx);
+                System.err.println("[shellboot] startGoProxy(Context) 完成");
+            } catch (Throwable t) { System.err.println("[shellboot] startGoProxy 失败: " + t); }
+        } catch (Throwable t) {
+            System.err.println("[shellboot] 找不到 Init: " + t);
         }
     }
 
