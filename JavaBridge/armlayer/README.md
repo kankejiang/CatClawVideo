@@ -936,3 +936,43 @@ load 失败 2 个（都缺 ext）：App88（bridge URL 无效）、XieHui（服�
 
 detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以即使首页能出，
 点进详情页仍然是空的 —— 这是当前能力的天花板。
+
+## 三十四、第二十八轮：**更正** —— detail 不是“全站被 NP 卡死”（2026-11-09 20:35）
+
+### 之前的结论过宽了
+
+前几轮我说“detailContent 一律返回空、被 NP 加固卡住”。本轮实测发现**这是错的**：
+不少站点的 detailContent 其实**正常执行了业务逻辑**，只是我们喂的 id 不对。
+
+### 实证：壳自己吐出了业务错误信息
+
+    ALLLive.detailContent(manage_follows)        -> {"list":[],"msg":"获取房间详情失败","parse":0,"jx":0}
+    Music24bit.detailContent(music_category_manage) -> {"list":[],"msg":"无效的ID格式","parse":0,"jx":0}
+    Tiu6.detailContent(tiu6_search@@5YWL...)     -> {"list":[],"msg":"不支持的网盘类型","parse":0,"jx":0}
+
+这三条 msg 都是**壳自己的中文提示**，说明 detailContent 的 Java 通路跑通了，
+它解析了 id、判定类型、然后给出了明确的业务错误 —— 不是“空返回”。
+
+### 真正的情形是分站点的
+
+| 站点 | homeContent | detailContent |
+| --- | --- | --- |
+| Tiu6 | 10351B 真实条目 | 走 Java，**需要真实的网盘分享链接** |
+| Music24bit / ALLLive | 有分类 | 走 Java，需要真实 id（我们拿到的是伪条目） |
+| **PianDan** | 7401B 真实豆瓣数据 | **走 hostEntry → 0B**（NP 卡的就是这一类） |
+
+⇒ “NP 加固卡住 detail”只对**把业务委托给宿主分派**的那批站点成立，
+不是全站现象。这是一处需要更正的重要判断。
+
+### 另外发现：首页/分类里大量是“伪条目”
+
+    manage_follows / music_category_manage / tiu6_search@@<base64>
+
+这些是 UI 用的占位项（关注列表、分类管理、搜索项），不是真实内容 id。
+所以用它们去调 detail 必然报错 —— 之前的“detail 全空”有一部分是自己测试方法的问题。
+
+### 结论
+
+- detail 的阻塞范围**比之前判断的小**：只影响走 hostEntry 的站点
+- 想让其余站点出真实数据，需要**真实内容 id**（分享链接、房间号等）
+- 产品意义：轻量 ARM 层对“Java 实现型”站点是完整可用的，对“宿主分派型”站点只有首页
