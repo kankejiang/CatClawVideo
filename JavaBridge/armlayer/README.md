@@ -1477,3 +1477,43 @@ CatClawVideo.Maui/Platforms/Android/DexSpiderRuntime.cs（③ 可选引导）里
 boot guard 的“就绪”到底由什么触发，现在是最好的线索：
 真机上应用进程内会被触发，桥进程和我们 JRE 都不会。差异很可能是
 **Android Context 的真实能力**（比如某个只有真 Context 才有的回调/服务）。
+
+## 四十九、第四十四轮：找到真正的初始化序列（2026-11-09 23:25）
+
+### InitOrigin 里的成功路径
+
+    [65] InitOrigin.b()                 清场
+    [66] Proxy.init()                   代理服务初始化
+    [67] merge.A.N1.A()                 N1 初始化
+    [68] InitOrigin.c() -> boolean
+    [70] InitOrigin.l = 结果
+    [71] InitOrigin.i = true            标记已初始化
+    [72] new merge.A.z1(0) -> execute() 派发那个 3388 条指令的初始化任务
+    [76] InitOrigin.r(boolean)
+    [77] InitOrigin.resumeProtectedTasks()
+
+我们之前只调了 Init.init(Context)，从未调过 Proxy.init() / N1.A() / z1.run()。
+
+### 实测：这些调用确实改变了壳的状态
+
+| 调用 | detail 结果 |
+| --- | --- |
+| 无 | 229 B（回显兜底） |
+| + InitOrigin.resumeProtectedTasks | 229 B |
+| + Proxy.init() + N1.A() | 0 B（走了另一条分支） |
+| + 三者一起 | 0 B |
+
+说明我们注入的调用真的进了壳的状态机，只是还没走到对的那一支。
+
+### 重复 Init.init 也没用
+
+    -Dcatclaw.initrepeat=3
+    [shellboot] Init.init(Context) 第 1/2/3 次完成
+    boot guard pending 次数: 51
+    detail: 229 B
+
+### 最可疑的一环：z1(0).run()
+
+[72] 那个 new merge.A.z1(0).run() 就是被 NP 加固抽掉 c() 的任务（第 16 轮发现）。
+它很可能是把处理器装配进 VM 注册表的那一步，我们只能把 c() 改成空实现，
+所以这一步永远做不完整。

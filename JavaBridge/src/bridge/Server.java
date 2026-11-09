@@ -1219,10 +1219,15 @@ public class Server {
         if ("0".equals(System.getProperty("catclaw.shellboot", ""))) return;
         try {
             Class<?> initCls = Class.forName("com.github.catvod.spider.Init", true, loader);
-            try {
-                initCls.getMethod("init", Context.class).invoke(null, ctx);
-                System.err.println("[shellboot] Init.init(Context) 完成");
-            } catch (Throwable t) { System.err.println("[shellboot] Init.init 失败: " + t); }
+            int times = 1;
+            try { times = Math.max(1, Integer.parseInt(System.getProperty("catclaw.initrepeat", "1"))); } catch (Exception ignored) { }
+            for (int round = 0; round < times; round++) {
+                try {
+                    initCls.getMethod("init", Context.class).invoke(null, ctx);
+                    System.err.println("[shellboot] Init.init(Context) 第 " + (round + 1) + " 次完成");
+                } catch (Throwable t) { System.err.println("[shellboot] Init.init 第 " + (round + 1) + " 次失败: " + t); }
+                if (round + 1 < times) { try { Thread.sleep(1200); } catch (InterruptedException ignored) { } }
+            }
             try {
                 initCls.getMethod("replaceCloudDiskNames").invoke(null);
                 System.err.println("[shellboot] replaceCloudDiskNames 完成");
