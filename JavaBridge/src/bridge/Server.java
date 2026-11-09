@@ -1439,15 +1439,23 @@ public class Server {
                     if (r == null) {
                         try {
                             java.lang.reflect.Method m2 = c.getMethod("n", int.class, Object.class);
-                            r = m2.invoke(null, id, null);
-                            if (r != null) which = "n(I,Object)";
+                            r = m2.invoke(null, id, new Object());
+                            if (r != null) which = "n(I,Object)+dummy";
+                            else {
+                                r = m2.invoke(null, id, null);
+                                if (r != null) which = "n(I,Object)+null";
+                            }
                         } catch (NoSuchMethodException ignored) { }
                     }
                     if (r == null) {
                         try {
                             java.lang.reflect.Method m3 = c.getMethod("n", int.class, Object.class, Object[].class);
-                            r = m3.invoke(null, id, null, new Object[0]);
-                            if (r != null) which = "n(I,Object,Object[])";
+                            r = m3.invoke(null, id, new Object(), new Object[0]);
+                            if (r != null) which = "n(I,Object,Object[])+dummy";
+                            else {
+                                r = m3.invoke(null, id, null, new Object[0]);
+                                if (r != null) which = "n(I,Object,Object[])+null";
+                            }
                         } catch (NoSuchMethodException ignored) { }
                     }
                     if (r != null) {
