@@ -1880,3 +1880,39 @@ SeedHub 也是时好时坏。说明这些站点的反爬/负载均衡会让同�
 6. 要往前走需要什么（逆向 .so）
 7. 建议
 8. 复现命令
+
+## 六十、第五十六轮：两个“排除”事实（2026-11-10 02:20）
+
+### 一、守卫 so 里没有内嵌 dex，也没有类名
+
+    fishv8.so 大小 716608
+      dex\n035 / 037 / 038 / 039  -> 都没有
+      PK zip 头 / gzip 头          -> 都没有
+      "Lcom/github/catvod"         -> 0 次
+      "NPIrGuard" / "np.guard"     -> 0 次
+      "d2j"                        -> 0 次
+      可打印字符串总数             -> 235 个，几乎全是 libc 导入
+      （如 __memcpy_chk / malloc / pthread_create / JNI_OnLoad）
+
+即：**这个 so 是一个很“薄”的 native 库，不携带 Java 代码，也不携带被抽走的方法实现。**
+
+### 二、jar 对不同 UA 完全一样
+
+    同一个 URL，用 python / okhttp / Dalvik / tvbox 四种 UA 去拉：
+      全部 3789278 字节，md5 都是 c78599dab489dae65c893e121df0de2f
+    本地 cur.jar 也是同一份
+
+即：**服务端没有“给桌面版发残废包”这种区别对待**，应用拿到的就是我们手里这份。
+
+### 这两个事实把可能性又收窄了
+
+既然 so 里没有代码、jar 也没有区别，那么「Android 上 detail 能用」只可能来自：
+1. so 通过 **JVMTI / inline hook** 在运行时改 ART 的方法入口（so 很小也能做到）
+2. 或 shell 自己的类加载器在运行时替换了那些类（壳里有 SleepPatchingLoader 之类）
+
+我们试过的：JNI_OnLoad（✅ 补上）、类加载、初始化序列、KV 注入——都没能触发。
+
+### 结论
+
+这条线要往下走，必须能**观察真机进程内的方法入口**（比如 Frida hook ArtMethod
+或对比 hook 前后的 Method 指针）。当前环境没有 frida、手机也未解锁，暂时做不到。
