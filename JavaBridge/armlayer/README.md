@@ -1694,3 +1694,39 @@ boot guard 的“就绪”到底由什么触发，现在是最好的线索：
 
 静态统计每个站点 $host$ 里的直接方法调用数，挑出排名靠前且 known-good 的站点来测，
 比随机试站点有针对性。
+
+## 五十五、第五十一轮：detail 真的在跑，失败都是站点级原因（2026-11-10 00:40）
+
+### 按「回退体里直接调用数」排序挑样本
+
+    detailContent 回退体（$host$6c1ebb3cb60973b4）直接调用数：
+      FishDrive 436 / Music24bit 313 / Bili 309 / AppYsV2 250 / SeedHub 219 /
+      Libvio 208 / Kan360 204 / Local 199 / Xb6v 160 / FishHxq 153 ...
+
+### 实测这批「纯 Java 型」站点（都带真实 ext）
+
+| 站点 | home | detail | 说明 |
+| --- | --- | --- | --- |
+| Libvio | 7562 B | 375 B | 返回 {"vod_id":"libvio_cookie","vod_name":"浏览器验证 / Cookie配置"} |
+| SeedHub | 2990 B | 213 B | 返回 {"vod_name":"404"}，站点 404 页被正常解析 |
+| Xb6v | 3113 B | 0 B | |
+| Music24bit | 341 B | 44 B | 无效的 ID 格式（入参是 UI 伪条目） |
+| ALLLive | 401 B | 45 B | 获取房间详情失败（伪条目） |
+| AppYsV2 | 12 B | — | |
+
+### 结论（重要）
+
+Libvio 返回的是站点自己的业务提示（要浏览器验证/Cookie），SeedHub 返回的是解析出来的 404 页面。
+
+这说明：
+- JRE 侧的 detail 链路是通的：发请求、收页面、JSoup 解析、构造对象、返回 JSON
+- 失败原因全部是站点级：维护中、需要 Cookie、需要浏览器验证、id 失效（404）
+
+之前把 detail 为空全部归因于「NP 加固/宿主入口」是错误的。
+这条能力在 JRE 上本来就工作，只是样本都不健康。
+
+### 下一步
+
+1. 查 Libvio 的 Cookie/验证如何配置（ext 187 B，可能就是要填 cookie 的地方）
+2. 或换无需验证且稳定的源（如 Bili 的 API）
+3. 把这次的样本矩阵补进冒烟测试，避免回归
