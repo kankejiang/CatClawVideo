@@ -1554,3 +1554,35 @@ boot guard 的“就绪”到底由什么触发，现在是最好的线索：
 - 是不是走了壳内部的 HTTP 客户端（可能需要 Init 里的代理/UA 配置）
 - 是不是站点需要特定的 Referer/Cookie（ext 里可能有）
 - 或者在 Java 侧用我们自己的 HTTP 拉一次同样 URL 做对照
+
+## 五十一、第四十六轮补充：抓取失败不在 h()/j()（2026-11-09 23:50）
+
+### 站点可达性实测
+
+    站点「玩偶」Wogg，ext 里 4 个镜像
+    https://wogg.xxooo.cf/voddetail/134265.html   -> DNS 解析失败（本机）
+    https://www.wogg.live/voddetail/134265.html   -> 200，可访问
+
+把 ext 的 site 顺序改成 www.wogg.live 优先后重跑：
+
+    home: 2930 B（正常）
+    detail: 229 B（仍是兜底空壳）
+
+即不是镜像顺序/DNS 导致的问题。
+
+### h() 和 j() 都不是网络请求
+
+| 方法 | 实际内容 |
+| --- | --- |
+| h(String) | lastIndexOf / substring / contains / StringBuilder + JSONObject，是 URL/参数拼装 |
+| j(merge.f0.k, String) | JSoup 元素查询 k.Q(选择器) + iterate + TextUtils.join，是纯解析 |
+
+两者都不发请求。真正的 HTTP 一定在 $host$6c1ebb3cb60973b4（原 detailContent 的方法体）里。
+
+### 下一步
+
+对 $host$ 的调用点做过滤，找出它用的是哪个 HTTP 封装（壳自带的 merge.f0.*，
+还是 com.github.catvod.net.OkHttp），再对照真机日志确认差异。
+
+这条线的好处：它不依赖 NP 加固，纯粹是“网络请求 + 解析”，
+只要能定位到失败原因就可能修好，是目前最有希望的方向。
