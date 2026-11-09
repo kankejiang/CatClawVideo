@@ -2638,3 +2638,46 @@ bridge.Server 现在支持：
 - 功能从“代码写好了”变成“真实跑起来了”
 - 顺手修掉一个在真实环境里必定踩到的坑（端口被 adb 占）
 - 冷启动对比有了新的实测数字：**2 秒 vs 70 秒**
+
+## 八十一、第七十七轮：更正上一轮的验证，并修好一探测就断的致命问题（2026-11-10 01:35）
+
+### 先更正：上一轮那个 2 秒就绪是假的
+
+复测时发现 18700 的监听者是 adb（旧的 adb forward tcp:18700 tcp:18600），
+它转发到模拟器里的桥，也会回 pong。也就是说：
+
+    第 76 轮写的「应用 2 秒拉起本地桥」实际是模拟器桥回的 pong，不成立
+
+（adb forward 删掉后，18700 才真的空出来。）现在已更正记录。
+
+### 真正的问题：--listen 只能接一次连接
+
+用 C# 侧的真实调用链验证时发现：TryStartAsync 里的探测 ping 会建立第一条连接，
+读完 pong 就关；而服务端 accept 一次就把 socket 关掉，主循环读到 EOF，进程直接退出。
+换句话说：我们自己的就绪探测把桥弄死了。
+
+### 修了三处
+
+1. 用自实现的队列流（QueueInputStream / QueueOutputStream）代替 Piped 流，
+   断线时不返回 EOF（主循环保持存活，等下一次连接）
+2. accept 循环用 CountDownLatch 等当前连接真正结束，再关闭 socket
+3. 客户端 ping 超时 1.5s 提到 6s（JVM 冷启有 surfaceflinger 等初始化，1.5s 不够）
+
+### 验证（这次是真的）
+
+    python 直连：
+      ping  -> result=pong, ok=true
+      load  -> loaded（换一条连接）
+      home  -> 7362 字节真实 JSON（第三条连接）
+
+    C# 侧 LocalArmBridge：
+      [arm] 本地爬虫桥就绪：127.0.0.1:18705
+      [test] TryStartAsync -> True
+      [test] 桥回: result=pong, ok=true   （探测断开后重连成功）
+
+    测试工程：D:\Code\armtest（引用 CatClawVideo.Core）
+
+### 教训
+
+能连上不等于就是我们的服务——端口可能被别的进程（比如 adb forward）占着。
+判断服务就绪必须走应用层协议，并用进程归属交叉验证。

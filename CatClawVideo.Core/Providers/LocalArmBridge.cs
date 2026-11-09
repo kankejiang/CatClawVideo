@@ -146,7 +146,7 @@ public static class LocalArmBridge
         {
             using var c = new TcpClient();
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(1500);
+            cts.CancelAfter(6000);
             await c.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
             await using var ns = c.GetStream();
             var req = System.Text.Encoding.UTF8.GetBytes("{\"id\":0,\"op\":\"ping\"}\n");

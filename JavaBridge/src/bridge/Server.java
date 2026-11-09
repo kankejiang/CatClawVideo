@@ -114,6 +114,120 @@ public class Server {
         return false;
     }
 
+
+    /**
+     * 本地监听模式（--listen=端口）：把进程标准流接成一个「可重连」的队列流。
+     *
+     * <p>为什么不用 Piped 流：PipedInputStream 在写端线程结束时抛 "Write end dead"，
+     * 而我们的写端会随连接断开而换人。这里用自己实现的队列流：读端永不 EOF，
+     * 数据由当前连接泵进来；写端把字节直接转给当前连接的 socket。</p>
+     */
+    private static void startLocalListener(int port) throws Exception {
+        final java.net.ServerSocket ss = new java.net.ServerSocket(port, 8, java.net.InetAddress.getByName("127.0.0.1"));
+        final QueueInputStream appIn = new QueueInputStream();
+        final QueueOutputStream appOut = new QueueOutputStream();
+        System.setProperty("bridge.keepStdio", "1");
+        System.setIn(new java.io.BufferedInputStream(appIn, 1 << 16));
+        System.setOut(new java.io.PrintStream(appOut, true, "UTF-8"));
+        System.err.println("[srv] 本地监听 127.0.0.1:" + port + "（支持重连）");
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    java.net.Socket sk = ss.accept();
+                    System.err.println("[srv] 宿主已连接: " + sk.getRemoteSocketAddress());
+                    appIn.attach();
+                    appOut.attach(sk.getOutputStream());
+                    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                    pumpTo(appIn, sk, done);
+                    done.await();          // 等这条连接真的结束（否则会立刻把 socket 关掉）
+                    appOut.detach();
+                    try { sk.close(); } catch (Throwable ignored) { }
+                    System.err.println("[srv] 宿主断开，等待下一次连接…");
+                } catch (Throwable e) {
+                    System.err.println("[srv] 接受循环异常: " + e);
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                }
+            }
+        }, "srv-accept");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void pumpTo(final QueueInputStream in, final java.net.Socket sk,
+                               final java.util.concurrent.CountDownLatch done) {
+        Thread t = new Thread(() -> {
+            byte[] buf = new byte[8192];
+            try {
+                java.io.InputStream s = sk.getInputStream();
+                while (true) {
+                    int n = s.read(buf);
+                    if (n < 0) break;
+                    in.offer(buf, n);
+                }
+            } catch (Throwable ignored) { }
+            in.detach();
+            done.countDown();
+        }, "srv-in");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 队列输入流：read 阻塞等数据；永不返回 EOF（除非显式 shutdown）。 */
+    static final class QueueInputStream extends java.io.InputStream {
+        private byte[] buf = new byte[1 << 16];
+        private int head = 0, tail = 0;
+        private boolean down = false;
+
+        synchronized void offer(byte[] data, int len) {
+            while (tail + len > buf.length) {
+                if (head > 0) { System.arraycopy(buf, head, buf, 0, tail - head); tail -= head; head = 0; }
+                if (tail + len <= buf.length) break;
+                if (head == 0) buf = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, tail + len));
+                else break;
+            }
+            System.arraycopy(data, 0, buf, tail, len);
+            tail += len;
+            notifyAll();
+        }
+
+        synchronized void attach() { down = false; notifyAll(); }
+        synchronized void detach() { down = true; notifyAll(); }
+
+        @Override public int read() {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n <= 0 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override public synchronized int read(byte[] b, int off, int len) {
+            while (head == tail) {
+                // 连接断开时**不能**返回 -1：主循环读到 EOF 会直接退出进程。
+                // 这里一直等着下一次连接接上来（进程保持存活）。
+                try { wait(200); } catch (InterruptedException ignored) { }
+            }
+            int n = Math.min(len, tail - head);
+            System.arraycopy(buf, head, b, off, n);
+            head += n;
+            return n;
+        }
+    }
+
+    /** 队列输出流：有连接就转发，没连接就丢弃。 */
+    static final class QueueOutputStream extends java.io.OutputStream {
+        private java.io.OutputStream out;
+        synchronized void attach(java.io.OutputStream o) { out = o; }
+        synchronized void detach() { out = null; }
+        @Override public synchronized void write(int b) {
+            if (out != null) { try { out.write(b); } catch (Throwable ignored) { } }
+        }
+        @Override public synchronized void write(byte[] b, int off, int len) {
+            if (out != null) { try { out.write(b, off, len); } catch (Throwable ignored) { } }
+        }
+        @Override public synchronized void flush() {
+            if (out != null) { try { out.flush(); } catch (Throwable ignored) { } }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         // ★ 本地监听模式：--listen[=端口] 时把标准流换成一条 TCP 连接，
         //   这样桌面应用可以像连模拟器里的桥那样连本机 JVM（127.0.0.1:端口）。
@@ -122,17 +236,7 @@ public class Server {
             if (a.equals("--listen")) listenPort = 18611;
             else if (a.startsWith("--listen=")) listenPort = Integer.parseInt(a.substring(9));
         }
-        if (listenPort > 0) {
-            java.net.ServerSocket ss = new java.net.ServerSocket(listenPort, 4, java.net.InetAddress.getByName("127.0.0.1"));
-            System.err.println("[srv] 本地监听 127.0.0.1:" + listenPort + "，等待宿主连接…");
-            java.net.Socket sk = ss.accept();
-            System.err.println("[srv] 宿主已连接: " + sk.getRemoteSocketAddress());
-            System.setProperty("bridge.keepStdio", "1");
-            System.setIn(new java.io.BufferedInputStream(sk.getInputStream()));
-            java.io.PrintStream ps = new java.io.PrintStream(sk.getOutputStream(), true, "UTF-8");
-            System.setOut(ps);
-            System.setErr(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.err), true, "UTF-8"));
-        }
+        if (listenPort > 0) startLocalListener(listenPort);
         // 静默线程死亡的最后一道眼：网盘登录保存链若在某线程悄悄抛异常被壳吞掉，这里抓不到；
         // 但**未捕获**的异常（保存线程被炸死）一定会从这里过 —— 配合 stackdump 定位（2026-10-02）。
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
