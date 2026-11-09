@@ -28,6 +28,11 @@ public final class ArgLogger {
     private static final String THROW = decode(System.getProperty("catclaw.logthrow", ""));
     /** -Dcatclaw.logjson=<类名前缀>：把该类里每次 new JSONObject(String) 的入参打出来。 */
     private static final String LOGJSON = decode(System.getProperty("catclaw.logjson", ""));
+    /** -Dcatclaw.log2=<类名前缀>：记录 (Object,Object)Z 这类两参比较的入参与结果。 */
+    private static final String LOG2 = decode(System.getProperty("catclaw.log2", ""));
+    public static boolean wants2(String className) {
+        return !LOG2.isEmpty() && className.startsWith(LOG2);
+    }
     public static boolean wantsJson(String className) {
         return !LOGJSON.isEmpty() && className.startsWith(LOGJSON);
     }
@@ -52,7 +57,7 @@ public final class ArgLogger {
 
     public static boolean enabled() {
         return !PREFIX.isEmpty() || !METHODS.isEmpty() || !RET.isEmpty()
-                || !NULLBOOL.isEmpty() || !THROW.isEmpty() || !LOGJSON.isEmpty();
+                || !NULLBOOL.isEmpty() || !THROW.isEmpty() || !LOGJSON.isEmpty() || !LOG2.isEmpty();
     }
 
     /** 只打方法名的模式（-Dcatclaw.logmethods）：完全不碰栈，最安全。 */
@@ -63,7 +68,7 @@ public final class ArgLogger {
     public static boolean wants(String className) {
         return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className)
                 || wantsRet(className) || wantsNullBool(className) || wantsThrow(className)
-                || wantsJson(className);
+                || wantsJson(className) || wants2(className);
     }
 
     public static byte[] patch(byte[] bytes) {
@@ -111,7 +116,8 @@ public final class ArgLogger {
                     final boolean firstObj = desc.length() > 2 && desc.charAt(1) == 'L'
                             && !desc.startsWith("(Ljava/lang/Throwable;");
                     // 5 个对象参数：专用日志（方法查找器）
-                    if (desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)")) {
+                    if (desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)")
+                            || desc.startsWith("(Ljava/lang/String;[Ljava/lang/reflect/Method;Ljava/lang/String;Ljava/lang/String;")) {
                         return new MethodVisitor(Opcodes.ASM9, mv) {
                             @Override public void visitCode() {
                                 super.visitCode();
@@ -141,6 +147,27 @@ public final class ArgLogger {
                                 super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
+                    if (wants2(cls[0] == null ? "" : cls[0].replace('/', '.'))
+                            && desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;")) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(tag);
+                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
+                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 1 : 2);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                        "log2", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+                            }
+                            @Override public void visitInsn(int op) {
+                                if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) {
+                                    super.visitLdcInsn(tag);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "enter", "(Ljava/lang/String;)V", false);
+                                }
+                                super.visitInsn(op);
                             }
                         };
                     }
@@ -274,6 +301,10 @@ public final class ArgLogger {
     }
 
     /** 记录 5 个对象参数（方法查找器就是这形态）。 */
+    public static void log2(String tag, Object a, Object b) {
+        System.err.println("[cmp] " + tag + " | " + a + " | " + b);
+    }
+
     public static void logObj5(String tag, Object a, Object b, Object c, Object d, Object e) {
         String th = Thread.currentThread().getName();
         System.err.println("[args5@" + th + "] " + tag
