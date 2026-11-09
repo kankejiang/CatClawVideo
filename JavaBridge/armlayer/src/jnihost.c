@@ -207,6 +207,7 @@ static void impl_ReleasePrimitiveArrayCritical(JNIEnv* e, jarray a, void* p, jin
 
 /* ── 高频回调：静态方法调用（壳会反射调 Java 侧工具）── */
 static char g_lastStaticId[256];
+static char g_lastCtorSig[128];   /* 最近一次 GetMethodID 的签名，用来判断 NewObject 要造什么 */
 static jmethodID impl_GetStaticMethodID2(JNIEnv* e, jclass c, const char* n, const char* s) {
     (void)e; (void)c;
     snprintf(g_lastStaticId, sizeof(g_lastStaticId), "%s%s", n ? n : "?", s ? s : "?");
@@ -508,6 +509,26 @@ static void impl_SetObjectArrayElement(JNIEnv* e, jobjectArray arr, jsize i, job
 /* NewObject 返回**唯一**句柄：实测返回 0x1 共享句柄会让壳误判类型后崩（SIGSEGV） */
 static jobject impl_NewObject(JNIEnv* e, jclass cls, jmethodID mid, ...) {
     (void)e; (void)cls; (void)mid;
+    /* 实测壳会用 new String(byte[], "UTF-8") 把原生结果拼成 Java 字符串
+       （日志里能看到 GetMethodID(<init>([BLjava/lang/String;)V)）。
+       以前一律返回一个清零的 16 字节块，壳拿到的"字符串"是垃圾。 */
+    if (strncmp(g_lastCtorSig, "<init>([BLjava/lang/String;)V", 28) == 0) {
+        va_list ap; va_start(ap, mid);
+        jbyteArray arr = va_arg(ap, jbyteArray);
+        const char* cs = va_arg(ap, const char*);
+        va_end(ap);
+        if (arr && *(unsigned int*)arr == MAGIC_BYTES) {
+            BytesObj* b = (BytesObj*)arr;
+            char* buf = (char*)calloc((size_t)b->len + 1, 1);
+            memcpy(buf, b->data, (size_t)b->len);
+            StrObj* s = (StrObj*)calloc(1, sizeof(StrObj));
+            s->magic = MAGIC_STR;
+            s->utf8 = buf;
+            s->len = (jsize)b->len;
+            LOGF("[jnihost] new String([B, %s) -> %d 字节\n", cs ? cs : "?", (int)b->len);
+            return (jobject)s;
+        }
+    }
     return (jobject)calloc(1, 16);
 }
 

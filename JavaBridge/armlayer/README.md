@@ -1011,3 +1011,34 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 - homeContent：部分站点是纯 Java（PianDan 的 V()、各站的分类接口），约一半站点可用
 - detailContent / playerContent：一律走宿主分派，全部受 NP 加固阻塞
 - 之前“分站点可用”的说法不成立，特此更正
+
+## 三十六、第三十轮：补上 new String(byte[], charset) 的 JNI 实现（2026-11-09 20:55）
+
+### 线索来自 JNI 查找日志
+
+壳（native 侧）实际做过的 JNI 操作：
+
+    FindClass(com/github/catvod/spider/Init)
+    FindClass(android/content/Context)
+    FindClass(java/lang/String)
+    GetMethodID(getFilesDir()Ljava/io/File;)      两次
+    GetMethodID(<init>([BLjava/lang/String;)V)    关键
+    CallStaticObjectMethod -> context()Landroid/app/Application;
+
+<init>([BLjava/lang/String;)V 就是 new String(byte[], "UTF-8")，说明原生侧会把结果字节拼成 Java 字符串。
+
+### 我们的实现是错的
+
+以前 impl_NewObject 一律返回一个 calloc(16) 的清零块，壳拿到的“字符串”是垃圾。
+本轮改成：识别到具体签名时，用字节数组构造真正的 StrObj（带 magic 和 utf8 内容）。
+
+### 但这条路径在当前流程里没被触发
+
+带修复跑完整 home + detail：new String( 调用次数 = 0。
+说明它在别的分支（可能是成功路径或错误上报路径），不是 detail 为空的原因。
+
+### 收获
+
+- JNI 宿主又补上一块真实实现（NewObject + String 构造），不再靠占位对象糊弄
+- 记录了壳原生侧完整的一次 JNI 交互清单，后续排查有据可查
+- detail 依旧 0B，卡点未变
