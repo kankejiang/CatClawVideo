@@ -1135,6 +1135,9 @@ public class Server {
     private static String loadFull(String site, String className, String ext, org.json.JSONArray jars,
                                    String shellJar, String rawJar, String realJar, int guardPort,
                                    boolean force) throws Exception {
+        // 桌面端传来的是 TVBox 的 api 写法（csp_XXX），这里统一去掉前缀再找类
+        if (className != null && className.startsWith("csp_")) className = className.substring(4);
+
         synchronized (LOCK) {
             // ★★ asset 源（2026-11-08，B+C 方案打通）：壳的 FishSoLoader 要从 assets 里
             //    读 FishGuard.md5 + FishGuard-v8.so。真机上 asset 来自 APK；桌面/桥这边

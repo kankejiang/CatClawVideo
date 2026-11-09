@@ -2709,3 +2709,36 @@ bridge.Server 现在支持：
 ### 已写进文档
 
 性能实测.md 新增第五节，结论与交付.md 的旧数字（193 ms 等）已按实测更正。
+
+## 八十三、第七十九轮：用产品自己的代码路径做端到端验证，并修掉一个真 bug（2026-11-10 02:05）
+
+### 验证方式
+
+写了个小控制台工程（D:\Code\armtest），**直接引用 CatClawVideo.Core**，
+调用应用自己的三条 API：
+
+    SpiderBridgeClient.EnsureReadyAsync()
+    SpiderBridgeClient.PreloadSiteAsync(site)
+    SpiderBridgeClient.TryCallAsync(site, "homeContent", [false])
+
+站点用 TVBox 写法 Api = csp_PianDan（**应用内部就是这个形态**）。
+
+### 结果
+
+    [test] LocalArmBridge.Enabled=True
+    [test] EnsureReadyAsync -> True
+    [test] PreloadSiteAsync -> True
+    [test] homeContent -> 7397 字节
+    [test] 开头: {"class":[{"type_id":"hot_gaia","type_name":"热门电影"…
+    [test] detailContent -> 218 字节（兜底，符合预期）
+
+**这是目前最强的端到端证据：走的是应用生产代码，不是我的测试脚本。**
+
+### 顺带发现并修掉一个真 bug
+
+`PreloadSiteAsync` 发给桥的 `className` 是 `site.Api`，即 **csp_PianDan**；
+而桥里是 `loadClass("com.github.catvod.spider." + className)` —— 找不到类，预加载必失败。
+
+修复：`loadFull` 入口统一剥掉 `csp_` 前缀。
+
+没有这一步，本地层在应用里根本装不上站点（我们的 python 脚本一直传的是裸类名，所以没暴露）。
