@@ -1942,3 +1942,47 @@ Windows 侧经 wsl.exe 拉起（含 wsl.exe 自身开销约 0.6 s）：
     jnihost_arm64         0.09 MB
     FishGuard-v8.so       0.68 MB
     合计                 17.37 MB
+
+## 六十二、第五十八轮：全量首页覆盖统计（2026-11-10 03:10）
+
+### 方法
+
+新增 scripts/sweep_home.py：对订阅里的**每个站点**做 load + homeContent，
+ext 取自 sites-cache.json 的真实配置，结果写 JSON 并生成 覆盖统计.md。
+
+### 结果（97 个条目）
+
+| 指标 | 数值 |
+| --- | ---: |
+| 首页可用 | **50** |
+| 空占位 | 10 |
+| 装载失败 | 37 |
+| **首页可用率** | **51%** |
+| 首页可用的**去重爬虫类** | **39** |
+
+（104 个订阅条目去掉 Local/Push/Market 等本机与工具站后是 97 个）
+
+### 37 个装载失败全是配置问题，不是执行层问题
+
+错误信息高度一致：
+
+    NiuLai        ext requires only ph...
+    AppUn         encrypted ext required
+    FanShu        encrypted ext required
+    zhiqiu        encrypted ext...
+    HuangYou      晃悠 PHP 桥地址无效
+    SuiYuan       随缘 PHP 桥地址无效
+    KaiFan        ext 仅接受 url
+    ShangTou      桥接字段格式错误
+    TangPing      配置解密失败
+
+归纳：需要**订阅方下发的加密 ext**、需要**桥/PHP 服务地址**、或者 ext 必须是 URL。
+这些都不是我们的执行层能决定的。
+
+### 这条数据的价值
+
+之前只有『抽 24 个站点测出 12 个可用』的粗略估计，现在是**全量、可复跑**的覆盖率：
+
+- 50/97 条目、39 个爬虫类能出真实首页
+- 失败项全部可解释（配置缺失）
+- 明细写入 覆盖统计.md，改任何东西后重跑 sweep_home.py 就能对比
