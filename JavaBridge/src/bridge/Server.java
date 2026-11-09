@@ -1207,6 +1207,7 @@ public class Server {
             shellBootJre(loader, appContext, realJar);
             staticCalls(loader);
             staticCall1(loader);
+            vmDump(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1215,6 +1216,51 @@ public class Server {
     }
 
 
+
+
+    /** -Dcatclaw.vmdump=1：打印 moyu VM 类里的静态 Map 规模与样本（排障用）。 */
+    private static void vmDump(ClassLoader loader) {
+        if (!"1".equals(System.getProperty("catclaw.vmdump", ""))) return;
+        int shown = 0;
+        java.net.URLClassLoader ucl = (loader instanceof java.net.URLClassLoader) ? (java.net.URLClassLoader) loader : null;
+        if (ucl == null) { System.err.println("[vmdump] loader 不是 URLClassLoader"); return; }
+        for (java.net.URL url : ucl.getURLs()) {
+            java.io.File jf = new java.io.File(url.getFile());
+            if (!jf.isFile()) continue;
+            java.util.List<String> names = new java.util.ArrayList<>();
+            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jf)) {
+                java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (n.endsWith(".class") && n.startsWith("moyu/fucking"))
+                        names.add(n.substring(0, n.length() - 6).replace('/', '.'));
+                }
+            } catch (Throwable ignored) { }
+            System.err.println("[vmdump] jar 里 moyu/fucking 类数: " + names.size());
+            for (String name : names) {
+                if (shown > 12) return;
+            try {
+                Class<?> c = Class.forName(name, true, loader);
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    if (!java.util.Map.class.isAssignableFrom(f.getType())) continue;
+                    f.setAccessible(true);
+                    Object v = f.get(null);
+                    if (!(v instanceof java.util.Map)) continue;
+                    java.util.Map<?, ?> m = (java.util.Map<?, ?>) v;
+                    System.err.println("[vmdump] " + name + "." + f.getName() + " size=" + m.size());
+                    int k = 0;
+                    for (java.util.Map.Entry<?, ?> e : m.entrySet()) {
+                        System.err.println("         " + e.getKey() + " -> " + String.valueOf(e.getValue()).substring(0, Math.min(60, String.valueOf(e.getValue()).length())));
+                        if (++k >= 3) break;
+                    }
+                    if (++shown > 12) return;
+                }
+                } catch (Throwable ignored) { }
+            }
+        }
+        System.err.println("[vmdump] 共打印 " + shown + " 张表");
+    }
 
     /** -Dcatclaw.staticcall1=类#方法#参数：加载后调用「单个 String 参数」的静态方法（排障用）。 */
     private static void staticCall1(ClassLoader loader) {

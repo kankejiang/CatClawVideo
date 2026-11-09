@@ -2172,3 +2172,36 @@ ext 解密不能靠“猜 native 入参”硬试——正确做法是跟着 Java
 ### 本轮唯一的正向产出
 
 签名表归档（上面这张表），以后要调这些 native 不用再猜入参形态。
+
+## 六十八、第六十四轮：VM 注册表是“懒解析”，我们这边只缓存下 1 条（2026-11-10 05:40）
+
+### 加了 -Dcatclaw.vmdump=1（打印 moyu 各类的静态 Map 规模）
+
+实测（新包，PianDan）：
+
+    jar 里 moyu/fucking 类数: 101
+    [vmdump] moyu.fucking.۟۟۟ۨۨ.p1 size=0   p2 size=0   p3 size=0
+    [vmdump] moyu.fucking.۟۟ۥ۟ۨ.p1 size=0   p2 size=0   p3 size=0
+    [vmdump] moyu.fucking.۟۟ۧۡ۠.p1 size=1
+        79534 -> public synchronized void java.io.ByteArrayOutputStream.write
+    ……其余全是 size=0
+
+即：**整个进程只缓存成功 1 条**（一个 ByteArrayOutputStream.write 的方法对象）。
+
+### 反汇编确认了机制
+
+每个 moyu 类的 `<clinit>` 只做一件事：new 三个 HashMap。
+而 `p1/p2/p3(int, Object)` 的**唯一调用者是该类自己的 `n(int, Object, Object[])`** ——
+也就是说 VM 是**懒解析**的：`n(id)` 先查表，缺了就自己解析并把结果写回去。
+
+所以只缓存 1 条说明：**绝大多数 `n(id)` 在解析阶段就失败了，而且异常被吞掉**。
+
+### 这把问题精确化了
+
+不是“注册表没人填”，而是“**填表的那段代码（n 内部的解析逻辑）跑了但失败**”。
+失败点可能在：
+1. 反射目标解析不到（类名/方法名由 XOR 常量拼出，依赖某个常量池）
+2. 依赖 Android 特有 API（我们桩里没有）
+3. 依赖守卫状态（`FishCrypto.a` 之类）
+
+下一步应该给 `n()` 里的 catch 加探针（或直接反汇编某个 n() 的解析段，看它用的常量从哪来）。
