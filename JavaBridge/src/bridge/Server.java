@@ -1468,7 +1468,27 @@ public class Server {
                 // 缺这条时桌面端整类直播源只能报「爬虫类型不支持 liveContent」。
                 case "liveContent" -> result = cls.getMethod("liveContent", String.class)
                         .invoke(instance, args.optString(0));
-                default -> throw new IllegalArgumentException("unknown method: " + method);
+                default -> {
+                    // 排障通道：-Dcatclaw.anymethod=1 时允许反射调用站点上的任意方法
+                    // （例如 saveCookie / getSavedCookie / hasSavedCookie —— 登录态注入要用）
+                    if (!"1".equals(System.getProperty("catclaw.anymethod", "")))
+                        throw new IllegalArgumentException("unknown method: " + method);
+                    int argc = args.length();
+                    java.lang.reflect.Method hit = null;
+                    for (java.lang.reflect.Method cand : cls.getMethods()) {
+                        if (!cand.getName().equals(method)) continue;
+                        if (cand.getParameterCount() != argc) continue;
+                        boolean ok = true;
+                        for (Class<?> pt : cand.getParameterTypes())
+                            if (pt != String.class) { ok = false; break; }
+                        if (ok) { hit = cand; break; }
+                    }
+                    if (hit == null) throw new IllegalArgumentException("anymethod 未找到: " + method + "/" + argc);
+                    Object[] argv = new Object[argc];
+                    for (int k = 0; k < argc; k++) argv[k] = args.optString(k);
+                    hit.setAccessible(true);
+                    result = hit.invoke(instance, argv);
+                }
             }
             var out = result == null ? "{}" : result.toString();
             var dt = System.currentTimeMillis() - t0;

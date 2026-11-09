@@ -1761,3 +1761,45 @@ Libvio 返回的是站点自己的业务提示（要浏览器验证/Cookie），
 1. 找到壳从 config.db 读 Cookie 的键名，直接把 Cookie 写进去（真机上可导出对照）
 2. 或找一个完全不需要 Cookie 的站点验证（如公开 API 类）
 3. 把「站点是否需要 Cookie」做成冒烟测试的一个维度，避免误判为环境问题
+
+## 五十七、第五十三轮：Cookie 注入这条路也被 VM 挡住了（2026-11-10 01:15）
+
+### 新增排障通道 -Dcatclaw.anymethod=1
+
+桥的 call 只认 TVBox 标准方法，本轮加了开关允许反射调用站点任意方法（排障用）。
+
+### 试着注入 Cookie
+
+    load Gying -> ok
+    saveCookie("token=abc123") -> ok
+    getSavedCookie() -> ""        ← 没存进去
+
+### 反汇编看到原因
+
+    Gying.saveCookie -> merge.A.t1.j(key, value)
+    Gying.getSavedCookie -> merge.A.t1.h(key)
+
+而 t1 的这两个方法：
+
+    t1.h(String) 221 条指令 —— 全部是 moyu/fucking/xxx.n(...) 间接调用
+    t1.j(String,String) 317 条 —— 同样全是 VM 间接调用
+
+即**壳的 KV 存储本身就是 VM 驱动的**，真正的存取逻辑在 NP 抽取的那部分里。
+我们的 VM 注册表没装配好，所以写进去读不出来。
+
+### 一个收敛性的认识
+
+到目前为止，凡是走 VM 的能力全部不可用：
+- 分派表（VM.n(17452) 之流）
+- KV 存储（t1.h / t1.j，Cookie/配置都走它）
+- 初始化装配（z1.run -> z1.c）
+
+而**不走 VM 的纯 Java 路径是好的**：HTTP 请求、JSoup 解析、站点逻辑、首页列表。
+
+这解释了为什么首页能用（多半是纯 Java）、而需要登录态/Cookie 的详情用不了
+（Cookie 存取要过 t1 -> VM）。
+
+### 结论
+
+在缺少 NP 还原代码的前提下，**凡是依赖壳内 KV/分派的能力都拿不到**。
+这不是再试几次就能绕过的，属于同一处缺口的不同表现。
