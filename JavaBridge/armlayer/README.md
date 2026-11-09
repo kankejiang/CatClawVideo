@@ -1586,3 +1586,44 @@ boot guard 的“就绪”到底由什么触发，现在是最好的线索：
 
 这条线的好处：它不依赖 NP 加固，纯粹是“网络请求 + 解析”，
 只要能定位到失败原因就可能修好，是目前最有希望的方向。
+
+## 五十二、第四十七轮：detail 真的在发请求，卡在镜像探测（2026-11-09 23:59）
+
+### 用代理抓包看到了 detail 的全部请求
+
+给 JVM 挂本地代理（返回 502），跑 Wogg 的 detailContent，代理收到 9 个请求：
+
+    CONNECT wogg.xxooo.cf:443
+    HEAD http://woggpan.xxooo.cf
+    CONNECT woggpan.888484.xyz:443
+    CONNECT www.wogg.live:443
+    （以上各重复一遍）
+    GET http://woggpan.xxooo.cf
+
+即站点的镜像探测逻辑确实在跑，四个站点它都会试。
+
+### 关键差异：其中一个镜像在本机不可解析
+
+    wogg.xxooo.cf        DNS 解析失败
+    www.wogg.live        200 可访问
+
+而探测逻辑是一路 try/catch 试过去的；如果第一个抛 UnknownHostException 且被某处吞掉，
+最后就可能拿到空内容，返回兜底对象（我们看到的 229 B）。
+
+### 反汇编确认的调用链
+
+    Wogg.detailContent
+      -> Wogg.$host$6c1ebb3cb60973b4
+         -> this.r (merge.A.g).a(id, i())
+            -> merge.A.X1.X(url, map, map)    HTTP 入口
+               -> X1.q() 造 OkHttpClient
+               -> X1.L(String, String)        解析
+         -> merge.f0.k.R/Q                    JSoup 解析
+         -> merge.f0.k.T                      取文本
+
+之前误以为是 merge.D.b，实测 trace 里它一次都没被调用。
+
+### 下一步
+
+1. 让 wogg.xxooo.cf 在本机可解析（hosts 或本地 DNS），再看 detail 是否通
+2. 或改 ext 让镜像列表只剩 www.wogg.live 一个（上一轮改顺序没生效，需确认 ext 字段格式）
