@@ -43,11 +43,22 @@ public static class LocalArmBridge
             return false;
         }
 
-        if (await CanConnectAsync(port, ct).ConfigureAwait(false))
+        // 只有真的回了 pong 才算「已有桥」——端口被 adb forward 占着时也能 connect，
+        // 但那是模拟器的转发，不是我们的本地桥（实测踩过：18700 被 adb 占着）。
+        if (await PingAsync(port, ct).ConfigureAwait(false))
         {
-            log?.Invoke($"[arm] 127.0.0.1:{port} 已在监听，直接复用");
+            log?.Invoke($"[arm] 127.0.0.1:{port} 已有爬虫桥，直接复用");
             return true;
         }
+        // 腾端口：删掉可能残留的 adb forward（本地模式下不需要它）
+        try
+        {
+            var adb = Environment.GetEnvironmentVariable("CATCLAW_ADB") ?? "adb";
+            var rp = Process.Start(new ProcessStartInfo(adb, $"-s any forward --remove tcp:{port}")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true });
+            rp?.WaitForExit(3000);
+        }
+        catch { }
 
         try
         {
@@ -86,7 +97,7 @@ public static class LocalArmBridge
 
             for (var i = 0; i < 180; i++)
             {
-                if (await CanConnectAsync(port, ct).ConfigureAwait(false))
+                if (await PingAsync(port, ct).ConfigureAwait(false))
                 {
                     log?.Invoke($"[arm] 本地爬虫桥就绪：127.0.0.1:{port}");
                     return true;
@@ -126,6 +137,27 @@ public static class LocalArmBridge
         }
         parts.Add(jar);
         return string.Join(Path.PathSeparator, parts);
+    }
+
+    /// <summary>发一条 {"op":"ping"} 并等 pong —— 确认对面真是爬虫桥。</summary>
+    private static async Task<bool> PingAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            using var c = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(1500);
+            await c.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
+            await using var ns = c.GetStream();
+            var req = System.Text.Encoding.UTF8.GetBytes("{\"id\":0,\"op\":\"ping\"}\n");
+            await ns.WriteAsync(req, cts.Token).ConfigureAwait(false);
+            var buf = new byte[512];
+            var n = await ns.ReadAsync(buf, cts.Token).ConfigureAwait(false);
+            if (n <= 0) return false;
+            var text = System.Text.Encoding.UTF8.GetString(buf, 0, n);
+            return text.Contains("pong", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     private static async Task<bool> CanConnectAsync(int port, CancellationToken ct)
