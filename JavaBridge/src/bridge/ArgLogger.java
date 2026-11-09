@@ -101,6 +101,16 @@ public final class ArgLogger {
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger", "logObj5",
                                         "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
                             }
+                            @Override public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag + ":ret");
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                }
+                                super.visitInsn(op);
+                            }
                         };
                     }
                     if (firstObj) {

@@ -1335,6 +1335,7 @@ public class Server {
             vmDump(loader);
             nCall(loader);
             fieldDump(loader);
+            nullDump(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1396,6 +1397,44 @@ public class Server {
         } catch (Throwable t) {
             System.err.println("[fielddump] 失败: " + t);
         }
+    }
+
+
+    /** -Dcatclaw.nulldump=1：把 moyu 包里所有静态字段为 null 的列出来（找“没被初始化的那张表”）。 */
+    private static void nullDump(ClassLoader loader) {
+        if (!"1".equals(System.getProperty("catclaw.nulldump", ""))) return;
+        java.net.URLClassLoader ucl = (loader instanceof java.net.URLClassLoader) ? (java.net.URLClassLoader) loader : null;
+        if (ucl == null) { System.err.println("[nulldump] loader 不是 URLClassLoader"); return; }
+        int classes = 0, fields = 0, nulls = 0;
+        for (java.net.URL url : ucl.getURLs()) {
+            java.io.File jf = new java.io.File(url.getFile());
+            if (!jf.isFile()) continue;
+            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jf)) {
+                java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (!n.startsWith("moyu/fucking") || !n.endsWith(".class")) continue;
+                    String cn = n.substring(0, n.length() - 6).replace('/', '.');
+                    try {
+                        Class<?> c = Class.forName(cn, true, loader);
+                        classes++;
+                        for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                            if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                            fields++;
+                            try {
+                                f.setAccessible(true);
+                                if (f.get(null) == null) {
+                                    nulls++;
+                                    System.err.println("[nulldump] NULL " + cn + "." + f.getName()
+                                            + " : " + f.getType().getSimpleName());
+                                }
+                            } catch (Throwable ignored) { }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            } catch (Throwable ignored) { }
+        }
+        System.err.println("[nulldump] 类 " + classes + "，静态字段 " + fields + "，其中 null " + nulls);
     }
 
     /** -Dcatclaw.ncall=<id>[,...]：直接调用 moyu 各类的 n(int)，把结果/异常打出来（排障用）。 */
