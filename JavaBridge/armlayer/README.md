@@ -2387,3 +2387,41 @@ JVM 属性按平台编码解析，Braille 类名会变成问号，所以加了 b
 而方法查找依赖目标类在运行时存在，我们的 Android 桩里可能正缺那个方法。
 
 下一步只能把查找失败的名字打出来，需要改辅助类字节码记录筛选条件。
+
+## 七十四、第七十轮：插桩工具箱补全，定位到“某个类/方法查不到就返回 null”（2026-11-10 07:50）
+
+### 本轮给插桩加的三样东西
+
+| 开关 | 作用 |
+| --- | --- |
+| `-Dcatclaw.logret=b64:<类名>` | 记录方法**返回值**（数组打长度、对象打类型） |
+| `logObj` 的 null 栈 | 参数为 null 时打印调用栈，指出 null 从哪来 |
+| 允许记录 String 参数 | 能看到壳在按名字查哪个类 |
+
+（`logret` 一开始没生效——因为 `ArgLogger.enabled()` 只看 logargs/logmethods，漏了它，已修。）
+
+### 调用栈把链条指出来了
+
+    null 来自 moyu.fucking.⁣⁣⁣⁣⁣⁠⁤⁤⁠⁤⁠⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠   (反射辅助类)
+    null 来自 moyu.fucking.ۣۤ۟ۨ.ۥۣۥۣ                        (类查找包装)
+    null 来自 moyu.fucking.۟۟۟ۨۨ.n                             (VM 入口)
+
+反汇编 `ۣۤ۟ۨ.ۥۣۥۣ(String)Class` 只有 20 条指令，就是：
+
+    调 另一个 helper(Object)Class   ->  返回（失败则 null）
+
+即 **VM 先按名字查类，查不到就是 null**，然后这个 null 被一路传下去。
+
+### 壳实际查过的类（去重后 94 个）
+
+    merge.A.m0 ×13, java.lang.String ×12, merge.A.N1 ×12, java.io.File ×11,
+    FishNative ×7, merge.A.t1 ×5, InitOrigin ×3, android.content.Context ×3,
+    org.json.JSONObject ×3, java.security.MessageDigest ×3, ...
+
+（这些都是**查到了**的；查不到的那个没被记下来，因为日志只记入参不记结果。）
+
+### 现状
+
+插桩能力已经足够定位问题，但还差最后一步：把“查不到”的那个类名记录下来。
+做法是把 `Class.forName` 失败时打日志——但那段在壳里、不在我们能改的插桩范围内。
+可以退一步：把我们桩里**所有 android.* 类**列一遍，和壳可能查的名字对差。

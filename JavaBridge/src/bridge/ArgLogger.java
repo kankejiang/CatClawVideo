@@ -21,6 +21,8 @@ public final class ArgLogger {
 
     private static final String PREFIX = decode(System.getProperty("catclaw.logargs", ""));
     private static final String METHODS = decode(System.getProperty("catclaw.logmethods", ""));
+    private static final String RET = decode(System.getProperty("catclaw.logret", ""));
+    public static boolean wantsRet(String className) { return !RET.isEmpty() && className.startsWith(RET); }
 
     /** 类名里有非 ASCII 字符时用 b64:<base64(UTF-8)> 传，避免 JVM 属性的平台编码破坏。 */
     private static String decode(String v) {
@@ -33,7 +35,7 @@ public final class ArgLogger {
         return v;
     }
 
-    public static boolean enabled() { return !PREFIX.isEmpty() || !METHODS.isEmpty(); }
+    public static boolean enabled() { return !PREFIX.isEmpty() || !METHODS.isEmpty() || !RET.isEmpty(); }
 
     /** 只打方法名的模式（-Dcatclaw.logmethods）：完全不碰栈，最安全。 */
     public static boolean wantsMethods(String className) {
@@ -41,7 +43,7 @@ public final class ArgLogger {
     }
 
     public static boolean wants(String className) {
-        return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className);
+        return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className) || wantsRet(className);
     }
 
     public static byte[] patch(byte[] bytes) {
@@ -87,8 +89,7 @@ public final class ArgLogger {
                             || desc.startsWith("(ILjava/lang/String;");
                     // 单对象参数的第一个参数：用于定位「壳在反射查找哪个类」
                     final boolean firstObj = desc.length() > 2 && desc.charAt(1) == 'L'
-                            && !desc.startsWith("(Ljava/lang/Throwable;")
-                            && !desc.startsWith("(Ljava/lang/String;");
+                            && !desc.startsWith("(Ljava/lang/Throwable;");
                     if (firstObj) {
                         return new MethodVisitor(Opcodes.ASM9, mv) {
                             @Override public void visitCode() {
@@ -97,6 +98,21 @@ public final class ArgLogger {
                                 super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
+                    if (wantsRet(cls[0] == null ? "" : cls[0].replace('/', '.'))) {
+                        final boolean isStaticR = isStatic;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag);
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                }
+                                super.visitInsn(op);
                             }
                         };
                     }
@@ -149,6 +165,21 @@ public final class ArgLogger {
         String s = String.valueOf(o);
         if (s.length() > 120) s = s.substring(0, 120) + "…";
         System.err.println("[args@" + th + "] " + tag + " ← " + c + " : " + s);
+        if (o == null) {
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            for (int i = 1; i < Math.min(6, st.length); i++)
+                System.err.println("      null 来自 " + st[i]);
+        }
+    }
+
+    /** 记录方法返回值（数组打长度、对象打类型），用于定位“返回空”的查找。 */
+    public static void logRet(String tag, Object v) {
+        String th = Thread.currentThread().getName();
+        String d;
+        if (v == null) d = "null";
+        else if (v.getClass().isArray()) d = "array[" + java.lang.reflect.Array.getLength(v) + "]";
+        else d = String.valueOf(v).substring(0, Math.min(90, String.valueOf(v).length()));
+        System.err.println("[ret@" + th + "] " + tag + " = " + d);
     }
 
     public static void enter(String tag) {
