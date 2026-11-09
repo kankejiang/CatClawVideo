@@ -303,6 +303,18 @@ static void do_call(JNIEnv* env, int idx, char** argv, int argc) {
     } else if (strcmp(sig, "()V") == 0) {
         ((void(*)(JNIEnv*, jclass))fn)(env, (jclass)0x1);
         printf("V ok\n");
+    } else if (strcmp(sig, "(ILjava/lang/String;)J") == 0) {
+        /* ILEASE：(int, String) -> long —— guardLease / guardUse 就这个签名 */
+        int iv = (argc > 1) ? (int)strtol(argv[0], NULL, 0) : 0;
+        char* sv = (argc > 2) ? hex2str(argv[1]) : strdup("");
+        jstring js = impl_NewStringUTF(env, sv);
+        jlong v = ((jlong(*)(JNIEnv*, jclass, jint, jstring))fn)(env, (jclass)0x1, (jint)iv, js);
+        printf("J %lld\n", (long long)v);
+        free(sv);
+    } else if (strcmp(sig, "(I)J") == 0) {
+        int iv = (argc > 1) ? (int)strtol(argv[0], NULL, 0) : 0;
+        jlong v = ((jlong(*)(JNIEnv*, jclass, jint))fn)(env, (jclass)0x1, (jint)iv);
+        printf("J %lld\n", (long long)v);
     } else if (strcmp(sig, "([B[B[B)[B") == 0) {
         /* AESDEC-3ARR：数据/密钥/IV 三个字节数组，返回字节数组（参数均为 hex） */
         if (argc < 3) {

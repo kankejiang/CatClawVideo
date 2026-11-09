@@ -19,8 +19,19 @@ public final class ArgLogger {
 
     private ArgLogger() { }
 
-    private static final String PREFIX = System.getProperty("catclaw.logargs", "");
-    private static final String METHODS = System.getProperty("catclaw.logmethods", "");
+    private static final String PREFIX = decode(System.getProperty("catclaw.logargs", ""));
+    private static final String METHODS = decode(System.getProperty("catclaw.logmethods", ""));
+
+    /** 类名里有非 ASCII 字符时用 b64:<base64(UTF-8)> 传，避免 JVM 属性的平台编码破坏。 */
+    private static String decode(String v) {
+        if (v != null && v.startsWith("b64:")) {
+            try {
+                return new String(java.util.Base64.getDecoder().decode(v.substring(4)),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Throwable ignored) { }
+        }
+        return v;
+    }
 
     public static boolean enabled() { return !PREFIX.isEmpty() || !METHODS.isEmpty(); }
 
@@ -74,6 +85,21 @@ public final class ArgLogger {
                     }
                     final boolean secondObj = desc.startsWith("(ILjava/lang/Object;")
                             || desc.startsWith("(ILjava/lang/String;");
+                    // 单对象参数的第一个参数：用于定位「壳在反射查找哪个类」
+                    final boolean firstObj = desc.length() > 2 && desc.charAt(1) == 'L'
+                            && !desc.startsWith("(Ljava/lang/Throwable;")
+                            && !desc.startsWith("(Ljava/lang/String;");
+                    if (firstObj) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(tag);
+                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                        "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
                     if (!firstInt) return mv;
                     return new MethodVisitor(Opcodes.ASM9, mv) {
                         @Override public void visitCode() {
@@ -114,6 +140,14 @@ public final class ArgLogger {
         } else {
             System.err.println("[throw] 非异常参数: " + t);
         }
+    }
+
+    /** 记录“单对象参数”的实际类型（用于定位壳在反射查找哪个类）。 */
+    public static void logObj(String tag, Object o) {
+        String c = (o == null) ? "null" : o.getClass().getName();
+        String s = String.valueOf(o);
+        if (s.length() > 120) s = s.substring(0, 120) + "…";
+        System.err.println("[args] " + tag + " ← " + c + " : " + s);
     }
 
     public static void enter(String tag) {

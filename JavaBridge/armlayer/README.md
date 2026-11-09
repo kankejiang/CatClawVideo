@@ -2311,3 +2311,44 @@ JVM 属性按平台编码解析，Braille 类名会变成问号，所以加了 b
 
 根因是 VM 想要的某个方法在我们的运行时里不存在，缺的多半是一个 Android API 桩。
 下一步要抓出那个名字，需要在辅助类里做字节码级插桩。
+
+## 七十二、第六十八轮：给插桩加了“对象参数类型”日志，看到 VM 最后在干什么（2026-11-10 07:05）
+
+### 新能力
+
+- ArgLogger 支持 `b64:` 前缀（Braille 类名过不了 JVM 属性的平台编码）
+- 新增单对象参数日志：记录壳反射时传入的**实际类名**
+
+    -Dcatclaw.logargs=b64:<base64(辅助类名)>
+
+### 抓到的东西（崩溃前最后的调用序列）
+
+    ... public int org.json.JSONObject.length()
+    ... public static void  merge.A.N1.v(int,long)
+    ... public static void  merge.A.N1.Z()
+    ... public static void  merge.A.N1.l0()
+    ... public static boolean merge.A.N1.E()
+    ... public static boolean FishNative.nKilled()
+    ... public static boolean merge.A.N1.y()
+    ... public static long  android.os.SystemClock.elapsedRealtime()
+    ... public static boolean merge.A.N1.z(long)
+    ... public static long  FishNative.guardLease(int,java.lang.String)   ×3
+
+### 顺手把 guardLease 调通了
+
+宿主新增 `(ILjava/lang/String;)J` 与 `(I)J` 签名支持，实测：
+
+    guardLease(1, "")  ->  6772906004308018060     （非零，说明租约真的发得出来）
+    guardLease(0, "")  ->  0
+    guardUse(1, "")    ->  Z 0（签名不是 long，另说）
+
+⇒ **租约机制在我们这里是工作的**，不是缺的那块。
+
+### 结论
+
+崩溃发生在这一串之后，而日志里看不出来（后面没有新的 logObj）。
+说明失败点在“拿到 Method 之后调用失败”而不是“查找失败”——
+但异常信息明确写的是 Method 为 null…… 两者矛盾，
+更可能是**另一个线程**（壳有异步初始化）在别的时机触发了同样的 NPE。
+
+下一步：给 ncall 的异常加上线程名，并把插桩日志按线程分开看。
