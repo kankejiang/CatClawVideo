@@ -1345,3 +1345,37 @@ ARMLAYER_HOST / ARMLAYER_SITES），判定标准是 homeContent 不含 hostAdmis
 | detail / player | ❌ 仍阻塞，无回归面 |
 | 体积/启动 | ✅ 已实测 |
 | GUI 本地后端 | ⬜ 需从零接入（第 37 轮已评估工作量） |
+
+## 四十六、第四十一轮：初始化式预加载 + 显式调用 r() 均无效（2026-11-09 22:35）
+
+### 之前的 preload 其实没跑 <clinit>
+
+第 21 轮加的 -Dcatclaw.preload=1 用的是 Class.forName(cls, false, ...)，
+即**只加载不初始化**，静态初始化块根本没执行。本轮加了 preload=init：
+
+    [preload] 加载 1608 个类（init=true），失败 17
+    detail: 0
+
+即便真的把所有类的 <clinit> 都跑了，注册表仍不会被填上。
+
+### 新增 -Dcatclaw.staticcall=类#方法
+
+加载后主动调用无参静态方法。用来试 FishCrypto.r()（它是“标记业务就绪”的例程，
+内部也读 id 17452）：
+
+    [staticcall] com.github.catvod.spider.FishCrypto#r -> null
+    detail: 0
+
+r() 自己都返回 null，说明它同样拿不到 17452。
+
+### 累计已排除（第 41 轮更新）
+
+| 类别 | 具体 |
+| --- | --- |
+| 类加载 | 全量加载、**初始化式全量加载** |
+| 注册表 | 写方法/写字段/双 classloader |
+| 时序 | 重复 init、显式调 r()、异步等待 |
+| JNI 能力 | UTF-16、NewObject、JNI_OnLoad |
+| 环境 | prefs、设备身份、Dalvik、网络代理 |
+| 版本 | 找旧版 jar（无） |
+| 引擎 | Go 引擎假设（已撤回，僵尸方法） |

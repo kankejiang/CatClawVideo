@@ -870,9 +870,33 @@ public class Server {
         }
     }
 
+
+    /** -Dcatclaw.staticcall=类#方法[,更多]：加载后依次调用无参静态方法（排障用）。 */
+    private static void staticCalls(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.staticcall", "");
+        if (spec.isEmpty()) return;
+        for (String part : spec.split(",")) {
+            String s = part.trim();
+            int hash = s.indexOf('#');
+            if (hash < 0) continue;
+            String cls = s.substring(0, hash), meth = s.substring(hash + 1);
+            try {
+                Class<?> c = Class.forName(cls, true, loader);
+                java.lang.reflect.Method m = c.getDeclaredMethod(meth);
+                m.setAccessible(true);
+                Object r = m.invoke(null);
+                System.err.println("[staticcall] " + cls + "#" + meth + " -> " + r);
+            } catch (Throwable t) {
+                System.err.println("[staticcall] " + cls + "#" + meth + " 失败: " + t);
+            }
+        }
+    }
+
     /** -Dcatclaw.preload=1：把 jar 里所有类都加载一遍（排障：看 VM 注册表是否会因此被填满）。 */
     private static void preloadAll(ClassLoader loader, java.net.URLClassLoader ucl) {
-        if (!"1".equals(System.getProperty("catclaw.preload", ""))) return;
+        String mode = System.getProperty("catclaw.preload", "");
+        if (!"1".equals(mode) && !"init".equals(mode)) return;
+        boolean initialize = "init".equals(mode);   // preload=init 会真正跑 <clinit>
         int ok = 0, fail = 0;
         for (java.net.URL url : ucl.getURLs()) {
             try {
@@ -884,12 +908,12 @@ public class Server {
                         String name = en.nextElement().getName();
                         if (!name.endsWith(".class")) continue;
                         String cls = name.substring(0, name.length() - 6).replace('/', '.');
-                        try { Class.forName(cls, false, loader); ok++; } catch (Throwable t) { fail++; }
+                        try { Class.forName(cls, initialize, loader); ok++; } catch (Throwable t) { fail++; }
                     }
                 }
             } catch (Throwable ignored) { }
         }
-        System.err.println("[preload] 加载 " + ok + " 个类，失败 " + fail);
+        System.err.println("[preload] 加载 " + ok + " 个类（init=" + initialize + "），失败 " + fail);
     }
 
     /** -Dcatclaw.setall=&lt;包前缀&gt;：把该包下**所有类**的 static boolean 置真（大范围排障）。 */
@@ -1177,6 +1201,7 @@ public class Server {
             registerVmMembers(real);
             applyFieldOverrides(loader);
             registerVmMembers(loader);
+            staticCalls(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
