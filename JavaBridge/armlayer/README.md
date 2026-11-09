@@ -732,3 +732,42 @@ hostEntry 全长 2131 条指令，但只有一个 return-object（@723）：
 ### 结论
 
 阻塞点仍是：**VM 注册表缺 17452**，且已排除“类加载会补”、“native 会补”两条路。
+
+## 二十八、第二十二轮：搞清 VM 的三张缓存表 + 能手工注册了（2026-11-09 19:55）
+
+### 三张表的分工（从 ArgLogger 的缓存行反推）
+
+| 调用形式 | 读写的缓存档 |
+| --- | --- |
+| n(int) | p3 |
+| n(int, Object) | p2 |
+| n(int, Object, Object[]) | p1 |
+
+这个发现很关键：之前手工注册写的是 p1，而 hostEntry 用的是 n(17452, 会话) 读 p2，
+所以“写进去也没效果”。改成三张表都写之后，日志确认写入生效：
+
+    [vmreg] 注册 17452 -> merge.A.u0#Q（写入 3 张缓存表）
+    moyu.fucking.ۡۤۡ۟.p1(ILjava/lang/Object;)V ← 17452 = public static java.lang.String
+                                                   merge.A.u0.Q(java.lang.Object)
+
+### 新工具 -Dcatclaw.vmreg=<id>:<类>#<方法>
+
+把任意 Java 方法手工登记到壳的 VM 缓存里（三张表都写），用来验证“某个 id 到底该对应哪个方法”。
+
+### 试过的候选（签名 (Object)String，全库共 10 个）
+
+| 候选 | detail |
+| --- | --- |
+| merge.A.u0#Q（467 条指令，最大） | 0B |
+| merge.A.v0#l | 0B |
+| merge.A.I0#d | 0B |
+| merge.a.Z0#u0 | 0B |
+| KanJu#A | 0B |
+
+即 17452 对应的不是这 10 个之一，或方法本身还依赖被抽走的上下文。
+
+### 本轮成立的结论
+
+1. 壳的 VM 缓存可以外部写入并生效（日志已证实）
+2. 但它只解决“取不到方法”；取到之后方法内部仍需要正确状态
+3. detail 仍未打通，阻塞点依旧是 NP 抽走的那段装配逻辑

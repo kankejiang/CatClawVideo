@@ -811,6 +811,49 @@ public class Server {
 
 
 
+
+    /**
+     * -Dcatclaw.vmreg=id:类#方法,... —— 手工往壳的 VM 缓存里塞一条"反射成员"。
+     *
+     * <p>壳的 VM 用 int 作键缓存 Method/Field（例如 hostEntry 唯一的返回值来自 id 17452）。
+     * NP 加固把对应的 Java 方法抽走后，这条缓存就永远解析不出来；这个开关允许我们
+     * 把候选方法直接注册进去，用来验证"17452 到底是哪个方法"。</p>
+     */
+    private static void registerVmMembers(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.vmreg", "");
+        if (spec.isEmpty()) return;
+        for (String part : spec.split(",")) {
+            String s = part.trim();
+            int colon = s.indexOf(':');
+            int hash = s.indexOf('#');
+            if (colon < 0 || hash < 0) continue;
+            int id;
+            try { id = Integer.parseInt(s.substring(0, colon).trim()); } catch (Exception e) { continue; }
+            String cls = s.substring(colon + 1, hash);
+            String method = s.substring(hash + 1);
+            try {
+                Class<?> vm = Class.forName("moyu.fucking.\u06e1\u06e4\u06e1\u06df", true, loader);
+                java.lang.reflect.Method target = null;
+                for (java.lang.reflect.Method m : Class.forName(cls, true, loader).getDeclaredMethods()) {
+                    if (m.getName().equals(method)) { target = m; break; }
+                }
+                if (target == null) { System.err.println("[vmreg] 找不到方法 " + cls + "#" + method); continue; }
+                // ★ 关键：n(int) 用 p3 缓存、n(int,Object) 用 p2、n(int,Object,Object[]) 用 p1。
+                //   只写一个表是没用的（实测写 p1 之后 hostEntry 的 n(17452,会话) 照样拿不到）。
+                int done = 0;
+                for (java.lang.reflect.Method m : vm.getDeclaredMethods()) {
+                    String mn = m.getName();
+                    if (!(mn.equals("p1") || mn.equals("p2") || mn.equals("p3"))) continue;
+                    if (m.getParameterCount() != 2) continue;
+                    try { m.setAccessible(true); m.invoke(null, id, target); done++; } catch (Throwable ignored) { }
+                }
+                System.err.println("[vmreg] 注册 " + id + " -> " + cls + "#" + method + "（写入 " + done + " 张缓存表）");
+            } catch (Throwable t) {
+                System.err.println("[vmreg] 注册失败 " + s + " : " + t);
+            }
+        }
+    }
+
     /** -Dcatclaw.preload=1：把 jar 里所有类都加载一遍（排障：看 VM 注册表是否会因此被填满）。 */
     private static void preloadAll(ClassLoader loader, java.net.URLClassLoader ucl) {
         if (!"1".equals(System.getProperty("catclaw.preload", ""))) return;
@@ -1098,6 +1141,7 @@ public class Server {
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
             applyFieldOverrides(loader);
+            registerVmMembers(loader);
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
