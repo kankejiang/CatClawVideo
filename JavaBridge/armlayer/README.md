@@ -1315,3 +1315,33 @@ Android 上 System.load() 会**先调 JNI_OnLoad**，我们一直是直接调 re
 “某个 native 没被注册”不等于“它缺失了”。还要检查：
 1. 它有没有调用点（0 处调用说明是僵尸声明）
 2. 有没有第二个库被加载（System.load 只有一处）
+
+## 四十五、第四十轮：回归验证 + 落一个可复跑的冒烟测试（2026-11-09 22:25）
+
+### 回归
+
+改了 JNI_OnLoad 之后，重跑已打通的路径，确认没有回归：
+
+    PianDan  home=  7401B OK
+    Bili     home=  2291B OK
+    Kan360   home=   219B OK
+    Tiu6     home= 10304B OK
+    -> 4/4
+
+### 新增 scripts/smoke_test.py
+
+把这条“已知可用”的路径固化成脚本，路径支持环境变量覆盖
+（ARMLAYER_JAVABRIDGE / ARMLAYER_JAR / ARMLAYER_QEMU / ARMLAYER_SYSROOT /
+ARMLAYER_HOST / ARMLAYER_SITES），判定标准是 homeContent 不含 hostAdmission 且 > 150 字节。
+
+作用：以后任何人改这块（换 qemu 版本、改 JNI、调开关），跑一次就知道有没有把
+已经打通的能力弄坏。这是目前唯一“有回归价值”的功能面，值得钉住。
+
+### 现状
+
+| 项 | 状态 |
+| --- | --- |
+| 首页（约一半站点） | ✅ 有冒烟测试守着 |
+| detail / player | ❌ 仍阻塞，无回归面 |
+| 体积/启动 | ✅ 已实测 |
+| GUI 本地后端 | ⬜ 需从零接入（第 37 轮已评估工作量） |
