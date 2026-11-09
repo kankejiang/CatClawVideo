@@ -2137,3 +2137,38 @@ NiuLai 的其他逻辑再基于它找 php/site 字段，自然报“ext requires
 detail 的失败与「包版本」「NP 加固」「开关集」都无关了，剩下两类原因：
 1. 站点侧（维护/404/要 Cookie）——不是我们能改的
 2. 需要 ext 解密的站点——`FishCrypto.g` 返回空对象，仍需攻
+
+## 六十七、第六十三轮：把加解密 native 的签名摸清了（2026-11-10 05:15）
+
+从 `jnihost --dump` 的注册表里读到的准确签名：
+
+    [00] extDe  (String) -> byte[]
+    [01] extEn  (String) -> byte[]
+    [02] urlDe  (String) -> byte[]
+    [03] urlEn  (String) -> byte[]
+    [04] cKey   (String, String) -> byte[]
+    [07] aesEnc ([B[B[B) -> byte[]
+    [24] _secText (String) -> String
+
+### 实测
+
+| 调用 | 结果 |
+| --- | --- |
+| `extDe(密文)` | NULL |
+| `extDe(base64 解出的原始字节)` | NULL |
+| `extEn(裸 JSON)` | NULL |
+| `extEn(密文串)` | 返回一串同形态的 base64（116 字符） |
+| `urlDe(密文)` | NULL |
+
+说明这些 native **不是**“给我任意字符串就解密”的通用工具，它们依赖壳内部的状态/参数
+（比如先 `cKey(php, site)` 生成密钥，再 `aesDec/aesEnc`）。
+
+### 结论
+
+ext 解密不能靠“猜 native 入参”硬试——正确做法是跟着 Java 侧的真实调用链走：
+`NiuLai.init -> FishCrypto.g(ext) -> …`，而 `g` 是 747 条 VM 指令。
+所以这条路最终还是要落到「把 moyu VM 跑起来」或「逆 .so」。
+
+### 本轮唯一的正向产出
+
+签名表归档（上面这张表），以后要调这些 native 不用再猜入参形态。
