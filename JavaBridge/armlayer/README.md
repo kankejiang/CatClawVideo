@@ -1113,3 +1113,29 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 ### 状态
 
 保持 blocked。除非要去逆 .so 里的 NP 装配逻辑，否则没有新的技术路径了。
+
+## 三十九、第三十四轮：想做一个对照实验，被手机拦住了（2026-11-09 21:25）
+
+### 想验证的问题
+
+“detail 返回空”到底是**我们的桌面 JRE 环境缺 NP 运行时**，还是**站点/配置本身的问题**？
+最干净的对照：在真机（真 ART + 真 so + 真 NP 运行时）上用同一个 jar 调一次 detailContent。
+
+### 卡在哪
+
+- 手机已连接（93ea7079 / M2011K2C / Android 14）
+- 装桥 APK 时被 MIUI 拦下：
+
+    adb: failed to install signed.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]
+
+这是 MIUI 的安装限制，需要在手机上手动同意（或用已有的 debug 证书安装），adb 侧绕不过去。
+
+### 需要用户做的事（二选一）
+
+1. 在手机上允许一次 USB 安装（设置 → 开发者选项 → «USB 安装» 打开），我重试安装；
+2. 或者用手机上的 CatClawVideo 应用手动进入任意站点的详情页，我用 logcat 抓壳的日志对照。
+
+### 为什么值得做这个实验
+
+如果真机上 detail 也返回空 → 说明**我们的结论错了**，问题不在 NP 加固，而在站点/配置；
+如果真机上 detail 正常 → 就确认了“缺少 NP 运行时”这个判断，也可以顺便抓到成功路径的日志特征。
