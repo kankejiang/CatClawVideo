@@ -803,3 +803,35 @@ hostEntry 全长 2131 条指令，但只有一个 return-object（@723）：
 只剩最后一类：直接改 FishCrypto.hostEntry 的字节码，把 VM.n(17452,会话) 换成对我们
 自己实现的调用（ASM 级定点 patch，而不是注册）。需要在不破坏栈帧的前提下做替换，
 风险比之前的插桩高。
+
+## 三十、第二十四轮：多个站点能出首页，但列表/详情为空（2026-11-09 20:10）
+
+### 批量测试（同一套开关）
+
+| 站点 | homeContent | 说明 |
+| --- | --- | --- |
+| Bili | 2291B OK | 8 个分类 + filters |
+| HonHon | 454B OK | |
+| Kan360 | 219B OK | 5 个分类 |
+| Guazi | 229B OK | |
+| C919TY | 137B 失败 | |
+| Jianpian | 28B 失败 | |
+| Duboku | 0B 失败 | |
+| FaDai | load 失败 | 发呆服务地址无效（需要 ext） |
+| BanDeng / DengFeng | load 失败 | ext 仅配置 PHP 地址 |
+
+即 ARM 层能同时跑起多个站点，首页元数据（分类、筛选）都是真实的。
+
+### categoryContent：信封正确，列表为空
+
+    Kan360.categoryContent("1") -> {"list":[],"parse":0,"jx":0,"page":1,"pagecount":2,"limit":35,"total":70}
+    Bili.categoryContent("pgc_1") -> {"list":[],"parse":0,"jx":0,"page":1,"pagecount":1,"limit":20,"total":1}
+
+注意 Kan360 的 total:70、pagecount:2 都算出来了，说明分页计算正常，但条目装配为空。
+这与“条目构造走宿主分派（缺 17452）”的判断一致。
+
+### 第二十四轮结论
+
+- ARM 层 + 桌面 JRE 已经能跑起多个站点的首页
+- 列表/详情的“空”不是网络问题（信封里 page/total 都对），而是条目构造路径走不通
+- 阻塞点仍然是那一条：hostEntry 的唯一出口 VM.n(17452, ...) 解析不到
