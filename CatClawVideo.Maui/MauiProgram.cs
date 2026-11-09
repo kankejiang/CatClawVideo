@@ -196,8 +196,12 @@ public static class MauiProgram
         // m3u8 去广告：默认关（与 TVBox HawkConfig.M3U8_PURIFY 一致），设置页可开
         CatClawVideo.Core.Services.M3u8Purifier.Enabled = Preferences.Default.Get("m3u8_purify", false);
         // 轻量 ARM 层（实验性）：设置页开关的结果落到这里，决定是否跳过模拟器。
+        // 只有用户真正拨过开关才用偏好覆盖；没拨过时保持 null，
+        // 这样环境变量 CATCLAW_ARM_BRIDGE=1 仍然有效（排障/脚本化需要）。
         CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled =
-            Preferences.Default.Get("use_local_arm_bridge", false);
+            Preferences.Default.ContainsKey("use_local_arm_bridge")
+                ? Preferences.Default.Get("use_local_arm_bridge", false)
+                : (bool?)null;
         CatClawVideo.Maui.Services.HistoryCap.Load();   // 播放历史条数上限（Data 层不读 Preferences，靠这里回填）
         // DoH：Core 不碰 Preferences，所以这里回填选择并在变化时存回去
         CatClawVideo.Core.Services.Doh.Selector = CatClawVideo.Maui.Services.DohPrefs.Load();
