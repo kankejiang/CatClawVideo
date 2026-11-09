@@ -2352,3 +2352,38 @@ JVM 属性按平台编码解析，Braille 类名会变成问号，所以加了 b
 更可能是**另一个线程**（壳有异步初始化）在别的时机触发了同样的 NPE。
 
 下一步：给 ncall 的异常加上线程名，并把插桩日志按线程分开看。
+
+## 七十三、第六十九轮：按线程分开看，崩溃是 null 一路传到反射里（2026-11-10 07:25）
+
+### 日志分布
+
+    bridge-call      2165 条
+    pool-2-thread-1    93
+    pool-2-thread-2   110
+    android-handler   121
+    pool-2-thread-3    32
+    pool-2-thread-4    24
+
+### bridge-call 线程的最后三条
+
+    反射辅助类 (Object,Object,Object)Object  ← null : null
+    （连续三条都是 null）
+
+也就是说：某个更早的解析返回了 null，这个 null 被一路传进反射辅助类，再拿它去 getDeclaredMethods / invoke，于是 NPE。
+
+而 shell 自己的线程（pool-2 / android-handler）里同样的调用是带真实 Method 的，
+说明正常路径能拿到 Method，只有我们主动调的那个 id（80169）拿不到。
+
+### 可以定稿的结论
+
+1. VM 的懒解析在正常路径上工作（其它线程能拿到 Method 并调用 FishNative.guardLease 等）
+2. 只有少数 id（80169 / 71502 / 17452）在任何类里都解析不出来
+3. 这几个 id 恰好是 ext 解密、hostEntry 分派要用的
+4. 解析失败时没有兜底，null 一路传到反射，异常被吞后表现为返回空
+
+### 为什么这几个 id 特殊
+
+它们对应的目标不是常量/数组，而是方法（需要构造 Method 再 invoke），
+而方法查找依赖目标类在运行时存在，我们的 Android 桩里可能正缺那个方法。
+
+下一步只能把查找失败的名字打出来，需要改辅助类字节码记录筛选条件。

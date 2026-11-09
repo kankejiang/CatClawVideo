@@ -1324,7 +1324,7 @@ public class Server {
                         break;
                     }
                 } catch (java.lang.reflect.InvocationTargetException ite) {
-                    System.err.println("[ncall] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
+                    System.err.println("[ncall@" + Thread.currentThread().getName() + "] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
                     StackTraceElement[] st = ite.getCause() == null ? new StackTraceElement[0] : ite.getCause().getStackTrace();
                     for (int si = 0; si < Math.min(6, st.length); si++)
                         System.err.println("      at " + st[si]);

@@ -144,10 +144,11 @@ public final class ArgLogger {
 
     /** 记录“单对象参数”的实际类型（用于定位壳在反射查找哪个类）。 */
     public static void logObj(String tag, Object o) {
+        String th = Thread.currentThread().getName();
         String c = (o == null) ? "null" : o.getClass().getName();
         String s = String.valueOf(o);
         if (s.length() > 120) s = s.substring(0, 120) + "…";
-        System.err.println("[args] " + tag + " ← " + c + " : " + s);
+        System.err.println("[args@" + th + "] " + tag + " ← " + c + " : " + s);
     }
 
     public static void enter(String tag) {
