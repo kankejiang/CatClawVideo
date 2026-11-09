@@ -1202,3 +1202,35 @@ catclaw.music / catclaw.video 系列）。直接用 adb 操作它：
 1. 装一个 debuggable 的桥 APK（需要在手机上允许 USB 安装）
 2. 或者改用「对比两次运行的 native 调用序列」这种不依赖日志的方式
 3. 或者直接进入 .so 的逆向
+
+## 四十二、第三十七轮：查清了「GUI 开关」到底要做多少事（2026-11-09 21:55）
+
+之前我一直把目标里那句“使 GUI 可选「轻量 ARM 层」后端”当成加一个开关。这轮翻代码后确认：
+**它实际上要实现一个全新的本地后端。**
+
+### 依据
+
+| 位置 | 事实 |
+| --- | --- |
+| CatClawVideo.Core/Providers/SpiderBridgeClient.cs | 桌面端通过 adb 连**外部桥**（模拟器/真机里的 APK），没有本地 Java 进程 |
+| 同一文件 386~411 行 | 明确写着“启动 Android 模拟器 / 等它起来 / adb devices” |
+| CatClawVideo.Maui/Providers/JavaSpiderRuntime.cs | 只有 d8 转换（把 jar 转成 dex 给设备用），没有启动本地 JVM 的代码 |
+| 全局搜 bridge.Server | 除注释外**没有任何地方启动它** ⇒ 我们测试用的 bridge.Server 只是人工跑的 |
+
+也就是说，现在桌面端**根本没有“在 Windows 上直接跑 Java 爬虫”的路径**，
+armlayer 目前只能通过我们手工搭的 bridge.Server 验证。
+
+### 要做成 GUI 可选，需要
+
+1. 在 Windows 上拉起 JVM（bundled JRE + 完整 classpath，含 kotlin-stdlib.jar）
+2. 跑 bridge.Server 并与现有 SpiderBridgeClient 的协议对接（或新增一个本地实现）
+3. 把 4 个闸门开关 + armlayer 的 3 个 -D 参数透传进去
+4. 加设置项与切换逻辑，处理“本地后端失败 → 回退外部桥”
+5. 因为 detail 为空，还得规划“用户点进详情看到空”的兜底（提示/回退到外部桥）
+
+这不是“加个开关”，是**一个后端从零接入**。
+
+### 结论
+
+目标里“GUI 可选”这条，在 detail 打通之前做出来价值很低（用户只能看首页），
+而且工作量远大于最初估计。建议等 detail 能通再做，否则做完也是残废功能。
