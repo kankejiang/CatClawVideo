@@ -1336,6 +1336,7 @@ public class Server {
             nCall(loader);
             fieldDump(loader);
             nullDump(loader);
+            dumpDis(System.getProperty("catclaw.dumpdis", ""));
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
@@ -1437,6 +1438,50 @@ public class Server {
         System.err.println("[nulldump] 类 " + classes + "，静态字段 " + fields + "，其中 null " + nulls);
     }
 
+    /** -Dcatclaw.dumpdis=<类名>：开 JAR 时把该类的调用/字段访问打到 stderr（只用 asm core，排障用）。 */
+    private static void dumpDis(String className) {
+        if (className == null || className.isEmpty()) return;
+        try {
+            java.net.URLClassLoader ucl = (java.net.URLClassLoader) Server.class.getClassLoader();
+            for (java.net.URL u : ucl.getURLs()) {
+                java.io.File f = new java.io.File(u.getFile());
+                if (!f.isFile()) continue;
+                try (java.util.jar.JarFile jar = new java.util.jar.JarFile(f)) {
+                    String entry = className.replace('.', '/') + ".class";
+                    java.util.jar.JarEntry e = jar.getJarEntry(entry);
+                    if (e == null) continue;
+                    byte[] b;
+                    try (java.io.InputStream in = jar.getInputStream(e)) { b = in.readAllBytes(); }
+                    org.objectweb.asm.ClassReader cr = new org.objectweb.asm.ClassReader(b);
+                    cr.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                        @Override public org.objectweb.asm.MethodVisitor visitMethod(int acc, String name,
+                                String desc, String sig, String[] exc) {
+                            System.err.println("[dis] 方法 " + name + desc);
+                            return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                                @Override public void visitMethodInsn(int op, String owner, String n2,
+                                        String d2, boolean itf) {
+                                    System.err.println("[dis]   invoke " + owner + "." + n2 + d2);
+                                }
+                                @Override public void visitFieldInsn(int op, String owner, String n2, String d2) {
+                                    System.err.println("[dis]   field  " + owner + "." + n2);
+                                }
+                                @Override public void visitLdcInsn(Object v) {
+                                    String s = String.valueOf(v);
+                                    if (s.length() > 60) s = s.substring(0, 60) + "…";
+                                    System.err.println("[dis]   ldc    " + s);
+                                }
+                            };
+                        }
+                    }, 0);
+                    System.err.println("[dumpdis] 完成 " + className);
+                    return;
+                }
+            }
+            System.err.println("[dumpdis] 没找到 " + className);
+        } catch (Throwable t) {
+            System.err.println("[dumpdis] 失败: " + t);
+        }
+    }
     /** -Dcatclaw.ncall=<id>[,...]：直接调用 moyu 各类的 n(int)，把结果/异常打出来（排障用）。 */
     private static void nCall(ClassLoader loader) {
         String spec = System.getProperty("catclaw.ncall", "");
