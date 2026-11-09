@@ -1730,3 +1730,34 @@ Libvio 返回的是站点自己的业务提示（要浏览器验证/Cookie），
 1. 查 Libvio 的 Cookie/验证如何配置（ext 187 B，可能就是要填 cookie 的地方）
 2. 或换无需验证且稳定的源（如 Bili 的 API）
 3. 把这次的样本矩阵补进冒烟测试，避免回归
+
+## 五十六、第五十二轮：站点普遍要 Cookie，这是当前唯一障碍（2026-11-10 00:55）
+
+### 又扫了 8 个站点（都带真实 ext）
+
+| 站点 | 结果 |
+| --- | --- |
+| NiuLai | load 失败：ext requires only ph... |
+| HuangYou | load 失败：晃悠 PHP 桥地址无效 |
+| GuangYa / Duboku | home 0 B |
+| Jianpian / Kan360 | home 只有 28 B / 219 B（无 list） |
+| Gying | home 333 B，条目是 gying_set_cookie，站点要求先过 Cookie |
+| Libvio | home 7562 B 真实条目，detail 时有时无（375 B 要 Cookie / 230 B 空壳） |
+
+### 归纳
+
+- 管线是通的：home 能出真实条目、detail 能发请求收页面
+- 障碍是反爬/登录态：libvio_cookie、gying_set_cookie、404、维护中
+- 真机上这些站点之所以能用，是因为应用里存了 Cookie（壳的 config.db，
+  见 JavaSpiderRuntime 注释：网盘 Cookie 在 /data/cache/sharedb/*）
+
+### 我们这边缺的是「Cookie 注入」
+
+桌面 JRE 侧目前是空数据目录，壳的 config.db 里没有任何站点 Cookie，
+所以凡是需要登录态/反爬校验的站点都会返回「要 Cookie」。
+
+### 下一步
+
+1. 找到壳从 config.db 读 Cookie 的键名，直接把 Cookie 写进去（真机上可导出对照）
+2. 或找一个完全不需要 Cookie 的站点验证（如公开 API 类）
+3. 把「站点是否需要 Cookie」做成冒烟测试的一个维度，避免误判为环境问题
