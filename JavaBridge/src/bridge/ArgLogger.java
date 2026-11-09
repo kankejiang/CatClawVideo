@@ -112,6 +112,29 @@ public final class ArgLogger {
                     }
                     final boolean secondObj = desc.startsWith("(ILjava/lang/Object;")
                             || desc.startsWith("(ILjava/lang/String;");
+                    if (wants2(cls[0] == null ? "" : cls[0].replace('/', '.'))
+                            && desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;")) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(tag);
+                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
+                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 1 : 2);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                        "log2", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+                            }
+                            @Override public void visitInsn(int op) {
+                                if (op == Opcodes.IRETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag);
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRetInt", "(Ljava/lang/String;I)V", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
                     // 单对象参数的第一个参数：用于定位「壳在反射查找哪个类」
                     final boolean firstObj = desc.length() > 2 && desc.charAt(1) == 'L'
                             && !desc.startsWith("(Ljava/lang/Throwable;");
@@ -147,27 +170,6 @@ public final class ArgLogger {
                                 super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
-                            }
-                        };
-                    }
-                    if (wants2(cls[0] == null ? "" : cls[0].replace('/', '.'))
-                            && desc.startsWith("(Ljava/lang/Object;Ljava/lang/Object;")) {
-                        return new MethodVisitor(Opcodes.ASM9, mv) {
-                            @Override public void visitCode() {
-                                super.visitCode();
-                                super.visitLdcInsn(tag);
-                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
-                                super.visitVarInsn(Opcodes.ALOAD, isStatic ? 1 : 2);
-                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
-                                        "log2", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", false);
-                            }
-                            @Override public void visitInsn(int op) {
-                                if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) {
-                                    super.visitLdcInsn(tag);
-                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
-                                            "enter", "(Ljava/lang/String;)V", false);
-                                }
-                                super.visitInsn(op);
                             }
                         };
                     }
@@ -301,6 +303,10 @@ public final class ArgLogger {
     }
 
     /** 记录 5 个对象参数（方法查找器就是这形态）。 */
+    public static void logRetInt(String tag, int v) {
+        System.err.println("[cmp-ret] " + tag + " = " + v);
+    }
+
     public static void log2(String tag, Object a, Object b) {
         System.err.println("[cmp] " + tag + " | " + a + " | " + b);
     }
