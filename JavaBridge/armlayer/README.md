@@ -1139,3 +1139,44 @@ detailContent / playerContent 仍然是 0B（宿主分派缺 17452），所以�
 
 如果真机上 detail 也返回空 → 说明**我们的结论错了**，问题不在 NP 加固，而在站点/配置；
 如果真机上 detail 正常 → 就确认了“缺少 NP 运行时”这个判断，也可以顺便抓到成功路径的日志特征。
+
+## 四十、第三十五轮：真机对照实验成功，结论被证实（2026-11-09 21:35）
+
+### 做法（不需要装任何东西）
+
+手机上本来就装着 CatClawVideo 0.3.1，它进程内跑壳（未装桥 APK，pm list packages 里只有
+catclaw.music / catclaw.video 系列）。直接用 adb 操作它：
+
+    adb shell am start -n com.catclaw.video/crc648f9e6f805b7e84bf.MainActivity
+    adb shell uiautomator dump  -> 解析 UI 树 -> adb shell input tap <海报坐标>
+    adb shell uiautomator dump  （第二次）
+
+### 结果：真机上详情页正常打开
+
+第二次 UI dump 的内容：
+
+    双妻之劫                              标题
+    切换线路 / 夸克原画#0101 / （5）
+    选集
+    夸克原画#0101
+    1  [3.60GB] The.Vile.2026.1080p.中英字幕.mp4   真实剧集与文件名
+
+即：同一个 jar、同一批站点，在真机 ART 上 detailContent 完全正常。
+
+### 这条证据的意义
+
+之前 33 轮的推理链是“detail 空，因为缺 NP 运行时”，但那个前提一直没被独立验证。
+现在有了对照组：
+
+| 环境 | 壳的 Java | NP 运行时 | detailContent |
+| --- | --- | --- | --- |
+| 真机 Android 14（同一 jar） | 有 | 有（native 还原 z1.c） | 正常出数据 |
+| 桌面 JRE + ARM 层（同一 jar） | 有 | 无 | 空 |
+
+即“缺少 NP 运行时”这个判断成立，不是站点或配置的问题。
+同时证明我们的 ARM 层在“执行 native”这件事上是对的，差的是那段 Java 侧装配。
+
+### 顺带得到的情报
+
+真机可用的站点之一是「玩偶 4K」，详情页能列出真实夸克资源与文件名。
+后续若要继续，可以拿这个站点作为“成功基线”，对比它在两个环境里的日志差异。
