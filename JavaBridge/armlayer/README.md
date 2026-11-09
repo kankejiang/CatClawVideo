@@ -1517,3 +1517,40 @@ boot guard 的“就绪”到底由什么触发，现在是最好的线索：
 [72] 那个 new merge.A.z1(0).run() 就是被 NP 加固抽掉 c() 的任务（第 16 轮发现）。
 它很可能是把处理器装配进 VM 注册表的那一步，我们只能把 c() 改成空实现，
 所以这一步永远做不完整。
+
+## 五十、第四十五/四十六轮：发现每个站点都有「纯 Java 兜底」！（2026-11-09 23:40）
+
+### Wogg.detailContent 只有 22 条指令
+
+    [ 7] 解码操作名（"detailContent"）
+    [10] o = FishCrypto.beginHostEntry(this, op)
+    [12] if (o != null)
+    [13]     return o;                        ← 宿主路径成功就直接返回
+    [14] r = this.$host$6c1ebb3cb60973b4(list) ← ★ 否则走**原来的 Java 实现**
+    [17] FishCrypto.endHostEntry(null)
+    [18] return r;
+
+也就是说：**宿主入口只是“优先路径”，拿不到时会回退到站点自己的 Java 实现。**
+
+这条彻底推翻了我第 39 轮的结论（“82 个站点全部依赖宿主、所以 detail 必然空”）。
+真实情况是：宿主拿不到 → 走 Java → 真机上这条路能跑通（所以应用里 detail 正常）。
+
+### 我们的 JRE 也确实走了 Java 兜底
+
+用 -Dcatclaw.logmethods=com.github.catvod.spider.Wogg 跟踪 detail，调用序列：
+
+    Wogg.detailContent
+      -> Wogg.$host$6c1ebb3cb60973b4
+         -> Wogg.i()                取配置 HashMap
+         -> Wogg.h(String)          取页面
+         -> Wogg.j(g, String) ×4    解析
+    -> 返回 229 B 的空壳（vod_id 是入参的 JSON 字符串）
+
+所以 Java 兜底**跑了**，但中途失败（页面没取到/解析失败），最后返回了兜底对象。
+
+### 下一步（明确）
+
+不再纠结宿主入口，而是查 **Wogg.h(String) 为什么取不到页面**：
+- 是不是走了壳内部的 HTTP 客户端（可能需要 Init 里的代理/UA 配置）
+- 是不是站点需要特定的 Referer/Cookie（ext 里可能有）
+- 或者在 Java 侧用我们自己的 HTTP 拉一次同样 URL 做对照
