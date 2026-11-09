@@ -3005,3 +3005,34 @@ NiuLai 仍然报 ext 格式错。
 - `n(int)` 在这套环境里对某些 id 返回 null（该类里 17/1680 次）
 - 补成 FALSE 后不再 NPE，链路继续，但解出来的内容开头不是 `{`
 - 下一步：看 `FishCrypto.g` 到底返回了什么（需要给 `g` 单独加返回日志）
+
+## 九十一、第八十九轮：确认 g() 抛异常、失败点确实变了（但还没解开）（2026-11-10 05:45）
+
+### 这轮看到的
+
+带 `-Dcatclaw.nullbool` 再跑，日志里能看到 ext 被送进解密：
+
+    [args@bridge-call] FishCrypto.g(Ljava/lang/String;)Ljava/lang/String;
+        ← String : Ab6RU4ow2BTC3y169gXHkoGyOzagKI89ks…
+
+但**没有任何 `ret@…FishCrypto.g = …` 行** ⇒ `g()` 没有正常返回，是抛异常出去的。
+
+而 load 的失败信息从
+
+    IOException: NiuLai ext requires only php and site
+
+变成了
+
+    JSONException: A JSONObject text must begin with '{' at 1 [character 2 line 1]
+
+### 怎么解读（保持谨慎）
+
+- 「失败点变了」是事实：NPE 不再发生，流程走进了 JSON 解析
+- 但 JSONException 在**旧日志里也出现过**（老包、d2j stub 时期），所以它可能是**并行的后台任务**报的，
+  不能直接等同于“ext 解密成功了”
+- 目前能确定的只有：`g()` 仍在抛异常，且解析阶段拿到的文本不是 JSON 对象
+
+### 下一步（明确）
+
+给 `FishCrypto.g` 单独加返回/异常日志（现在 trace.prefix 抓不到它），
+看它到底抛什么、返回什么。**不要再靠推断**。
