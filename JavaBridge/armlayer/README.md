@@ -692,3 +692,43 @@ hostEntry 全长 2131 条指令，但只有一个 return-object（@723）：
 
 阻塞点收敛成一句话：VM 注册表缺 17452，而装配它的代码在 NP 加固的 native 侧。
 这与第 17 到 19 轮的结论一致，且现在有了最直接的证据（唯一 return 就是查 17452）。
+
+## 二十七、第二十一轮：最小开关集 + native 侧不再有隐藏登记（2026-11-09 19:45）
+
+### 把“钉所有 FishCrypto 布尔”收窄了
+
+逐组对照（每组都带 N1#q=1、N1#C、z1#c）：
+
+| 组合 | home | detail |
+| --- | --- | --- |
+| n + k | 145B（占位） | 0B |
+| n + l | 145B | 0B |
+| k + l | 145B | 0B |
+| n + k + l | 145B | 0B |
+| **businessReady + k + l + n** | **7401B 真实数据** | 0B |
+| + hostAllowed | 7401B | 0B |
+
+⇒ 最小必要集是 **businessReady、k、l、n**（hostAllowed 不需要，之前是白钉的）。
+风险更小，行为也更接近壳原本的意图。
+
+### 预加载全部类也没用
+
+-Dcatclaw.preload=1（加载 1618 个类，失败 7）→ home 正常，detail 仍 0B。
+⇒ VM 注册表**不会**因为类加载而被填满。
+
+### native 侧到底向 Java 要了什么（加了 JNI 查找日志）
+
+    FindClass(com/github/catvod/spider/Init)
+    GetMethodID(getFilesDir()Ljava/io/File;)
+
+整个运行过程**只有这两次** JNI 查找，没有任何“注册处理器”的回调。
+⇒ native 不做 Java 侧登记，注册表只能由 Java 侧的 NP 桩（z1.c）负责 —— 而它的实现在 .so 里。
+
+### 顺带读了 FishCrypto.r()
+
+[r] 也是查 id 17452，拿不到就走 businessReady() 分支并置一个 AtomicBoolean。
+它不是注册函数，是“标记业务就绪”的例程。
+
+### 结论
+
+阻塞点仍是：**VM 注册表缺 17452**，且已排除“类加载会补”、“native 会补”两条路。

@@ -810,6 +810,29 @@ public class Server {
 
 
 
+
+    /** -Dcatclaw.preload=1：把 jar 里所有类都加载一遍（排障：看 VM 注册表是否会因此被填满）。 */
+    private static void preloadAll(ClassLoader loader, java.net.URLClassLoader ucl) {
+        if (!"1".equals(System.getProperty("catclaw.preload", ""))) return;
+        int ok = 0, fail = 0;
+        for (java.net.URL url : ucl.getURLs()) {
+            try {
+                java.io.File f = new java.io.File(url.getFile());
+                if (!f.isFile()) continue;
+                try (java.util.jar.JarFile jar = new java.util.jar.JarFile(f)) {
+                    java.util.Enumeration<java.util.jar.JarEntry> en = jar.entries();
+                    while (en.hasMoreElements()) {
+                        String name = en.nextElement().getName();
+                        if (!name.endsWith(".class")) continue;
+                        String cls = name.substring(0, name.length() - 6).replace('/', '.');
+                        try { Class.forName(cls, false, loader); ok++; } catch (Throwable t) { fail++; }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        System.err.println("[preload] 加载 " + ok + " 个类，失败 " + fail);
+    }
+
     /** -Dcatclaw.setall=&lt;包前缀&gt;：把该包下**所有类**的 static boolean 置真（大范围排障）。 */
     private static void setAllBooleans(ClassLoader loader, java.net.URLClassLoader ucl) {
         String prefix = System.getProperty("catclaw.setall", "");
@@ -1075,6 +1098,7 @@ public class Server {
             // ★ 强制设置壳的静态字段（排障/最后手段）：VM 里的"就绪标志"其实是静态字段，
             //   例如 FishCrypto.a（hostAllowed 直接返回它）。-Dcatclaw.setfields=类#字段=1,...
             applyFieldOverrides(loader);
+            preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
             return "loaded";

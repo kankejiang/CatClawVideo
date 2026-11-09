@@ -160,7 +160,11 @@ static jint impl_UnregisterNatives(JNIEnv* e, jclass cls) { (void)e; (void)cls; 
 
 /* ── 杂项 ── */
 static jint impl_GetVersion(JNIEnv* e) { (void)e; return JNI_VERSION_1_6; }
-static jclass impl_FindClass(JNIEnv* e, const char* name) { (void)e; (void)name; return (jclass)0x1; }
+static jclass impl_FindClass(JNIEnv* e, const char* name) {
+    (void)e;
+    LOGF("[jnihost] FindClass(%s)\n", name ? name : "?");
+    return (jclass)0x1;
+}
 static jclass impl_GetObjectClass(JNIEnv* e, jobject o) { (void)e; (void)o; return (jclass)0x1; }
 static jobject impl_NewGlobalRef(JNIEnv* e, jobject o) { (void)e; return o; }
 static void impl_DeleteGlobalRef(JNIEnv* e, jobject o) { (void)e; (void)o; }
@@ -184,6 +188,8 @@ static jint impl_GetJavaVM(JNIEnv* e, JavaVM** vm) { (void)e; if (vm) *vm = g_vm
 static jint impl_MonitorEnter(JNIEnv* e, jobject o) { (void)e; (void)o; return 0; }
 static jint impl_MonitorExit(JNIEnv* e, jobject o) { (void)e; (void)o; return 0; }
 static jmethodID impl_GetMethodID(JNIEnv* e, jclass c, const char* n, const char* s) {
+    (void)e; (void)c;
+    LOGF("[jnihost] GetMethodID(%s%s)\n", n ? n : "?", s ? s : "?");
     (void)e; (void)c;
     snprintf(g_lastInstId, sizeof(g_lastInstId), "%s%s", n ? n : "?", s ? s : "?");
     return (jmethodID)0x1;
