@@ -2976,3 +2976,32 @@ NiuLai 仍然报 ext 格式错。
 - 但**壳在装载时压根没调用 hostApply**，它走的是 `guardLease`（21 次）和 `call`（60 次）
 - `hostStatus` 为 null 这一点很可疑，但直接替换它并不能解决 ext 解密
 - ext 解密失败仍是最具体的失败点（ART 上能解、JRE 上不能）
+
+## 九十、第八十八轮：定位到真正的空指针，并让失败点往前挪了一步（2026-11-10 05:20）
+
+### 真正的 NPE 找到了
+
+开 `-Dcatclaw.trace.prefix=com.github.catvod.spider.FishCrypto` 抓异常，拿到完整消息：
+
+    [Init] async task failed: NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()"
+        because the return value of "moyu.fucking.۠ۧۦۡ.n(int)" is null
+
+即：壳调用 `۠ۧۦۡ.n(int)` 拿到 null 后直接 `.booleanValue()` → NPE → **整条初始化链路中断**。
+
+（之前我一直在追“Method 是 null”，其实真正致命的是**返回值是 null**。）
+
+### 对症下药：把 null 换成 Boolean.FALSE
+
+新增字节码项 `-Dcatclaw.nullbool=<类名>`：目标类的引用型返回若为 null，就地换成 `Boolean.FALSE`。
+
+    原效果：load=False  IOException: NiuLai ext requires only php and site
+    改之后：load=False  JSONException: A JSONObject text must begin with '{' at 1 [character 2
+
+**失败点变了**——说明初始化确实往前走了，ext 也被解出了东西（只是还不是 JSON）。
+这是 88 轮以来第一次把 ext 解密的错误**推动**了。
+
+### 当前状态
+
+- `n(int)` 在这套环境里对某些 id 返回 null（该类里 17/1680 次）
+- 补成 FALSE 后不再 NPE，链路继续，但解出来的内容开头不是 `{`
+- 下一步：看 `FishCrypto.g` 到底返回了什么（需要给 `g` 单独加返回日志）

@@ -22,6 +22,11 @@ public final class ArgLogger {
     private static final String PREFIX = decode(System.getProperty("catclaw.logargs", ""));
     private static final String METHODS = decode(System.getProperty("catclaw.logmethods", ""));
     private static final String RET = decode(System.getProperty("catclaw.logret", ""));
+    /** -Dcatclaw.nullbool=<类名>：该类的引用型返回若为 null，改成 Boolean.FALSE（壳把 n(int) 当布尔用）。 */
+    private static final String NULLBOOL = decode(System.getProperty("catclaw.nullbool", ""));
+    public static boolean wantsNullBool(String className) {
+        return !NULLBOOL.isEmpty() && className.startsWith(NULLBOOL);
+    }
     public static boolean wantsRet(String className) { return !RET.isEmpty() && className.startsWith(RET); }
 
     /** 类名里有非 ASCII 字符时用 b64:<base64(UTF-8)> 传，避免 JVM 属性的平台编码破坏。 */
@@ -35,7 +40,9 @@ public final class ArgLogger {
         return v;
     }
 
-    public static boolean enabled() { return !PREFIX.isEmpty() || !METHODS.isEmpty() || !RET.isEmpty(); }
+    public static boolean enabled() {
+        return !PREFIX.isEmpty() || !METHODS.isEmpty() || !RET.isEmpty() || !NULLBOOL.isEmpty();
+    }
 
     /** 只打方法名的模式（-Dcatclaw.logmethods）：完全不碰栈，最安全。 */
     public static boolean wantsMethods(String className) {
@@ -43,7 +50,8 @@ public final class ArgLogger {
     }
 
     public static boolean wants(String className) {
-        return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className) || wantsRet(className);
+        return (!PREFIX.isEmpty() && className.startsWith(PREFIX)) || wantsMethods(className)
+                || wantsRet(className) || wantsNullBool(className);
     }
 
     public static byte[] patch(byte[] bytes) {
@@ -121,6 +129,25 @@ public final class ArgLogger {
                                 super.visitVarInsn(Opcodes.ALOAD, isStatic ? 0 : 1);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                         "bridge/ArgLogger", "logObj", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                            }
+                        };
+                    }
+                    if (wantsNullBool(cls[0] == null ? "" : cls[0].replace('/', '.'))) {
+                        // 返回值是引用型且为 null 时，换成 Boolean.FALSE。
+                        // 背景：壳调用 moyu 的 n(int) 后直接 .booleanValue()，
+                        // 一旦解析不出就 NPE，把整条初始化链路打断。
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    org.objectweb.asm.Label keep = new org.objectweb.asm.Label();
+                                    super.visitJumpInsn(Opcodes.IFNONNULL, keep);
+                                    super.visitInsn(Opcodes.POP);
+                                    super.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/Boolean", "FALSE",
+                                            "Ljava/lang/Boolean;");
+                                    super.visitLabel(keep);
+                                }
+                                super.visitInsn(op);
                             }
                         };
                     }
