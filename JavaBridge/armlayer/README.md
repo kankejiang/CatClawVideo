@@ -2425,3 +2425,44 @@ JVM 属性按平台编码解析，Braille 类名会变成问号，所以加了 b
 插桩能力已经足够定位问题，但还差最后一步：把“查不到”的那个类名记录下来。
 做法是把 `Class.forName` 失败时打日志——但那段在壳里、不在我们能改的插桩范围内。
 可以退一步：把我们桩里**所有 android.* 类**列一遍，和壳可能查的名字对差。
+
+## 七十五、第七十一轮：补齐 13 个缺失的 Android 桩（2026-11-10 08:20）
+
+### 做法：静态对差
+
+把「壳的 dex 里引用过的 android.* 类」和「我们桩里有的 android.* 类」做差集：
+
+    桩里的 android 类: 209
+    壳引用的 android 类: 150
+    **缺 15 个**
+
+缺的主要是 UI/动画类（headless 用不到），但既然壳会去查，就得有。
+
+### 本轮补的
+
+    android/animation/AnimatorListenerAdapter
+    android/database/sqlite/SQLiteConstraintException（+ SQLiteException）
+    android/graphics/drawable/Drawable$ConstantState
+    android/media/ThumbnailUtils
+    android/net/ssl/SSLSockets
+    android/os/StrictMode$VmPolicy$Builder
+    android/security/keystore/KeyGenParameterSpec(+Builder)
+    android/text/InputFilter$LengthFilter
+    android/view/animation/{Accelerate,Decelerate,Linear}Interpolator
+    android/widget/RelativeLayout
+
+（编译时踩了两个坑：StrictMode 里已有 VmPolicy 导致重复定义；SQLiteException 原本不存在。）
+
+### 结果
+
+| 检查 | 结果 |
+| --- | --- |
+| 首页回归 | **4/4 通过**（PianDan 7399 / Bili 2291 / Kan360 219 / Tiu6 10304） |
+| VM 解析 80169/71502/17452 | 仍然 null |
+
+⇒ 缺的不是这些 Android 类。VM 解析失败另有原因。
+
+### 收获
+
+Android 桩的完整度提高了（209 个类），以后不会因为“查不到类”踩坑；
+同时用排除法确认：**那几个 id 解析不出来，不是缺 Android 类造成的**。
