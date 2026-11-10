@@ -3822,3 +3822,65 @@ detail 仍然是 0 字节。**置 a=1 不清除 pending。**
 
 两条都失败了。下一步应该换角度：不再猜“哪个标志位”，而是把 `FishCrypto` 里
 记录 pending 的那个方法用调试器断下来，直接看它比较的是哪个值（这次有 bci 就能定位）。
+
+## 一百一十八、第一百二十二轮：**守卫就绪了**——detail 第一次真的去请求站点（2026-11-11 00:45）
+
+### 怎么找到门在哪
+
+让 `SpiderDebug` 对含 `guard`/`pending` 的消息补打调用栈，一把就定位到：
+
+    at com.github.catvod.crawler.SpiderDebug.log(SpiderDebug.java:20)
+    at com.github.catvod.spider.InitOrigin.l(Unknown Source)   ← 就是这里在轮询
+    at com.github.catvod.spider.InitOrigin.h
+    at com.github.catvod.spider.InitOrigin.d → initSafe → Init.init
+
+### 反汇编 InitOrigin.l() 看清判定
+
+    if (!FishCrypto.a) goto 294;                 // a 为假 → 直接 pending
+    if (FishNative.nKilled()) { … return; }
+    if (!FishCrypto.i(1, "…")) {                 // ← 真正的门
+        if (!j) { SpiderDebug.log("<…pending…>"); j = true; postDelayed(this, 1000); }
+        return;
+    }
+    // 通过后：b(); Proxy.init(); N1.A(); c(); i = true; …
+
+**门就是 `FishCrypto.i(int, String)`。**
+
+### 把 `i` 钉成 true
+
+    -Dcatclaw.gates=…,com.github.catvod.spider.FishCrypto#i
+
+    pending 行数: 0        ← 守卫不再 pending
+    InitOrigin 走完真实初始化
+
+### detail 的变化（同一批站点）
+
+| 站点 | 之前 | 现在 |
+| --- | --- | --- |
+| Libvio | 回显占位 | `{"list":[{… 各字段为空 …}]}` |
+| SeedHub | 回显占位 | `{"list":[{"vod_name":"404", …}]}` |
+
+**不再是占位、不再是回显——壳真的去请求了站点**，返回的是站点自己的结果
+（Libvio 需要 Cookie、SeedHub 该 id 已 404）。
+
+### 这意味着什么
+
+1. `boot guard` 是此前 detail 拿不到的直接原因（占位 + 空返回都由它引起）
+2. 绕过它之后，**detail 链路是通的**，剩下的失败是站点级的（Cookie/404/维护）
+3. 这个 gate 是**排障手段**，不是正式修复——正式修复应当让 `i()` 真的返回 true
+   （也就是把守卫准入协议真正走通）
+
+### 补充（同轮稍后）：30 站点详情扫描
+
+带 `FishCrypto#i` 的 gate 扫了 30 个站点：**有真实播放地址的 0 个**。
+（Libvio 需要 Cookie、SeedHub 返回 404、其余多数首页就没有可用的 vod_id。）
+
+### 因此必须更正上一段的乐观说法
+
+「把 `i` 钉成 true」让**流程**走通了，但**不等于守卫真的就绪**：
+
+- 真实 `i()` 通过意味着守卫拿到了凭据/租约，后续请求会带上它们
+- 我们强行 true 只是跳过了判定，守卫本身仍是空壳 → 请求缺凭据 → 站点返回空/Cookie 页
+
+**结论：`i()` 必须真的返回 true，也就是要把守卫准入协议真正走通**，
+这仍然是目标里最初那道题（hostApply）。本轮的价值是把这道题**定位到了唯一一个函数**。

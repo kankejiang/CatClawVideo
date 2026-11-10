@@ -14,7 +14,9 @@ public class SpiderDebug {
         System.err.println("[SpiderDebug] " + msg);
         // 关键诊断（2026-11-08）：壳把异常吞成一句话，栈信息全丢。
         // 这里在日志点补打**当前调用栈**，能直接看到是谁吞的、从哪调来的。
-        if (msg != null && msg.contains("install failed")) {
+        // 2026-11-11：守卫状态类日志也补栈——"boot guard pending" 是 VM 拼出来的字符串，
+        // 静态搜不到，只能靠调用栈反查是谁在轮询。
+        if (msg != null && (msg.contains("install failed") || msg.contains("pending") || msg.contains("guard"))) {
             try { new Throwable("[SpiderDebug 调用栈]").printStackTrace(); } catch (Throwable ignored) { }
         }
     }
