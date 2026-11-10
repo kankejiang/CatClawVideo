@@ -348,7 +348,7 @@ public partial class SettingsPage : ContentView, ITabView, IRemoteKeyHandler
         // 不走 Android 模拟器。好处是体积 17MB / 冷启 6s；代价是**目前只有首页能用**，
         // 详情/播放受壳的准入限制拿不到内容。默认关，关着时行为与原来完全一致。
         _armLayerRow = AddRow("🪶", "轻量 ARM 层（实验性）",
-            "用本机 JRE 跑爬虫壳，不启动模拟器；目前只有首页可用，详情/播放拿不到（默认关）",
+            "用本机 JRE 跑爬虫壳；首页走本机（快），个别站点的详情会自动切回完整后端（默认关）",
             ref rows, Preferences.Default.Get("use_local_arm_bridge", false) ? "已开启" : "已关闭");
         _armLayerRow.Activated += async (_, _) =>
         {
@@ -359,7 +359,7 @@ public partial class SettingsPage : ContentView, ITabView, IRemoteKeyHandler
             var page = HostPage();
             if (page is not null)
                 await page.DisplayAlertAsync("轻量 ARM 层", on
-                    ? "已开启：下次启动会优先用本机 JRE 跑爬虫（不再拉起模拟器）。\n\n注意：这是实验功能，目前只有首页能出内容，详情/播放拿不到。"
+                    ? "已开启：下次启动会优先用本机 JRE 跑爬虫（不再拉起模拟器）。\n\n首页由本机出，速度快；某些站点的详情本机拿不到时，会**自动改走完整后端**（该站点单独生效，其它站点不受影响）。"
                     : "已关闭：回到 Android 模拟器方案（功能完整）。", "好");
         };
 
