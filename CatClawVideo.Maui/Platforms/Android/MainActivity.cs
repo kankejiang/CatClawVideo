@@ -35,6 +35,8 @@ public class MainActivity : MauiAppCompatActivity
         // MAUI 的 AndroidWindow 可能在 OnCreate 之后才真正建立并把 DecorFitsSystemWindows 重置为 true，
         // 导致「启动有空白、导航返回后变全屏」。GlobalLayout 监听在每次真实布局后都再强制一次，覆盖该时机。
         AttachEdgeToEdgeReassert();
+        // 诊断（仅当 files/shell.jar 存在时运行，见 ShellDiag）：回答「真机进程里守卫是否就绪」。
+        ShellDiag.RunIfJarPresent(this);
     }
 
     /// <summary>窗口获得焦点时再强制一次 Edge-to-Edge：MAUI 可能在任意生命周期点
