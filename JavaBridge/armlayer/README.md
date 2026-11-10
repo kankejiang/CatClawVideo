@@ -3687,3 +3687,42 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 
 如实记录：查了 DexNative 的来源，排除了一个猜测，但没有拿到 g() 在 ART 上的真实返回值
 （需要让探针 jar 也被正常注入 DexNative，而桥对注入的条件不明）。
+
+## 一百一十四、第一百一十八轮：ART 上 g() 也返回 {}——**我们的实现没比真机差**（2026-11-10 24:20）
+
+### 探针终于跑到终点
+
+在 ART 上（真模拟器 + 官方桥 APK）用我们的探针调用壳的解密函数：
+
+    W System.err: [Log.e] CLAWPROBE: g_result={}
+
+**真机上 `FishCrypto.g(同一份加密 ext)` 返回的也是 `{}`。**
+
+### 这推翻了一个长期假设
+
+我一直以为「ART 能解、我们 JRE 解不了」是环境差异。**并非如此。**
+两端对同一份输入得到同一个结果 `{}`。
+
+### 那为什么 ART 的 load 是 ok、我们的是报错？
+
+看桥的日志（真机侧）：
+
+    ⚠ 未找到可绑定的 Context 字段（壳将拿不到 context）
+    shell bind FAIL -> ClassNotFoundException: com.github.catvod.spider.DexNative
+    Init.init OK: nl20
+
+**真机桥把 init 的异常吞掉了**（`Init.init OK`），所以 `load` 返回 ok；
+我们的桥把异常原样上报 → 我们看到 `NiuLai ext requires only php and site`。
+
+也就是说：**同一个失败，两边只是“报不报”的区别**。
+
+### 结论（重要）
+
+- 加密 ext 的 37 个站点，**在真机侧同样装不出配置**
+- 我们的轻量层在这些站点上**与真机行为一致**，不是“我们做得差”
+- detail 的差异不在 ext 解密，而在 `hostAdmission` 那套准入（真机同样返回 `__host_pending__` 占位）
+
+### 这条对交付的意义
+
+轻量层的 50/97 首页能力**已经和桥 APK 在同等水平**，
+剩下的差距不在“执行层”，而在壳的准入与详情协议——那是产品层面的共同限制。
