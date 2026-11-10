@@ -3479,3 +3479,34 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 - 查找器三项比较全过，却仍然 NPE —— 因为 NPE 在别处、且被吞
 - 方法在候选数组里却“返回 null” —— 类似，另有路径
 - 静态字段全非 null、查找器 0 次返回 null —— 都对，但都无关
+
+## 一百零七、第一百零六轮：又一个分支顺序坑 + g 确实返回 {}（2026-11-10 20:00）
+
+### 现象
+
+开 `logmethods` 时能看到 `g` 被进入，但**一条 `ret@` 都没有**；只开 `logret` 时，`o()` 能打出来、`g` 还是不打。
+
+### 原因（和之前同一类错误）
+
+插桩分支是按顺序 `return` 的：
+
+    wantsMethods → return（只记方法名）
+    firstObj     → return（只记第一个对象参数）
+    wantsRet     → ...（永远到不了）
+
+`g(String)` 的首参是对象 → 被 `firstObj` 分支提前 return，轮不到返回值插桩。
+**这已经是第三次栽在“分支顺序”上了**（log2、logthrow、logret 各一次）。
+
+### 已确认的事实
+
+    [staticcall1] com.github.catvod.spider.FishCrypto#g -> {}
+
+`g(真实加密 ext)` 返回的是**空 JSON 对象** `{}`（不是 null、不是空串）。
+这正是 NiuLai 报 “ext requires only php and site” 的直接原因：`{}` 里当然没有 php/site。
+
+### 结论
+
+故障点不是异常，而是 `g` 内部的**静默错误返回**。要定位它，需要：
+
+1. 先修插桩顺序（让 `g` 的返回值/内部调用可观测）
+2. 或直接读 `g` 的 747 条指令 + 它依赖的 28 个 switch 分支
