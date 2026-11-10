@@ -4311,3 +4311,26 @@ ART 的返回原文：
 上一段“产品自己跑同一份 jar，首页也只是占位”的标题**下得太早**，保留在这里作为记录，但结论按这条更正。
 要真的回答“产品能不能”，必须触发 App 自己的站点加载（需要配订阅源 / 走 UI），
 或者把 `Proxy.init` 等宿主准备补进诊断。
+
+### 补充（第一百五十五轮）：把宿主准备补齐后再测，结果不变
+
+在诊断里补了桌面桥做过的那两步：
+
+    Init.replaceCloudDiskNames()   → NoSuchMethodException（这份 jar 没有）
+    Init.startGoProxy(Context)     → NoSuchMethodException（这份 jar 没有）
+
+也就是说这两步在这个壳版本上不存在。修好 detailContent 的反射参数类型后，完整结果：
+
+    site init OK
+    home   len=160  hostAdmission=pending … vod_name=爬虫组件加载失败
+    detail len=160  hostAdmission=pending … vod_name=爬虫组件加载失败
+
+壳自己说“爬虫组件加载失败”。
+
+### 三种可能（不一一把话说死）
+
+1. App 正常路径里有我们还没复刻的一步（比如组件安装/校验），补上就能出数据
+2. 这份 jar 在别的宿主上也这样（那就是 jar 自身问题）
+3. 产品平时用的不是这类站点
+
+在能触发 App 自己的站点加载之前，这三种分不出来。本轮不再下结论。

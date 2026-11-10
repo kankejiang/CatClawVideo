@@ -62,6 +62,22 @@ internal static class ShellDiag
                 }
                 catch (Throwable t) { Log.Error(Tag, "Init.init FAIL: " + t); }
 
+
+                // 补齐桌面桥做过、App 正常运行时也会做的宿主准备（第 155 轮补）
+                try
+                {
+                    init.GetMethod("replaceCloudDiskNames").Invoke(null, System.Array.Empty<Java.Lang.Object>());
+                    Log.Error(Tag, "replaceCloudDiskNames OK");
+                }
+                catch (Throwable t) { Log.Error(Tag, "replaceCloudDiskNames FAIL: " + t); }
+                try
+                {
+                    init.GetMethod("startGoProxy", Java.Lang.Class.FromType(typeof(Context)))
+                        .Invoke(null, new Java.Lang.Object[] { ctx });
+                    Log.Error(Tag, "startGoProxy OK");
+                }
+                catch (Throwable t) { Log.Error(Tag, "startGoProxy FAIL: " + t); }
+
                 var fc = loader.LoadClass("com.github.catvod.spider.FishCrypto");
                 try
                 {
@@ -131,7 +147,7 @@ internal static class ShellDiag
                     {
                         try
                         {
-                            var dm = sp.GetMethod("detailContent", Java.Lang.Class.FromType(typeof(Java.Util.List)));
+                            var dm = sp.GetMethod("detailContent", Java.Lang.Class.ForName("java.util.List"));
                             var ids = new Java.Util.ArrayList();
                             ids.Add(vid);
                             var r = dm.Invoke(inst, new Java.Lang.Object[] { ids });
