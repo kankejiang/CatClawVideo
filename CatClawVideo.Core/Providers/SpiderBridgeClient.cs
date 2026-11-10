@@ -199,8 +199,7 @@ public static class SpiderBridgeClient
     public static bool ShouldRoute(VodSiteInfo site) =>
         site.Type == 3
         && !string.IsNullOrEmpty(site.Api)
-        && site.Api.StartsWith("csp_", StringComparison.OrdinalIgnoreCase)
-        && !_needsFullBackend.ContainsKey(site.Key);
+        && site.Api.StartsWith("csp_", StringComparison.OrdinalIgnoreCase);
 
     // ─────────────── adb / 模拟器 引导 ───────────────
 
@@ -1293,19 +1292,20 @@ public static class SpiderBridgeClient
 
     /// <summary>把桌面桥的参数形态规整成 bridge APK 那边的形态（见各处注释）。</summary>
     /// <summary>详情/播放"看着成功但其实没有内容"的三种形态，命中即判定该站点需要完整后端。</summary>
-    private static void CheckNeedsFullBackend(VodSiteInfo site, string method, string result)
+    private static bool CheckNeedsFullBackend(VodSiteInfo site, string method, string result)
     {
-        if (method is not ("detailContent" or "playerContent")) return;
-        if (string.IsNullOrWhiteSpace(result)) { MarkSiteNeedsFullBackend(site, "返回为空"); return; }
-        if (result.Contains("__host_pending__", StringComparison.Ordinal)) { MarkSiteNeedsFullBackend(site, "壳返回准入占位"); return; }
+        if (method is not ("detailContent" or "playerContent")) return false;
+        if (string.IsNullOrWhiteSpace(result)) { MarkSiteNeedsFullBackend(site, "返回为空"); return true; }
+        if (result.Contains("__host_pending__", StringComparison.Ordinal)) { MarkSiteNeedsFullBackend(site, "壳返回准入占位"); return true; }
         try
         {
             var node = JsonNode.Parse(result);
             var first = node?["list"]?.AsArray()?.FirstOrDefault();
             var play = first?["vod_play_url"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(play)) MarkSiteNeedsFullBackend(site, "没有播放地址");
+            if (string.IsNullOrEmpty(play)) { MarkSiteNeedsFullBackend(site, "没有播放地址"); return true; }
         }
         catch { /* 不是 JSON 就交给调用方处理，不在这里判失败 */ }
+        return false;
     }
 
     private static string[] NormalizeArgs(string method, JsonArray args)
@@ -1399,6 +1399,11 @@ public static class SpiderBridgeClient
 
     public static async Task<string?> TryCallAsync(VodSiteInfo site, string method, JsonArray args, CancellationToken ct)
     {
+        // 只排除"这个站点的详情/播放"，首页仍走轻量层 —— 首页是我们最快的那条路，不该为详情让路。
+        if (LocalArmBridge.Enabled
+            && method is ("detailContent" or "playerContent")
+            && _needsFullBackend.ContainsKey(site.Key))
+            return null;
         if (!ShouldRoute(site))
         {
             // 诊断：凡是 csp_ 源但没被路由的，留一行说明为什么（Type/Api 形态不匹配）
@@ -1472,7 +1477,9 @@ public static class SpiderBridgeClient
             // ★ 混合模式的判定点（2026-11-11）：轻量层对详情/播放给不出真实内容时，
             //   把站点标记出来，后续调用改走完整后端 —— 见 混合模式设计.md。
             //   判定放在这里而不是调用方，是因为只有这里同时知道"方法名"和"原始返回"。
-            if (LocalArmBridge.Enabled) CheckNeedsFullBackend(site, method, result);
+            // ★ 命中就把本次结果**丢掉**（返回 null），让调用方在**这一次请求里**直接走完整后端，
+            //   而不是先给用户一个空详情、等下一次才回落（否则用户第一次点详情永远是空的）。
+            if (LocalArmBridge.Enabled && CheckNeedsFullBackend(site, method, result)) return null;
             return result;
         }
         catch (Exception ex)
