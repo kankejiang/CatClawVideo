@@ -3407,3 +3407,39 @@ JVM 支持 JDWP，可以直接挂调试器：
 
 这样就不用猜哪条日志对应哪次调用了。
 （注意：类名是盲文，jdb 命令行可能要用 b64 / 转义，先在 jdb 里 `classes` 找名字。）
+
+## 一百零五、第一百零四轮：调试器挂上了，拿到 bci 级现场（2026-11-10 19:20）
+
+### 怎么挂的（踩了三步）
+
+1. 自带 JRE 里**没有 jdb** → 用 JDK 的 `jdb.exe`
+2. `jdb -attach localhost:5005` 在 Windows 上默认走**共享内存**，连不上 →
+   必须写全连接器：`-connect com.sun.jdi.SocketAttach:hostname=localhost,port=5007`
+3. 目标 JVM 启动加 `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5007`
+
+### 抓到的现场（catch NullPointerException）
+
+    NullPointerException 抛出位置: com.github.catvod.spider.merge.A.t1.c(), 行=-1 bci=407
+
+    栈（自内向外）:
+      moyu.fucking.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠
+      moyu.fucking.ۣۤ۟ۨ.ۥۣۥۣ
+      moyu.fucking.۟۠ۡ۟ۥ.n
+      com.github.catvod.spider.merge.A.t1.c      ← 起点
+      A.t1.j ← A.k2.s ← A.k2.p ← A.k2.o ← A.v0.P0
+      InitOrigin.init ← InitOrigin.d ← InitOrigin.initSafe ← Init.init
+      bridge.Server.loadFull
+
+**这次是确定性的：不是 NiuLai 的 ext，而是 `InitOrigin` 初始化时 `A.t1.c()` 里的 VM 派发。**
+（`t1` 就是我早先发现的 KV/Cookie 存储类，一直返回 null 的那条链。）
+
+### 调试器的局限（也记下来）
+
+    [jdb] 没有局部变量信息。请使用 -g 编译以生成变量信息
+
+壳的类**没有调试信息**，`locals` 用不了——只能看栈和 bci，看不到变量值。
+
+### 下一步
+
+`A.t1.c()` 的字节码已经 dump 出来了（反汇编里就是一连串 `moyu...n(id, ...)`），
+bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪个 id 的调用。
