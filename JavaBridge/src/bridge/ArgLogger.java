@@ -91,6 +91,21 @@ public final class ArgLogger {
                     if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) return mv;
                     final String tag = (cls[0] == null ? "?" : cls[0].replace('/', '.')) + "." + name + desc;
                     final boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
+                    if (wantsRet(cls[0] == null ? "" : cls[0].replace('/', '.'))) {
+                        final boolean isStaticR = isStatic;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag);
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
                     // 只在"第一个参数是 int"时打印；带第二个 Object 参数的把值也带上
                     final boolean firstInt = desc.length() > 1 && desc.charAt(1) == 'I';
                     final boolean nameOnly = wantsMethods(cls[0] == null ? "" : cls[0].replace('/', '.'));
@@ -216,21 +231,6 @@ public final class ArgLogger {
                                     super.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/Boolean", "FALSE",
                                             "Ljava/lang/Boolean;");
                                     super.visitLabel(keep);
-                                }
-                                super.visitInsn(op);
-                            }
-                        };
-                    }
-                    if (wantsRet(cls[0] == null ? "" : cls[0].replace('/', '.'))) {
-                        final boolean isStaticR = isStatic;
-                        return new MethodVisitor(Opcodes.ASM9, mv) {
-                            @Override public void visitInsn(int op) {
-                                if (op == Opcodes.ARETURN) {
-                                    super.visitInsn(Opcodes.DUP);
-                                    super.visitLdcInsn(tag);
-                                    super.visitInsn(Opcodes.SWAP);
-                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
-                                            "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
                                 }
                                 super.visitInsn(op);
                             }
