@@ -3965,3 +3965,20 @@ detail 仍然是 0 字节。**置 a=1 不清除 pending。**
 - 门是 `FishCrypto.i(int, String)`，在 mm 环境里恒为 **false**
 - 它不抛异常，就是算出 false
 - 要让它真，得看它内部比较的那几个 VM 调用（现在至少 boolean 返回值能看见了）
+
+### 补充（第一百二十六轮）：`hostStatus` 不是原因
+
+想试“`i()` 内部可能在读 `hostStatus()`”这条假设：
+
+    -Darmlayer.status=auto      # 把 hostStatus 的返回值换成 defCfg（570B JSON）
+    -Dcatclaw.logret=…FishCrypto
+
+    i() 返回记录条数: 19
+         19  0
+
+**仍然是 19 次全 false。** `hostStatus` 换成合法 JSON 并不能让 `i()` 变真。
+
+### 另外
+
+试过对单个 VM 类 `۠ۧۦۡ` 开返回日志，**0 条记录**——说明这次装载里它根本没被加载，
+也就是 `i()` 走的不是那条路径（不能据此判断它的值）。
