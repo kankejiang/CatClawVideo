@@ -304,11 +304,11 @@ public final class ArgLogger {
 
     /** 记录 5 个对象参数（方法查找器就是这形态）。 */
     public static void logRetInt(String tag, int v) {
-        System.err.println("[cmp-ret] " + tag + " = " + v);
+        System.err.println("[cmp-ret@" + Thread.currentThread().getName() + "] " + tag + " = " + v);
     }
 
     public static void log2(String tag, Object a, Object b) {
-        System.err.println("[cmp] " + tag + " | " + a + " | " + b);
+        System.err.println("[cmp@" + Thread.currentThread().getName() + "] " + tag + " | " + a + " | " + b);
     }
 
     public static void logObj5(String tag, Object a, Object b, Object c, Object d, Object e) {

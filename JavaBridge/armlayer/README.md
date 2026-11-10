@@ -3377,3 +3377,33 @@ NPE 现场那个方法 `⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠(Object,
 ### 这轮同时做的事
 
 用当前代码重新跑一遍全量首页扫描（上一次的 50/97 是较早的配置），结果会更新到 `覆盖统计.md`。
+
+## 一百零四、第一百零三轮：拿到精确调用栈，并决定改用调试器（2026-11-10 18:55）
+
+### 栈（这次是完整的）
+
+    [ncall-stack] moyu.fucking.⁣⁣⁣⁣⁣⁠⁤⁤⁠⁤⁠⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠
+    [ncall-stack] moyu.fucking.ۣۤ۟ۨ.ۥۣۥۣ
+    [ncall-stack] moyu.fucking.۟۠ۡ۟ۥ.n
+    [ncall-stack] java.lang.reflect.Method.invoke
+    [ncall-stack] bridge.Server.nCall
+
+即：`n(80169)` → `ۣۤ۟ۨ.ۥۣۥۣ`（查找并调用）→ `⁠⁣⁤…`（真正的 Method.invoke，参数为 null）。
+
+### 日志相关性的极限
+
+给比较日志加了线程名后，装载线程（bridge-call）最后几条是**正常**的（param1 是真实方法），
+说明 NPE 发生在这些之后、或另一条嵌套路径里。
+**靠日志对齐已经到极限了**——多线程 + 上万条输出，顺序不可靠。
+
+### 改用调试器（下一步）
+
+JVM 支持 JDWP，可以直接挂调试器：
+
+    java -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005 ...
+    jdb -attach 5005
+    stop in moyu.fucking.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠
+    # 命中后看第一个参数是否为 null，再 dump 调用栈与局部变量
+
+这样就不用猜哪条日志对应哪次调用了。
+（注意：类名是盲文，jdb 命令行可能要用 b64 / 转义，先在 jdb 里 `classes` 找名字。）

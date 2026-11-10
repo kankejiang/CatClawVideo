@@ -1552,7 +1552,13 @@ public class Server {
                     tried++;
                     npeCount++;
                     System.err.println("[ncall@" + Thread.currentThread().getName() + "] " + id + " 在 " + cn + " 抛异常: " + ite.getCause());
-                    StackTraceElement[] st = ite.getCause() == null ? new StackTraceElement[0] : ite.getCause().getStackTrace();
+
+                            if (System.getProperty("catclaw.ncall.stack", "").equals("1")) {
+                                Throwable c0 = ite.getCause() != null ? ite.getCause() : ite;
+                                StackTraceElement[] st0 = c0.getStackTrace();
+                                for (int k0 = 0; k0 < Math.min(8, st0.length); k0++)
+                                    System.err.println("[ncall-stack] " + st0[k0]);
+                            }                    StackTraceElement[] st = ite.getCause() == null ? new StackTraceElement[0] : ite.getCause().getStackTrace();
                     for (int si = 0; si < Math.min(6, st.length); si++)
                         System.err.println("      at " + st[si]);
                 } catch (Throwable t) {
