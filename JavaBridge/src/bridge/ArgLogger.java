@@ -74,6 +74,11 @@ public final class ArgLogger {
     public static byte[] patch(byte[] bytes) {
         try {
             ClassReader cr = new ClassReader(bytes);
+            String cn0 = cr.getClassName();
+            if (enabled() && wants(cn0.replace('/', '.'))) {
+                System.err.println("[patch] 命中 " + cn0.replace('/', '.')
+                        + " ret=" + wantsRet(cn0.replace('/', '.')));
+            }
             ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS) {
                 @Override
                 protected String getCommonSuperClass(String a, String b) { return "java/lang/Object"; }
@@ -101,6 +106,14 @@ public final class ArgLogger {
                                     super.visitInsn(Opcodes.SWAP);
                                     super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
                                             "logRet", "(Ljava/lang/String;Ljava/lang/Object;)V", false);
+                                } else if (op == Opcodes.IRETURN) {
+                                    // 第五次插桩顺序/覆盖面修正：原来只记 ARETURN，
+                                    // 于是 boolean/int 返回值（例如 FishCrypto.i 的判定）一直看不见。
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(tag);
+                                    super.visitInsn(Opcodes.SWAP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "bridge/ArgLogger",
+                                            "logRetInt", "(Ljava/lang/String;I)V", false);
                                 }
                                 super.visitInsn(op);
                             }
