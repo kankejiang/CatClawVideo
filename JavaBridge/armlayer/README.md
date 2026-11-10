@@ -4143,3 +4143,35 @@ ART 的返回原文：
 
 “进程内 = 一定能成”这个假设**不成立**。壳对宿主有明确依赖，
 桌面桥现在的做法（补类 + 补丁 + 门面）方向是对的，而且已经比裸 ART 进程跑得远。
+
+### 补充（第一百三十八轮）：ART 进程内的根因抓到了
+
+让宿主打印完整栈，`Init.init` 的真因浮出来：
+
+    Caused by: java.lang.ExceptionInInitializerError
+        at com.github.catvod.spider.InitOrigin.d(Unknown Source:60)
+        at com.github.catvod.spider.InitOrigin.initSafe(Unknown Source:4)
+        at com.github.catvod.spider.Init.initSafe(Unknown Source:14)
+        at com.github.catvod.spider.Init.init(Unknown Source:3)
+    Caused by: java.lang.NullPointerException: Attempt to invoke virtual method
+                'java.lang.Object java.lang.reflect.Method.invoke(…'
+        at moyu.fucking.⁣⁣⁣⁣⁣⁠⁤⁤⁠⁤⁠⁤⁠⁤⁠.⁠⁣⁤⁣⁤⁠⁣⁣⁣⁣⁤⁤⁤⁠⁤⁠(Unknown Source:29)
+        at moyu.fucking.ۣۤ۟ۨ.ۥۣۥۣ(Unknown Source:2)
+        at moyu.fucking.ۥۢ۟ۦ.n(Unknown Source:46)
+        at com.github.catvod.spider.merge.A.m0.<clinit>(Unknown Source:244)
+
+### 这条栈说明什么
+
+1. 失败点在 **`merge.A.m0` 的静态初始化**里
+2. 它通过 VM（`moyu.fucking.*`）做反射调用，而**拿到的 Method 是 null** → `Method.invoke` NPE
+3. 这和桌面侧长期观察到的“VM 查找器返回 null”是**同一类失败**
+
+### 两边的差异（重要）
+
+| | 桌面轻量层 | ART 进程内裸跑 |
+| --- | --- | --- |
+| 失败点 | VM 查找器/判定返回空 | 同样的 m0 静态初始化 NPE |
+| 能不能出首页 | **能**（50/97，PianDan 12500B） | 不能（init 就挂） |
+
+说明桌面桥补的那一层（stub + 补丁）**确实让壳走得更远**，
+而裸进程内并没有天然的“官方环境”优势。
