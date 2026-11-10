@@ -3757,3 +3757,44 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 它 = `VM.n(16924)` → Boolean；往上游追，最可能是 `Init.init(context, …)` 成功 + 守卫准入。
 我们现在 `hostApply(defCfg)` 已经返回 0、`hostAllowed` 为真，但 `E()` 仍 false ——
 说明还有一步没做（很可能与 Context / 守卫状态机有关）。
+
+## 一百一十六、第一百二十轮：找到了占位的来源，也找到了真正的门（2026-11-10 24:55）
+
+### 关键发现：beginHostEntry 就在 FishCrypto 里
+
+    invokestatic  // Method com/github/catvod/spider/FishCrypto.beginHostEntry:
+                  // (Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+
+每个爬虫的 detailContent 第一步就是它；返回非空就直接当结果返回——
+**这就是我们一直看到的“回显”**。
+
+### 把它钉成 null 之后
+
+    -Dcatclaw.gates=...,FishCrypto#beginHostEntry
+
+    load: True（真实 ext）
+    home: 12500 字节
+    detail: 0 字节      ← 占位没了，但真实逻辑也没产出
+
+**这是第一次越过占位、真正走到爬虫自己的 detail 逻辑。**
+
+### 真正的门：boot guard pending
+
+那一次的日志里反复出现：
+
+    [SpiderDebug] [Init] FishCrypto boot guard pending
+
+68 次。即壳的“启动守卫”一直没就绪——这解释了：
+
+- 为什么 N1.E() 恒为 false（两边都是）
+- 为什么 detail 走占位
+- 为什么绕过占位后真实逻辑也返回空
+
+### 试过无效
+
+`-Darmlayer.status=auto`（把 hostStatus 的返回值换成 defCfg）→ 仍然 68 次 pending。
+
+### 下一步
+
+盯 FishCrypto 的守卫状态机：什么条件让它从 pending 变 ready。
+候选：guardLease 的租约、GuardSession（我们自己的实现）、或 hostApply 之外的一次握手。
