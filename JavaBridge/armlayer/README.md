@@ -4111,3 +4111,35 @@ ART 的返回原文：
 
 1. 不能用它当“真机基准”来判断我们的实现好坏
 2. 真正的基准只能是 **App 自身在 Android 上的进程内运行**
+
+## 一百二十二、第一百三十七轮：在真机上做“进程内宿主”，拿到 ART 的真实报错（2026-11-11 01:50）
+
+### 做法
+
+没有 Gradle，直接做了一个最小宿主 APK：
+
+- 从官方桥 APK 里取出 manifest/资源/`.so`，**只替换 `classes.dex`**
+- 我们的 dex 提供 `com.catclaw.bridge.MainActivity`：下载 jar → `DexClassLoader` → `Init.init` → 加载 PianDan → home/detail
+- 用 debug keystore 重签，装到模拟器上跑
+
+（期间踩的坑：`/data/local/tmp` 与应用不可读、`/sdcard` 不可读、python http.server 给 ART 下载会 `unexpected end of stream`，
+最后换成 Node 静态服务才稳定。）
+
+### ART 进程内的真实报错
+
+    找到 Init
+    Init.init FAIL: InvocationTargetException cause=ExceptionInInitializerError
+    site init FAIL: … cause=NoClassDefFoundError: com.github.catvod.spider.merge.A.m0
+    home FAIL: … cause=NullPointerException
+
+### 这条信息的价值
+
+1. **jar 本身是好的**（Init/PianDan 都能加载到），失败发生在**初始化阶段**
+2. `merge.A.m0` 在进程中“找不到”——说明壳依赖的某些类**不是 dex 里直接可用的**（需要宿主/补丁提供）
+3. 我们的桌面桥之所以能拿到 12500B 首页，是因为它**已经补上了这一层**（stub + 补丁）；
+   而 ART 进程内裸跑反而更早失败
+
+### 结论
+
+“进程内 = 一定能成”这个假设**不成立**。壳对宿主有明确依赖，
+桌面桥现在的做法（补类 + 补丁 + 门面）方向是对的，而且已经比裸 ART 进程跑得远。
