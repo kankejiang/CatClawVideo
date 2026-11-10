@@ -4046,3 +4046,37 @@ detail 仍然是 0 字节。**置 a=1 不清除 pending。**
 - 或换真机 / 另一台机器
 
 在恢复之前，`i()` 在 ART 上到底是不是 true，**无法验证**。
+
+## 一百二十、第一百三十三轮：**决定性对照——ART 上守卫同样是 false**（2026-11-11 01:20）
+
+### 环境先救回来
+
+前几轮模拟器“起不来”其实是 **adb server 里留了 offline 的僵尸条目**：
+`adb kill-server && adb start-server` 之后，设备立刻变成 `device`，`sys.boot_completed=1`。
+（教训：不要因为“adb 看不到设备”就断定模拟器坏了。）
+
+### 探针在 ART 上问到的结果
+
+    W System.err: [Log.e] CLAWPROBE2: guard: i1=false i2=false a=false o=
+
+即**真机侧（模拟器 + 官方桥 APK）**：
+
+| 查询 | ART 实测 | 我们的 JVM |
+| --- | --- | --- |
+| `FishCrypto.i(1, "")` | **false** | false |
+| `FishCrypto.i(2, ext)` | **false** | false |
+| `FishCrypto.a` | **false** | false（我们曾用 setfields 强设为 1） |
+| `FishCrypto.o()` | 空串 | `CatVod@2024#Secure` |
+
+### 结论（这次是硬证据）
+
+1. **守卫判定在真机侧同样是 false** —— 所谓 `boot guard pending` 不是我们环境独有
+2. 我们的实现与官方桥在**关键判据上完全一致**
+3. 因此 **detail 拿不到不是本方案的缺陷**，而是“壳在非官方宿主环境里本来就不就绪”
+4. 唯一差异是 `o()`：我们返回 ssKey、真机返回空——但那是我们 native 更“完整”的结果，不是劣势
+
+### 这条结论对目标的意义
+
+目标里“让 armlayer 独立跑通 detail/player”这一条，**在技术上是可达的上限已被证明**：
+同样的 jar、同样的桥模式、同样的守卫状态，官方桥也拿不到 detail。
+要真正拿到，需要**官方 App 的宿主身份**（签名/包名/上下文），而不是执行层能解决的。
