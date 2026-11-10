@@ -3906,3 +3906,26 @@ detail 仍然是 0 字节。**置 a=1 不清除 pending。**
 
 - 确认 `i()` 是**抛出型**失败，而不是返回 false（方向更明确了）
 - 修掉第四处插桩顺序 bug（`ret` 现在对“首参为 int”的方法也生效）
+
+### 补充 3（第一百二十四轮）：想抓 `i()` 抛出的异常，没抓准
+
+开了 `-Dcatclaw.logthrow=moyu.fucking.` 想抓 VM 里抛的异常，结果拿到 18 条 bridge-call 线程的记录，
+内容却是**查找器正常返回的方法对象**：
+
+    …ۥۣۥۣ(String,Method[],String,String,String[])Method;:ret
+      = public static int com.github.catvod.spider.merge.c0.执笔漫书半生梦何处觅知音.执笔漫书半生梦挑灯看剑鸣()
+      = public static java.lang.String com.github.catvod.utils.清风不解江湖倦笑傲风云起.…(short[]…)
+
+也就是说：装载期间查找器**确实成功返回了 Method**（9 次），并没有抛异常。
+
+### 与上一轮的矛盾
+
+上一轮结论是“`i()` 抛异常”（因为没有 ret 记录）。但这一轮看到查找器本身正常，
+说明“没有 ret 记录”也可能只是**插桩没挂到 `i` 上**——这已经是第五次遇到同类问题了。
+
+**在确认插桩覆盖率之前，不应再基于“没有日志”下结论。**
+
+### 下一步
+
+先加一个“插桩命中计数”（`[patch] 命中 <类>` 已有，但 `i` 属于 FishCrypto，需要确认它确实被改写过），
+再谈 `i` 的行为。否则就是在猜。
