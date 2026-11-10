@@ -3798,3 +3798,27 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 
 盯 FishCrypto 的守卫状态机：什么条件让它从 pending 变 ready。
 候选：guardLease 的租约、GuardSession（我们自己的实现）、或 hostApply 之外的一次握手。
+
+## 一百一十七、第一百二十一轮：两条否证（2026-11-11 00:20）
+
+### 试 1：把 FishCrypto.a 置真
+
+    -Dcatclaw.setfields=...,com.github.catvod.spider.FishCrypto#a=1
+
+结果：`boot guard pending` 从 68 次变 74 次（次数不是关键，它只是轮询次数），
+detail 仍然是 0 字节。**置 a=1 不清除 pending。**
+
+### 试 2：在真机侧找同一条日志
+
+模拟器 logcat 里搜 guard + pending/ready：**0 行**。
+（注意：壳用 System.err 输出，可能被 logcat 归到别的 tag，不能据此断定真机没有 pending。）
+
+### 顺带查到的
+
+`boot guard pending` 这个字符串**不在 jar 里**（dex2jar 产物里搜不到），
+说明它由 VM 逐字节拼出来——和壳里其它字符串一样，静态搜不到。
+
+### 本轮没有推进
+
+两条都失败了。下一步应该换角度：不再猜“哪个标志位”，而是把 `FishCrypto` 里
+记录 pending 的那个方法用调试器断下来，直接看它比较的是哪个值（这次有 bci 就能定位）。
