@@ -4175,3 +4175,36 @@ ART 的返回原文：
 
 说明桌面桥补的那一层（stub + 补丁）**确实让壳走得更远**，
 而裸进程内并没有天然的“官方环境”优势。
+
+### 补充（第一百四十轮）：换包名不是钥匙
+
+用 aapt2 重新链了一个包名 com.fongmi.android.tv 的宿主（同一个 dex、同一批 .so），装到模拟器上跑：
+
+    Init.init FAIL:
+      Caused by: ExceptionInInitializerError
+      Caused by: NullPointerException ... Method.invoke(...)
+        at moyu.fucking....
+        at com.github.catvod.spider.merge.A.m0.<clinit>(Unknown Source:244)
+
+**与包名 com.catclaw.bridge 时完全一样。**
+
+### 结论
+
+“守卫检查宿主包名”这个假设**被否证**。失败点在 m0 的静态初始化里的一次 VM 查找（返回 null）。
+
+### 静态看一眼 m0 的 clinit
+
+    0: ldc "7e0a730a730a680a60096f09…"
+    2: invokestatic $d2j$hex$1cd31ca2$decode_S → short[]
+    5: putstatic short
+    8: 取 m0 自己的 ClassLoader
+   14: ldc 95360
+   16: aconst_null
+   17: iconst_0 / anewarray Object
+   21: invokestatic moyu/…n(I,Object,Object[])
+   24: checkcast Long → longValue
+   30: lstore_1
+   31: 常量混淆跳转（1616 ^ 1633 …）
+
+又是常量驱动的状态机，和 FishCrypto.i 同一家族。
+静态读它没有意义，必须动态看那次 n(95360, null, []) 到底返回什么。
