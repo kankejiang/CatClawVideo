@@ -3629,3 +3629,35 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 
 一旦跑通，就能直接回答“ART 上同一个 id 派发到哪、`g()` 返回什么”，
 这是之前所有排查都缺的那块**对照**。
+
+## 一百一十二、第一百一十六轮：ART 探针跑通了，撞到一个关键差异（2026-11-10 23:55）
+
+### 怎么让探针在 ART 上跑起来（踩了四步）
+
+1. 桥的 `load` 会加载 `<className>Guard` —— 所以类名叫 `Probe` 时要提供 `ProbeGuard`
+2. 只给设备路径不行，**桥只认 URL**（会自己下载到 cache）
+3. 塞进去的必须是 **dex**，不能是 .class（否则 `ClassNotFoundException`）
+4. 探针里的 `Log.e` 才能把结果带出来——桥只会回 `InvocationTargetException`（异常消息丢了）
+
+最终可用的组合：`converted2.jar` 的 class + 探针 → `d8` 合成一个 `classes.dex` → 打成 jar → HTTP 喂给桥。
+
+### 跑出来的关键日志
+
+    CB: download jar: http://10.0.2.2:18790/probe-merged.jar
+    CB: loader ready: probe12 jar=… (37ms)
+    CB: shell bind FAIL probe12 -> java.lang.ClassNotFoundException:
+        Didn't find class "com.github.catvod.spider.DexNative"
+    CB: Init.init OK: probe12
+
+**桥期待 jar 里有一个 `com.github.catvod.spider.DexNative` 类**，我们的包里没有 → “shell bind FAIL”。
+
+### 这条为什么重要
+
+桌面侧我们用的是自生成的 `FishNative` 门面；而 Android 桥用的是 `DexNative`。
+两者**可能是同一个角色的两种实现**——如果 `DexNative` 提供的方法集合和我们不同，
+那 `FishCrypto.g()` 在 ART 与 JVM 上行为不同就有了物理解释。
+
+### 下一步
+
+从桥 APK 里把 `DexNative` 抠出来，列出它的方法表，与我们的 `FishNative` 逐条对比。
+（本轮已把 APK 的 dex 导出到 `D:\Code\.apkout`，ardroguard 解析不顺，下一轮换 `d8`/`dexdump` 手段。）
