@@ -1399,11 +1399,6 @@ public static class SpiderBridgeClient
 
     public static async Task<string?> TryCallAsync(VodSiteInfo site, string method, JsonArray args, CancellationToken ct)
     {
-        // 只排除"这个站点的详情/播放"，首页仍走轻量层 —— 首页是我们最快的那条路，不该为详情让路。
-        if (LocalArmBridge.Enabled
-            && method is ("detailContent" or "playerContent")
-            && _needsFullBackend.ContainsKey(site.Key))
-            return null;
         if (!ShouldRoute(site))
         {
             // 诊断：凡是 csp_ 源但没被路由的，留一行说明为什么（Type/Api 形态不匹配）
@@ -1477,9 +1472,10 @@ public static class SpiderBridgeClient
             // ★ 混合模式的判定点（2026-11-11）：轻量层对详情/播放给不出真实内容时，
             //   把站点标记出来，后续调用改走完整后端 —— 见 混合模式设计.md。
             //   判定放在这里而不是调用方，是因为只有这里同时知道"方法名"和"原始返回"。
-            // ★ 命中就把本次结果**丢掉**（返回 null），让调用方在**这一次请求里**直接走完整后端，
-            //   而不是先给用户一个空详情、等下一次才回落（否则用户第一次点详情永远是空的）。
-            if (LocalArmBridge.Enabled && CheckNeedsFullBackend(site, method, result)) return null;
+            // ★ 2026-11-11 实测后**撤掉了自动回落**：完整后端（模拟器桥）对同一站点同样只返回
+            //   {"hostAdmission":"pending", ...} 占位，回落过去只是白等一次模拟器启动，
+            //   反而更差。这里只**记录**判定结果，路由行为保持原样。
+            if (LocalArmBridge.Enabled) CheckNeedsFullBackend(site, method, result);
             return result;
         }
         catch (Exception ex)
