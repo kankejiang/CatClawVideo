@@ -4464,3 +4464,21 @@ ART 的返回原文：
 1. 轻量层的能力是**建立在绕过壳的准入判定之上**的
 2. 这种做法作为“产品功能”有风险（稳定性与合规性都要考虑）
 3. 文档里所有“50/97”**必须同时标注这个前提**
+
+### 补充（第一百六十四轮）：把 gate 开成通配，detail 依然为空
+
+试了更激进的做法——把壳的两个核心类里**所有无参 boolean 方法**全部钉成 true：
+
+    -Dcatclaw.gates=…,com.github.catvod.spider.FishCrypto#*,com.github.catvod.spider.merge.A.N1#*
+
+结果：
+
+    load: True
+    home: 12482B   ← 首页照旧
+    detail: 0B     ← 详情仍然是空
+
+### 结论
+
+首页能出，是因为它只需要那几个判定为真；
+**详情不是被 boolean 判定挡住的**，加再多 gate 也没用。
+这说明 detail 的失败在更深处（VM 分派/宿主数据），不是“某个开关没打开”。
