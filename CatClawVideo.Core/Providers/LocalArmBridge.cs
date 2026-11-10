@@ -25,6 +25,9 @@ public static class LocalArmBridge
     /// <summary>界面开关（null = 未设置，回落到环境变量）。</summary>
     public static bool? ForceEnabled;
 
+    /// <summary>本次运行里本地层启动失败过、已经回落到模拟器（给日志/提示用）。</summary>
+    public static bool FellBackToEmulator { get; internal set; }
+
     /// <summary>是否启用了本地 ARM 层后端（界面开关优先，其次环境变量）。</summary>
     public static bool Enabled =>
         ForceEnabled ?? (Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE") is "1" or "true" or "yes");

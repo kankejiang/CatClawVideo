@@ -666,6 +666,7 @@ public static class SpiderBridgeClient
                 return true;
             }
             Log?.Invoke("[arm] 本地 ARM 层不可用，回落到模拟器方案");
+            LocalArmBridge.FellBackToEmulator = true;
             Report(0.05, "正在准备 Android 运行环境…");
         }
         await ReadyGate.WaitAsync(ct).ConfigureAwait(false);
@@ -1344,7 +1345,18 @@ public static class SpiderBridgeClient
             }, ct).ConfigureAwait(false);
             if (lr?["ok"]?.GetValue<bool>() != true)
             {
-                Log?.Invoke($"[bridge] 预加载 {site.Key} 失败：{lr?["error"]}");
+                var err = lr?["error"]?.GetValue<string>() ?? "";
+                Log?.Invoke($"[bridge] 预加载 {site.Key} 失败：{err}");
+                // 加密 ext 的站点在轻量 ARM 层上装不上（壳的 ext 解密走 moyu VM，见
+                // JavaBridge/armlayer/为什么详情拿不到.md）。给一句能指导用户的话，
+                // 而不是让日志里只剩一行看不懂的异常。
+                if (err.Contains("ext", StringComparison.OrdinalIgnoreCase)
+                    && LocalArmBridge.Enabled
+                    && !LocalArmBridge.FellBackToEmulator)
+                {
+                    Log?.Invoke($"[bridge] {site.Name} 使用加密 ext，轻量 ARM 层暂不支持；"
+                        + "在设置里关闭「轻量 ARM 层」后走模拟器即可正常加载");
+                }
                 return false;
             }
             Loaded.TryAdd(site.Key, 0);
