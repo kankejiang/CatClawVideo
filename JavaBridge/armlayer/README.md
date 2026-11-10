@@ -3661,3 +3661,29 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 
 从桥 APK 里把 `DexNative` 抠出来，列出它的方法表，与我们的 `FishNative` 逐条对比。
 （本轮已把 APK 的 dex 导出到 `D:\Code\.apkout`，ardroguard 解析不顺，下一轮换 `d8`/`dexdump` 手段。）
+
+## 一百一十三、第一百一十七轮：DexNative 是运行时生成的，不在包里（2026-11-10 24:05）
+
+### 查证
+
+    signed.apk 里的三个 dex：
+      assets/ui_stub.dex   180 KB  | 含 DexNative 字节串: False
+      classes.dex         4.1 MB  | 含 DexNative 字节串: True
+      classes2.dex        5.5 KB  | 含 DexNative 字节串: False
+
+但 androguard 在 classes.dex 里**找不到名为 DexNative 的类**——只有字符串。
+
+### 结论
+
+`com.github.catvod.spider.DexNative` 是桥**运行时生成并注入**到 spider jar 里的，
+不是随包发布的类。（桥缓存目录 `run-as` 被拒：`package not debuggable`，拿不到注入后的 jar。）
+
+### 对桌面侧的启示
+
+我们桌面用的是自生成的 `FishNative` 门面，角色等价。
+所以“DexNative 缺失”**不能解释** `g()` 的差异——这条线索到此为止。
+
+### 本轮没有推进
+
+如实记录：查了 DexNative 的来源，排除了一个猜测，但没有拿到 g() 在 ART 上的真实返回值
+（需要让探针 jar 也被正常注入 DexNative，而桥对注入的条件不明）。
