@@ -3595,3 +3595,37 @@ bci=407 对应其中某一次派发；可以按 bci 精确定位到具体是哪�
 ### 下一步（若继续）
 
 盯 `N1.L()Z` 和 `N1.E()Z` 这两个“准入判定”方法的返回值——它们决定 detail 走占位还是走真实内容。
+
+## 一百一十一、第一百一十五轮：造了个能在 ART 上跑我们自己代码的探针（2026-11-10 23:20）
+
+### 为什么
+
+一直缺一个“ART 侧对照”：同一个加密 ext，在真 ART 上 `FishCrypto.g()` 返回什么？
+没有源码改桥 APK 很贵，于是换了个思路——**桥的 `load` 会加载我们给的 jar 里的类**，
+那我们就把诊断代码打包进 spider jar 里，让桥替我们执行。
+
+### 探针（`Probe.java`）
+
+    package com.github.catvod.spider;
+    public class Probe extends Spider {
+        @Override public void init(Context ctx, String ext) {
+            String r;
+            try { r = FishCrypto.g(ext); }
+            catch (Throwable t) { r = "EX:" + t; }
+            throw new RuntimeException("PROBE g=" + r);   // 借桥的 error 字段把结果带回来
+        }
+    }
+
+打包：把 `Probe.class` 塞进已有的 `converted-shim2.jar` → `probe.jar`（5591 KB，已生成）。
+
+调用：设备上 `load` 一个 className=Probe、ext=加密 ext 的站点，桥返回的 `error` 里就是 ART 上的真实结果。
+
+### 现在卡在哪
+
+需要一个**活着的模拟器**（当前 adb 只有一条 `emulator-5554 offline` 的残留，没有 emulator 进程）。
+启动模拟器约 70 秒，加上桥 APK 起来，整条链要几分钟——下一轮继续。
+
+### 这条路的价值
+
+一旦跑通，就能直接回答“ART 上同一个 id 派发到哪、`g()` 返回什么”，
+这是之前所有排查都缺的那块**对照**。
