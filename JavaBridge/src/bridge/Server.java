@@ -453,6 +453,16 @@ public class Server {
                         System.err.print(sb.toString());
                         yield "dumped " + Thread.getAllStackTraces().size() + " threads";
                     }
+                    case "cookie" -> {
+                        // 宿主把某个站点的登录 Cookie 推给桥（2026-11-11）：
+                        // 壳里的站点常用 android.webkit.CookieManager 读登录态，
+                        // 而桌面环境没有真 WebView —— 由宿主（凭据库）提供，桥负责放到桩里。
+                        String host = req.optString("host", "*");
+                        String value = req.optString("value", "");
+                        android.webkit.CookieManager.putAll(host, value);
+                        System.err.println("[cookie] " + host + " ← " + (value == null ? 0 : value.length()) + " 字符");
+                        yield "ok";
+                    }
                     case "ping" -> "pong";
                     case "cookies" -> {
                         // 2026-10-02 网盘登录态排障（CATCLAW_BRIDGE_DEBUG 泵用，只读）：

@@ -4551,3 +4551,34 @@ ART 的返回原文：
 轻量层的详情能力**取决于站点本身**，而不是取决于壳：
 以后若接入 `SpiderCredentials`（Cookie）或换一批不过期的源，详情是有机会出来的。
 这比“壳永远不行”要乐观得多，也更接近真相。
+
+## 一百二十八、第一百六十九轮：补上 CookieManager，并加了注入通道（2026-11-11 18:20）
+
+### 发现
+
+`android/webkit` 目录下**没有 `CookieManager`** —— 壳里的站点常用
+`CookieManager.getInstance().getCookie(url)` 读登录态，桌面/桥环境里这个类根本不存在，
+调用抛异常被壳吞掉，表现就是“站点要求浏览器验证 / Cookie 配置”。
+
+### 做了两件事
+
+1. 新增 `JavaBridge/src/android/webkit/CookieManager.java`：进程内按 host 分桶的 Cookie 表，
+   带 `getCookie/setCookie/flush/removeAllCookies` 等常用方法（够壳调用）
+2. 桥新增 RPC：
+
+       {"op":"cookie", "host":"libvio.host", "value":"cf_clearance=…; token=…"}
+
+   实测：
+
+       cookie op: {'ok': True, 'result': 'ok'}
+       [cookie] libvio.host ← 28 字符
+
+### 效果验证（Libvio）
+
+补类之后 detail 仍然返回 Cookie 卡片，但措辞从“需要配置”变成 **“Cookie已配置”**，
+说明站点确实读到了这个桩里的值 —— **通道是通的，缺的是真实 Cookie 值**。
+
+### 下一步（下轮做）
+
+把 App 侧的 Cookie（用户粘贴/浏览器导出）通过 `cookie` op 推给桥，
+并在调用站点前自动推一次。这样 Libvio 这类站点就有机会出真实详情。
