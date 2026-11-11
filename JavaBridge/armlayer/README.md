@@ -5075,3 +5075,23 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 | detailContent | `[[id…]]` | **内层才是 id 数组** |
 | searchContent | `[key, "false", pg]` | 第 2 个是 quick，第 3 个是 pg |
 | playerContent | `[flag, id, ""]` | 第 3 个是空表 |
+
+### 第二百零一轮：一个还没想明白的点（记下来，别丢）
+
+追加密 ext 时注意到：日志里壳调用的是
+
+    com.github.catvod.utils.FishNative.call(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;
+
+但我们自己的 `armlayer/src/FishNative.java` 里 **`call` 是 private**（只有 `private static String call(...)`）。
+而 jar 里也有一个 `com/github/catvod/utils/FishNative.class`（3070 B），里面并没有 `call` 这个字符串。
+
+也就是说：**这次调用到底落在哪个类上，目前说不清。**
+可能是桥的 classpath 顺序、也可能是壳自带的另一个同名类。
+
+### 为什么值得记
+
+如果壳真正用的不是我们的门面，而是它自己的 `FishNative`，
+那“我们转发 44 个 native”这个说法在某些调用路径上就不成立 ——
+**这会影响加密 ext 的解密能不能借助宿主**。
+
+下一轮如果继续，先回答这个：`FishNative` 到底是哪个类被调用（打印 ClassLoader + 来源路径）。
