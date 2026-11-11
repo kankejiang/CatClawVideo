@@ -1024,6 +1024,32 @@ public class Server {
         }
     }
 
+    /**
+     * -Dcatclaw.clsinfo=a.b.C[,d.e.F]：打印这些类**各自由哪个 ClassLoader 装载、来自哪个文件**。
+     *
+     * <p>2026-11-11：追加密 ext 时发现“壳调用的 FishNative.call”在我们自己的门面里是 private，
+     * 而 jar 里也有一个同名类 —— 必须先确认到底哪个类被用，否则“我们转发 44 个 native”这句话
+     * 在某些路径上可能不成立。</p>
+     */
+    private static void classInfo(ClassLoader loader) {
+        String spec = System.getProperty("catclaw.clsinfo", "");
+        if (spec.isEmpty()) return;
+        for (String name : spec.split(",")) {
+            String n = name.trim();
+            if (n.isEmpty()) continue;
+            try {
+                Class<?> c = Class.forName(n, false, loader);
+                java.security.CodeSource cs = c.getProtectionDomain() == null
+                        ? null : c.getProtectionDomain().getCodeSource();
+                System.err.println("[clsinfo] " + n
+                        + " loader=" + c.getClassLoader()
+                        + " source=" + (cs == null || cs.getLocation() == null ? "?" : cs.getLocation()));
+            } catch (Throwable t) {
+                System.err.println("[clsinfo] " + n + " 失败: " + t);
+            }
+        }
+    }
+
     /** -Dcatclaw.preload=1：把 jar 里所有类都加载一遍（排障：看 VM 注册表是否会因此被填满）。 */
     private static void preloadAll(ClassLoader loader, java.net.URLClassLoader ucl) {
         String mode = System.getProperty("catclaw.preload", "");
@@ -1341,6 +1367,7 @@ public class Server {
             //   调的就是这几个；桌面 JRE 路径以前从来没走过，所以壳一直处于 boot guard pending。
             shellBootJre(loader, appContext, realJar);
             staticCalls(loader);
+            classInfo(loader);
             staticCall1(loader);
             vmDump(loader);
             nCall(loader);

@@ -5095,3 +5095,26 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 **这会影响加密 ext 的解密能不能借助宿主**。
 
 下一轮如果继续，先回答这个：`FishNative` 到底是哪个类被调用（打印 ClassLoader + 来源路径）。
+
+### 第二百零二轮：那个疑点有答案了 —— 一直是我们自己的门面
+
+新增诊断 `-Dcatclaw.clsinfo=<类名>`（打印 loader 与 code source），跑两份 jar：
+
+    # pg.jar（标准源，没有壳类）
+    [clsinfo] com.github.catvod.utils.FishNative 失败: ClassNotFoundException
+    [clsinfo] com.github.catvod.spider.FishCrypto 失败: ClassNotFoundException
+
+    # 我们订阅的壳 jar（converted-shim2.jar）
+    [clsinfo] com.github.catvod.utils.FishNative loader=bridge.SleepPatchingLoader@…
+    [clsinfo] com.github.catvod.spider.FishCrypto loader=bridge.SleepPatchingLoader@…
+
+### 所以 `FishNative.call(...)` 是谁
+
+**是我们自己的**：`armlayer/src/FishNative.java` 里的
+
+    private static synchronized String call(String method, String sig, String... hexArgs)
+
+它的描述符正好是 `(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;`，
+日志里那条“壳在调 call”其实是**我们的门面自己在调宿主**（`_guardConfig`、`extDe` 等都走它）。
+
+上一轮记的“说不清是哪个类”**到此关闭**：壳用的就是我们的门面，转发路径是成立的。
