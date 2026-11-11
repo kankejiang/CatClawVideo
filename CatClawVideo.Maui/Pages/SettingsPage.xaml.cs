@@ -312,6 +312,33 @@ public partial class SettingsPage : ContentView, ITabView, IRemoteKeyHandler
         sub.ValueText = "进入";
         sub.ShowArrow = true;
         sub.Activated += async (_, _) => await GoAsync("sourceconfig");
+        // 站点 Cookie（2026-11-11）：壳里的站点（Libvio 等）靠 android.webkit.CookieManager
+        // 读登录态。轻量 ARM 层现在有 CookieManager 桩 + 桥的 cookie 通道，
+        // 这里负责让用户把浏览器里那份 Cookie 填进来。
+        var cookieRow = AddRow("🍪", "站点 Cookie",
+            "某些站点（如 libvio）要求浏览器验证；把浏览器里该站点的 Cookie 粘进来",
+            ref rows);
+        cookieRow.ValueText = "设置";
+        cookieRow.Activated += async (_, _) =>
+        {
+            var page = HostPage();
+            if (page is null) return;
+            var host = await page.DisplayPromptAsync("站点 Cookie（1/2）", "站点域名，例如 libvio.host",
+                "下一步", "取消", placeholder: "libvio.host");
+            if (string.IsNullOrWhiteSpace(host)) return;
+            var value = await page.DisplayPromptAsync("站点 Cookie（2/2）",
+                $"粘贴 {host.Trim()} 的 Cookie（形如 name=value; name2=value2）", "保存", "取消");
+            if (string.IsNullOrWhiteSpace(value)) return;
+            try
+            {
+                CatClawVideo.Core.Providers.SpiderCookies.Set(host.Trim(), value.Trim());
+                await page.DisplayAlertAsync("站点 Cookie", $"已保存 {host.Trim()}（{value.Trim().Length} 字符）\n\n重启轻量 ARM 层后生效。", "好");
+            }
+            catch (Exception ex)
+            {
+                await page.DisplayAlertAsync("站点 Cookie", "保存失败：" + ex.Message, "好");
+            }
+        };
 
 #if WINDOWS
         // Android 虚拟机（模拟器）—— **仅 Windows 有意义**：Windows 端 jar/网盘源靠随包模拟器
