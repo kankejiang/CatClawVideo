@@ -5005,3 +5005,23 @@ ART 对照、参数 bug、存储、源失效）把 130 节分组列出，每条�
 **两个互不相干的站点、两条独立链路都跑通了。**
 
 这排除了“只有某一个站能跑通”的可能。
+
+### 第一百九十四轮：把全链路自检做成一条命令
+
+新增 `scripts/verify_chain.py`：
+
+    python JavaBridge\armlayer\scripts\verify_chain.py
+
+它依次跑 load → homeContent → categoryContent → detailContent → playerContent，
+**四步都非空且 player 里能解出 http 链接才算通过**；缺 JRE/桥/qemu 时直接说明缺什么，不静默失败。
+
+实测输出（Dm84）：
+
+    load OK (Dm84)
+    homeContent 9539B 分类=1
+    categoryContent 6199B 影片=6257.html
+    detailContent 1180B 线路=线路1
+    playerContent 505B url=https://hhjx.hhplayer.com/?url=8EF5DD07…
+    == 全链路通过 ==
+
+以后谁要判断“这个方案还能不能用”，跑这一条就够了。
