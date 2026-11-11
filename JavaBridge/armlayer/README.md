@@ -4659,3 +4659,26 @@ ART 的返回原文：
 
 `merge.f0.k` / `merge.h0.d` —— 下一轮再查它们的 setter；
 这条路依赖壳内部实现，稳定性远不如 Android 标准接口。
+
+### 再更正（同轮自查）：merge.f0.k 不是 Cookie 仓库，是 jsoup
+
+上一段我写“壳的 Cookie 仓库入口是 merge.f0.k.Q(String) → merge.h0.d → d.g()”。
+导出这两个类看了签名：
+
+    public class merge.f0.k extends merge.f0.p        // Node 的子类
+      public final merge.h0.d Q(java.lang.String)      // 传 CSS 选择器，返回 Element
+    public class merge.f0.g extends merge.f0.k
+
+f0 是 jsoup 的被混淆包（p=Node、k=Element、h0.d=Element、Q=selectFirst）。
+那几行代码是“取页面上某个元素再取文本”，和 Cookie 无关。
+
+### 所以现在诚实的结论
+
+- 这个壳不用 android.webkit.CookieManager（0 处引用，已实证）
+- 它把 Cookie 存在哪，目前不知道（上一条推断是错的，已撤回）
+- 第 169–172 轮做的 Cookie 通道：机制正确、对这个壳无效
+
+### 教训
+
+1. 只看一处反汇编就下“这是 X 的入口”的结论，很容易错——先确认那个类到底是什么
+2. 建通道之前，先用日志证明“这个机制真的被调用”（getCookie 计数就是这么发现的）
