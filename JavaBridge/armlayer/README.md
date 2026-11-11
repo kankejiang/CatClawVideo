@@ -4951,3 +4951,25 @@ load + search + detail：**prefs 相关行数 = 0**。
 
 `NiuLai` 这类加密 ext 站点仍然是 `IOException: NiuLai ext requires only php and site` ——
 **站点收到的是密文**，说明宿主这边没有替它解密（`FishCrypto.g` 在我们环境里返回 `{}`，第 133 轮 ART 上同样）。
+
+### 第一百八十九轮：加密 ext 的解密入口找到了 —— `extDe…`
+
+把 `FishNative` 的参数打出来，壳自己的调用序列是：
+
+    FishNative.call("nKilled", …)
+    FishNative.call("guardLease", …)
+    FishNative.call("checkAlive", …)
+    FishNative.call("extDe…", …)      ← 解密入口（名字被截断，前缀 extDe）
+    …还有 hex("postInit") 之类的初始化
+
+也就是说：**壳并不自己解密，而是把密文交给 `extDe` 这个 native**，
+我们的宿主（jnihost + qemu）负责执行它。
+
+### 下一步（下一轮）
+
+直接用同一个参数调 `extDe`，看 qemu 侧返回什么：
+
+- 返回明文 JSON → 说明只是 `g()` 那层包装的问题，加密站点有救
+- 返回空/乱码 → 说明 guest 侧那次调用本身就没跑对（要找它对 JNI 入参的要求）
+
+这是 37 个加密 ext 站点唯一的入口，值得再花一轮。
