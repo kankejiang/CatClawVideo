@@ -21,6 +21,9 @@ public static class LocalArmBridge
 {
     private static Process? _proc;
     private static readonly object Gate = new();
+    /// <summary>启动串行化：并发调用（首页探测一次就可能触发多个）会各起一个 java，
+    /// 只有第一个能绑上端口，其余全 BindException（2026-11-11 实测日志里连刷 4 条）。</summary>
+    private static readonly SemaphoreSlim StartLock = new(1, 1);
 
     /// <summary>界面开关（null = 未设置，回落到环境变量）。</summary>
     public static bool? ForceEnabled;
@@ -37,6 +40,16 @@ public static class LocalArmBridge
     {
         if (!Enabled) return false;
         lock (Gate) { if (_proc is { HasExited: false }) return true; }
+        await StartLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await TryStartCoreAsync(port, log, ct).ConfigureAwait(false);
+        }
+        finally { StartLock.Release(); }
+    }
+
+    private static async Task<bool> TryStartCoreAsync(int port, Action<string>? log, CancellationToken ct)
+    {
 
         var java = Environment.GetEnvironmentVariable("CATCLAW_ARM_JAVA") ?? FindJava();
         var jar = Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE_JAR") ?? FindBridgeJar();
@@ -46,8 +59,25 @@ public static class LocalArmBridge
             return false;
         }
 
-        // 只有真的回了 pong 才算「已有桥」——端口被 adb forward 占着时也能 connect，
-        // 但那是模拟器的转发，不是我们的本地桥（实测踩过：18700 被 adb 占着）。
+        var mine = BuildToken(jar);
+        // ① 端口已在监听但还没回 pong（JRE 正在预热类）时**绝不能另起一个 java** ——
+        //    后来的全 BindException（2026-11-11 实测一轮刷 4 条）。
+        if (await CanConnectAsync(port, ct).ConfigureAwait(false))
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                var b = await PingBuildAsync(port, ct).ConfigureAwait(false);
+                if (b is not null)
+                {
+                    if (b == mine) { log?.Invoke($"[arm] 127.0.0.1:{port} 已有同版爬虫桥（{b}），直接复用"); return true; }
+                    log?.Invoke($"[arm] 端口上的桥是旧版（{b} ≠ {mine}），先停掉再起");
+                    KillStaleBridge(log);
+                    break;
+                }
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+        }
+        // ② 真回了 pong 才算已有桥（adb forward 也能 connect，但不是我们的）
         if (await PingAsync(port, ct).ConfigureAwait(false))
         {
             log?.Invoke($"[arm] 127.0.0.1:{port} 已有爬虫桥，直接复用");
@@ -74,6 +104,8 @@ public static class LocalArmBridge
                 RedirectStandardInput = false,
                 WorkingDirectory = Path.GetDirectoryName(jar)!,
             };
+            psi.ArgumentList.Add("-Dcatclaw.build=" + BuildToken(jar));
+            psi.ArgumentList.Add("-Dcatclaw.loadlog=1");
             psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1");
             psi.ArgumentList.Add("-Dcatclaw.gates=com.github.catvod.spider.merge.A.N1#C," +
                                  "com.github.catvod.spider.FishCrypto#businessReady," +
@@ -103,16 +135,25 @@ public static class LocalArmBridge
             lock (Gate) _proc = proc;
             proc.ErrorDataReceived += (_, e) => { if (e.Data is { Length: > 0 }) log?.Invoke("[arm] " + e.Data); };
             proc.BeginErrorReadLine();
+            RememberBridgePid(proc.Id);
 
-            for (var i = 0; i < 180; i++)
+            // ★ 2026-11-11：这里的等待**不再跟随调用方的 ct**。
+            //   上层的首页探测只有 ~25s 预算，冷启动 JRE + 装载类很容易超；一旦 ct 触发，
+            //   Task.Delay 抛 TaskCanceledException ⇒ 整个轻量层被判定“不可用”⇒ 回落模拟器
+            //   （实测：22:42 那次就是这样，日志里一行是"A task was canceled"）。
+            //   桥是长生命周期资源：这次没等到就让它继续起，下一次调用自然命中。
+            var deadline = Environment.TickCount64 + 90_000;
+            while (Environment.TickCount64 < deadline)
             {
-                if (await PingAsync(port, ct).ConfigureAwait(false))
+                if (await PingAsync(port, CancellationToken.None).ConfigureAwait(false))
                 {
                     log?.Invoke($"[arm] 本地爬虫桥就绪：127.0.0.1:{port}");
                     return true;
                 }
                 if (proc.HasExited) { log?.Invoke($"[arm] 桥进程退出，code={proc.ExitCode}"); return false; }
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                try { await Task.Delay(500).ConfigureAwait(false); }
+                catch { break; }
+                if (ct.IsCancellationRequested) { log?.Invoke("[arm] 调用方已取消等待，桥继续在后台启动"); return false; }
             }
             log?.Invoke("[arm] 等待本地桥超时");
             return false;
@@ -181,6 +222,12 @@ public static class LocalArmBridge
         }
         catch { return false; }
     }
+
+    /// <summary>给别的模块复用（dex→class 转换要用同一个 JRE）。</summary>
+    public static string? FindJavaForTools() => Environment.GetEnvironmentVariable("CATCLAW_ARM_JAVA") ?? FindJava();
+
+    /// <summary>同上：找随包的 bridge.jar（转换要用它同级的 vendor/dex2jar）。</summary>
+    public static string? FindBridgeJarForTools() => Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE_JAR") ?? FindBridgeJar();
 
     private static string? FindJava()
     {
@@ -253,5 +300,66 @@ public static class LocalArmBridge
             var sub = Path.Combine(cur.FullName, "CatClawVideo");
             if (Directory.Exists(sub)) yield return sub;
         }
+    }
+    /// <summary>bridge.jar 的指纹（最后写入时刻 ticks）：跨版本一定不同。</summary>
+    private static string BuildToken(string jar)
+    {
+        try { return new FileInfo(jar).LastWriteTimeUtc.Ticks.ToString("x"); }
+        catch { return "0"; }
+    }
+
+    /// <summary>ping 并取回对方声明的 build；旧版桥只回 "pong" → "legacy"。</summary>
+    private static async Task<string?> PingBuildAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            using var c = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(3000);
+            await c.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
+            await using var ns = c.GetStream();
+            var req = System.Text.Encoding.UTF8.GetBytes("{\"id\":0,\"op\":\"ping\"}\n");
+            await ns.WriteAsync(req, cts.Token).ConfigureAwait(false);
+            var buf = new byte[256];
+            var n = await ns.ReadAsync(buf, cts.Token).ConfigureAwait(false);
+            if (n <= 0) return null;
+            var text = System.Text.Encoding.UTF8.GetString(buf, 0, n);
+            if (!text.Contains("pong", StringComparison.OrdinalIgnoreCase)) return null;
+            var m = System.Text.RegularExpressions.Regex.Match(text, "pong\\s+(\\S+)");
+            return m.Success ? m.Groups[1].Value : "legacy";
+        }
+        catch { return null; }
+    }
+
+    private static string BridgePidFile()
+    {
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "CatClawVideo.debug");
+        if (!Directory.Exists(dir))
+            dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CatClawVideo");
+        return Path.Combine(dir, "arm-bridge.pid");
+    }
+
+    /// <summary>把本次拉起的桥进程号写下来（下次启动据此停旧桥）。</summary>
+    private static void RememberBridgePid(int pid)
+    {
+        try { File.WriteAllText(BridgePidFile(), pid.ToString()); } catch { }
+    }
+
+    /// <summary>停掉上一次运行留下的桥进程。</summary>
+    private static void KillStaleBridge(Action<string>? log)
+    {
+        try
+        {
+            var f = BridgePidFile();
+            if (!File.Exists(f)) { log?.Invoke("[arm] 没有 pid 记录，无法停旧桥"); return; }
+            if (!int.TryParse(File.ReadAllText(f).Trim(), out var pid) || pid <= 0) return;
+            using var pr = System.Diagnostics.Process.GetProcessById(pid);
+            pr.Kill(true);
+            pr.WaitForExit(5000);
+            log?.Invoke($"[arm] 已停掉旧桥 pid={pid}");
+        }
+        catch (Exception e) { log?.Invoke("[arm] 停旧桥失败：" + e.Message); }
     }
 }

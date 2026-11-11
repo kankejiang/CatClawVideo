@@ -463,7 +463,13 @@ public class Server {
                         System.err.println("[cookie] " + host + " ← " + (value == null ? 0 : value.length()) + " 字符");
                         yield "ok";
                     }
-                    case "ping" -> "pong";
+                    // 2026-11-11：pong 带 build（宿主传进来，= 它那份 bridge.jar 的指纹），
+                    // 宿主据此判断"端口上那个桥是不是我自己这一版的"——否则升级后仍复用旧进程，
+                    // 改了代码也等于没改（实测踩过）。
+                    case "ping" -> {
+                        String b = System.getProperty("catclaw.build", "");
+                        yield b.isEmpty() ? "pong" : "pong " + b;
+                    }
                     case "cookies" -> {
                         // 2026-10-02 网盘登录态排障（CATCLAW_BRIDGE_DEBUG 泵用，只读）：
                         // ① java.net.CookieHandler 默认层 ② android.webkit 真框架 CookieManager
@@ -1168,11 +1174,66 @@ public class Server {
         }
     }
 
+    /**
+     * 把 jar 的 **HTTP 地址**落成本地文件（2026-11-11）。
+     *
+     * <p>宿主在「模拟器模式」下把 jar 交给 guest 时用的是 `http://10.0.2.2:<port>/jar/<name>`
+     * （ArtJarServer，端口每次启动都不同）。轻量 ARM 层直接把同一个地址发给桌面桥，
+     * 桌面桥却把它当**文件路径**去 new File(...) ⇒
+     * `FileNotFoundException: ...\JavaBridge\http:...`（实测 108 个站全挂在这一步）。</p>
+     *
+     * <p>桌面桥和宿主在**同一台机器**上，把 10.0.2.2 换成 127.0.0.1 就能直接取；
+     * 取回来缓存到 {data.dir}/jars/，后续 load 不再重复下载。</p>
+     */
+    private static String localizeJar(String p) {
+        if (p == null || p.isEmpty()) return p;
+        if (!p.startsWith("http://") && !p.startsWith("https://")) return p;
+        try {
+            String u = p.replace("://10.0.2.2:", "://127.0.0.1:").replace("://localhost:", "://127.0.0.1:");
+            String name = u.substring(u.lastIndexOf('/') + 1);
+            int q = name.indexOf('?');
+            if (q > 0) name = name.substring(0, q);
+            if (!name.endsWith(".jar")) name = name + ".jar";
+            java.io.File dir = new java.io.File(System.getProperty("data.dir", "."), "jars");
+            if (!dir.isDirectory() && !dir.mkdirs()) return p;
+            java.io.File f = new java.io.File(dir, name);
+            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            java.io.InputStream in = java.net.URI.create(u).toURL().openStream();
+            java.io.File tmp = new java.io.File(dir, name + ".part");
+            try (java.io.OutputStream out = new java.io.FileOutputStream(tmp)) { in.transferTo(out); }
+            in.close();
+            if (!tmp.renameTo(f)) { tmp.delete(); return p; }
+            System.err.println("[jar] 下载 " + u + " → " + f.getAbsolutePath() + " (" + f.length() + "B)");
+            return f.getAbsolutePath();
+        } catch (Throwable t) {
+            System.err.println("[jar] 下载失败 " + p + " : " + t);
+            return p;
+        }
+    }
+
+    private static org.json.JSONArray localizeJars(org.json.JSONArray jars) {
+        if (jars == null) return null;
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (int i = 0; i < jars.length(); i++) out.put(localizeJar(jars.optString(i, "")));
+        return out;
+    }
+
     private static String loadFull(String site, String className, String ext, org.json.JSONArray jars,
                                    String shellJar, String rawJar, String realJar, int guardPort,
                                    boolean force) throws Exception {
         // 桌面端传来的是 TVBox 的 api 写法（csp_XXX），这里统一去掉前缀再找类
         if (className != null && className.startsWith("csp_")) className = className.substring(4);
+        // ★ 2026-11-11：宿主发给 guest 的是 jar 的 HTTP 地址（ArtJarServer），桌面桥要把它落成本地文件，
+        //   否则一律 FileNotFoundException（108 个站全挂）。见 localizeJar 注释。
+        if (System.getProperty("catclaw.loadlog", "").equals("1")) {
+            System.err.println("[load] site=" + site + " class=" + className + " jars=" + jars
+                    + (jars != null && jars.length() > 0 && new java.io.File(jars.optString(0, "")).isFile()
+                       ? " size=" + new java.io.File(jars.optString(0, "")).length() : " (缺文件)"));
+        }
+        jars = localizeJars(jars);
+        rawJar = localizeJar(rawJar);
+        shellJar = localizeJar(shellJar);
+        realJar = localizeJar(realJar);
 
         synchronized (LOCK) {
             // ★★ asset 源（2026-11-08，B+C 方案打通）：壳的 FishSoLoader 要从 assets 里

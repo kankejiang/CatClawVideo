@@ -5227,3 +5227,39 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 
 这是**第一次**在“随包运行”的条件下证明：轻量层能起来、且不拉模拟器。
 （此前所有测试都是从仓库目录跑脚本，不涉及打包。）
+
+## 一百三十二、第一百九十一轮续：把“还是虚拟机”一路挖到底
+
+### 逐层剥开的五个原因（每一个都实测过）
+
+| # | 现象 | 根因 | 处理 |
+| --- | --- | --- | --- |
+| 1 | 打开开关仍走模拟器 | 随包 `JavaBridge` 里**没有 JRE**（09-29 退役时撤了 60.9MB） | csproj 重新随包 `jre\` |
+| 2 | 同上 | 三条运行时路径写死成 `/mnt/d/Code/...` 开发机绝对路径 | `ArmRuntime()` 相对解析 + 转 WSL 路径 |
+| 3 | `FileNotFoundException: ...\JavaBridge\http:...` | 宿主把 jar 的 **HTTP 地址**发给桌面桥，桥当文件路径 | 桥侧 `localizeJar()`：10.0.2.2→127.0.0.1 下载缓存 |
+| 4 | `BindException: Address already in use` | 旧桥进程不退 + 并发各起一个 java | 固定口改**动态口**、启动加 `SemaphoreSlim` 串行、pong 带 `build` 指纹、pid 文件停旧桥 |
+| 5 | `ClassNotFoundException: AppRJ/Kan360/...` | 订阅那个 4MB jar **只有 7 个条目**：`classes.dex` + FishGuard so —— 桌面 JRE 读不了 dex | 新增 `EnsureClassJarAsync()`：dex2jar 转 class jar 并缓存 |
+
+### 第 5 条是真正的拦路虎
+
+    $ unzip -l 721461376_4_1794323426144.jar
+      META-INF/ANDROID.RSA / .SF / MANIFEST.MF
+      assets/FishGuard-v7.so   604,220
+      assets/FishGuard-v8.so   735,264
+      assets/FishGuard.md5          88
+      classes.dex           11,029,988      ← 全部爬虫类都在这里
+
+模拟器路径由真 ART 直接吃 dex，所以从来不需要转换；**桌面 JVM 必须转**。
+手工用随包 dex2jar 转一次：4.8 MB 的纯 class jar，`exit=0`。
+
+### 当前状态（诚实）
+
+- ✅ 应用用本机 JRE 起桥、**不拉模拟器**（多次实测 `no emulator` + bridge 进程在）
+- ✅ jar 的 HTTP 地址、dex 载荷两个拦路点都已有对应代码
+- ❌ **还没看到界面出数据**：端口竞争仍在偶发（最后一次干净口启动又落回模拟器），转换链路尚未在应用里端到端跑通
+
+### 下一步（按顺序）
+
+1. 端口竞争收尾：启动前先探测“监听中但未应答”，绝不再起第二个 java；失败要报出占用者
+2. 用强制干净口跑一次，确认日志出现 `转换完成 → xxx.jar` 与 `已装载`
+3. 再启动界面确认首页出数据（截图为准）

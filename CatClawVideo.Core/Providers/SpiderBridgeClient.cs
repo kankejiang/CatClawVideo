@@ -28,8 +28,37 @@ public static class SpiderBridgeClient
     /// hostfwd 到宿主 18600（<c>[srv] 桥监听 :18600</c>），两者会抢同一个宿主端口
     /// （实测 <c>cannot bind listener 10048</c>）。故宿主侧改用 18700 → guest 18600。
     /// 用 CATCLAW_BRIDGE_HOST_PORT 覆盖。</para></summary>
-    private static readonly int HostPort = int.TryParse(
+    private static readonly int FixedHostPort = int.TryParse(
         Environment.GetEnvironmentVariable("CATCLAW_BRIDGE_HOST_PORT"), out var hp) ? hp : 18700;
+
+    /// <summary>
+    /// 轻量 ARM 层用的端口：**固定口被占也不换** ⇒ 上一轮遗留的桥 / adb forward 会把端口占死，
+    /// 新桥 BindException、整层判定不可用、回落模拟器（2026-11-11 实测连续多轮）。
+    /// 所以本地模式下优先挑一个空闲口；拿不到才用固定口。
+    /// </summary>
+    private static int HostPort = PickHostPort();
+
+    private static int PickHostPort()
+    {
+        if (Environment.GetEnvironmentVariable("CATCLAW_BRIDGE_HOST_PORT") is { Length: > 0 })
+            return FixedHostPort;
+        for (var port = 18720; port <= 18760; port++)
+        {
+            if (!PortInUse(port)) return port;
+        }
+        return FixedHostPort;
+    }
+
+    private static bool PortInUse(int port)
+    {
+        try
+        {
+            using var c = new System.Net.Sockets.TcpClient();
+            var t = c.ConnectAsync("127.0.0.1", port);
+            return t.Wait(150) && c.Connected;
+        }
+        catch { return false; }
+    }
 
     /// <summary>adb 串号（空 = 自动取第一台 emulator）。用 CATCLAW_ANDROID_SERIAL 覆盖。</summary>
     public static string? Serial { get; set; } =
@@ -1415,6 +1444,7 @@ public static class SpiderBridgeClient
             if (!Connect()) return false;
             var jar = (site.Jar ?? "").Split(";md5;")[0];
             if (string.IsNullOrWhiteSpace(jar)) return false;
+            if (LocalArmBridge.Enabled) jar = await EnsureClassJarAsync(jar, ct).ConfigureAwait(false);
             var lr = await RpcAsync(new JsonObject
             {
                 ["id"] = Interlocked.Increment(ref _nextId),
@@ -1551,5 +1581,75 @@ public static class SpiderBridgeClient
             return null;
         }
         finally { if (serial) Gate.Release(); }
+    }
+
+    /// <summary>
+    /// 轻量层专用：把「dex 装在 jar 里」的爬虫 jar 转成纯 .class jar（2026-11-11）。
+    /// 订阅里那个 4 MB 的 jar 只有 7 个条目（classes.dex + FishGuard so/md5），
+    /// 桌面 JRE 的 URLClassLoader 读不了 dex ⇒ 108 个站全 ClassNotFoundException。
+    /// 模拟器路径由真 ART 直接吃 dex，所以以前不需要这一步。
+    /// </summary>
+    private static async Task<string> EnsureClassJarAsync(string jarPath, CancellationToken ct)
+    {
+        try
+        {
+            if (!File.Exists(jarPath)) return jarPath;
+            if (!HasEntry(jarPath, ".dex") || HasEntry(jarPath, ".class")) return jarPath;
+
+            var java = Environment.GetEnvironmentVariable("CATCLAW_ARM_JAVA") ?? LocalArmBridge.FindJavaForTools();
+            var bridgeJar = Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE_JAR") ?? LocalArmBridge.FindBridgeJarForTools();
+            if (java is null || bridgeJar is null) return jarPath;
+            var d2j = Path.Combine(Path.GetDirectoryName(bridgeJar)!, "vendor", "dex2jar");
+            if (!Directory.Exists(d2j)) return jarPath;
+
+            var dir = Path.Combine(AppPaths.DataRoot, "jars-c2j");
+            Directory.CreateDirectory(dir);
+            var st = new FileInfo(jarPath);
+            var outJar = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(jarPath)}-{st.Length}-{st.LastWriteTimeUtc.Ticks:x}.jar");
+            if (File.Exists(outJar) && new FileInfo(outJar).Length > 0) return outJar;
+
+            Log?.Invoke($"[bridge] jar 是 dex 载荷，转成 class jar（{Path.GetFileName(jarPath)}，首次约 1 分钟）…");
+            var psi = new ProcessStartInfo(java)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-cp");
+            psi.ArgumentList.Add(Path.Combine(d2j, "*"));
+            psi.ArgumentList.Add("com.googlecode.dex2jar.tools.Dex2jarCmd");
+            psi.ArgumentList.Add("-f");
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add(outJar);
+            psi.ArgumentList.Add(jarPath);
+            using var proc = Process.Start(psi);
+            if (proc is null) return jarPath;
+            proc.OutputDataReceived += (_, __) => { };
+            proc.BeginOutputReadLine();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            var err = await errTask.ConfigureAwait(false);
+            if (proc.ExitCode == 0 && File.Exists(outJar) && new FileInfo(outJar).Length > 0)
+            {
+                Log?.Invoke($"[bridge] 转换完成 → {Path.GetFileName(outJar)}（{new FileInfo(outJar).Length / 1024 / 1024} MB）");
+                return outJar;
+            }
+            Log?.Invoke($"[bridge] dex2jar 失败 exit={proc.ExitCode} {err}".Trim());
+            return jarPath;
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("[bridge] dex→class 转换异常：" + ex.Message);
+            return jarPath;
+        }
+    }
+
+    private static bool HasEntry(string jar, string suffix)
+    {
+        try
+        {
+            using var z = System.IO.Compression.ZipFile.OpenRead(jar);
+            return z.Entries.Any(e => e.FullName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+        }
+        catch { return false; }
     }
 }
