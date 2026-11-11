@@ -1368,8 +1368,14 @@ public static class SpiderBridgeClient
                     return new[] { tid, pg, has ? "true" : "false", has ? map.ToJsonString() : "" };
                 }
             case "searchContent":
-                // 桌面：[key, pg] → bridge：[key, false, pg]（3 参搜不到时会自动裁到 2 参）
-                return new[] { Json(args, 0), "false", Json(args, 1) };
+                // 桌面上游可能传两种形态：
+                //   ① [key, pg]            ② [key, quick, pg]
+                // 原来一律按 ① 处理 ⇒ 传 ② 时 pg 会变成 "false"（把 quick 当成了页码）。
+                {
+                    var key = Json(args, 0);
+                    if (args.Count >= 3) return new[] { key, "false", Json(args, 2) };
+                    return new[] { key, "false", Json(args, 1) };
+                }
             case "detailContent":
                 // 桌面：[ [id1, id2, …] ] → bridge：[id1, id2, …]
                 // （2026-11-11 修：原来落到 default，把整个数组 ToJsonString() 成 "[\"6257.html\"]"，

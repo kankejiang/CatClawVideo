@@ -5025,3 +5025,26 @@ ART 对照、参数 bug、存储、源失效）把 130 节分组列出，每条�
     == 全链路通过 ==
 
 以后谁要判断“这个方案还能不能用”，跑这一条就够了。
+
+### 第一百九十五轮：又一个参数形态 bug（searchContent）
+
+`NormalizeArgs` 对 `searchContent` 一律按 **[key, pg]** 处理：
+
+    return new[] { Json(args, 0), "false", Json(args, 1) };
+
+但桌面上游可能传 **[key, quick, pg]** —— 那样 `Json(args,1)` 拿到的是 `false`，
+**页码变成了 "false"**，搜索自然搜不到。
+
+改成按参数个数判断：
+
+    args.Count >= 3 ? [key, "false", args[2]] : [key, "false", args[1]]
+
+实测（Dm84，两种形态都应该一样）：
+
+    [s] 2参 结果数=34 长度=5486
+    [s] 3参 结果数=34 长度=5486
+
+### 这一轮的教训
+
+detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArgs 里还藏着别的形态错配**。
+修完 detail 之后应当**把所有 case 都过一遍参数形态**，而不是等下一次撞上。
