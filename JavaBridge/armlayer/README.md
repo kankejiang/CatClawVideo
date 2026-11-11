@@ -4682,3 +4682,31 @@ f0 是 jsoup 的被混淆包（p=Node、k=Element、h0.d=Element、Q=selectFirst
 
 1. 只看一处反汇编就下“这是 X 的入口”的结论，很容易错——先确认那个类到底是什么
 2. 建通道之前，先用日志证明“这个机制真的被调用”（getCookie 计数就是这么发现的）
+
+### 补充（第一百七十五轮）：试了“把 Cookie 写进 ext”，没有任何变化
+
+Libvio 的 ext 是镜像站列表：
+
+    {"site":["https://libviofabu.com","https://libvio.app",…]}
+
+试了三种 ext 变体，detail 返回**完全相同**（230 B 空记录）：
+
+| ext | detail 长度 |
+| --- | --- |
+| 原样 | 230 |
+| 加 `cookie` | 230 |
+| 加 `cookie` + `ua` | 230 |
+
+### 说明
+
+- 这个站点不认 ext 里的 `cookie` 字段（至少这个壳版本不认）
+- 之前那次 375 B 的“Cookie 卡片”是**另一时刻**的响应，同 id 现在直出空记录 ——
+  站点侧状态在变，单次结果不可当作规律
+
+### 现状（诚实版）
+
+| 项 | 状态 |
+| --- | --- |
+| Cookie 从哪来 | **未知**（CookieManager 不用、ext 不认） |
+| 详情能否出 | 这批站点目前都出不来 |
+| 已实现但暂无用的 | CookieManager 桩、cookie op、SpiderCookies、设置页入口 |
