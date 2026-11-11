@@ -5048,3 +5048,30 @@ ART 对照、参数 bug、存储、源失效）把 130 节分组列出，每条�
 
 detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArgs 里还藏着别的形态错配**。
 修完 detail 之后应当**把所有 case 都过一遍参数形态**，而不是等下一次撞上。
+
+### 第一百九十六轮：桥侧同一处 bug 也修了
+
+客户端修完之后回头看桥：`callInner` 的 `searchContent` 分支用的是：
+
+    invoke(instance, args.optString(0), false, args.optString(1))   // ← 页码取错位置
+
+宿主发的是 `[key, "false", pg]`，**第 3 个才是页码**。
+改成 `args.length() >= 3 ? args.optString(2) : "1"`。
+
+### 复核（两处都修之后）
+
+    [s] 2参 结果数=34 长度=5486
+    [s] 3参 结果数=34 长度=5486
+
+    全链路：home 9539B → category 6199B → detail 1180B → player 505B + 真实 url
+    == 全链路通过 ==
+
+### 现在参数形态的约定（写在代码注释里了）
+
+| 方法 | 宿主发送 | 含义 |
+| --- | --- | --- |
+| homeContent | `[bool]` | 是否过滤 |
+| categoryContent | `[tid, pg, filter, {ext}]` | 第 3 个是 filter |
+| detailContent | `[[id…]]` | **内层才是 id 数组** |
+| searchContent | `[key, "false", pg]` | 第 2 个是 quick，第 3 个是 pg |
+| playerContent | `[flag, id, ""]` | 第 3 个是空表 |

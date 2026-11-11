@@ -1885,10 +1885,12 @@ public class Server {
                     result = cls.getMethod("detailContent", List.class).invoke(instance, ids);
                 }
                 case "searchContent" -> {
-                    // 3 参（pg 为 String）优先，回退 2 参
+                    // 宿主发 [key, "false", pg]：页码是**第 3 个**，不是第 2 个（第 2 个是 quick）。
+                    // 原来错用 args.optString(1)，页码变成 "false"（2026-11-11 与客户端同一类 bug 一起修）。
+                    String sPg = args != null && args.length() >= 3 ? args.optString(2) : "1";
                     try {
                         result = cls.getMethod("searchContent", String.class, boolean.class, String.class)
-                                .invoke(instance, args.optString(0), false, args.optString(1));
+                                .invoke(instance, args.optString(0), false, sPg);
                     } catch (NoSuchMethodException e) {
                         result = cls.getMethod("searchContent", String.class, boolean.class)
                                 .invoke(instance, args.optString(0), false);
