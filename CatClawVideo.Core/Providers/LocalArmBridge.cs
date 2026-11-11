@@ -81,12 +81,18 @@ public static class LocalArmBridge
                                  "com.github.catvod.spider.FishCrypto#l," +
                                  "com.github.catvod.spider.FishCrypto#n," +
                                  "com.github.catvod.spider.merge.A.z1#c");
-            psi.ArgumentList.Add("-Darmlayer.qemu=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_QEMU")
-                ?? "/mnt/d/Code/CatClawVideo/JavaBridge/qemu-src/art/qemu-aarch64-static"));
-            psi.ArgumentList.Add("-Darmlayer.sysroot=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_SYSROOT")
-                ?? "/mnt/d/Code/.armlayer/sysroot"));
-            psi.ArgumentList.Add("-Darmlayer.host=" + (Environment.GetEnvironmentVariable("CATCLAW_ARM_HOST")
-                ?? "/mnt/d/Code/.armlayer/jnihost_arm64"));
+            // ★ 2026-11-11 修：这三条原来是**开发机绝对路径**（/mnt/d/Code/…），
+            //   安装到别的机器上必然不存在 ⇒ 桥起不来 ⇒ 静默回落到模拟器。
+            //   现在优先用随包分发的 JavaBridge/armlayer/，找不到才退回旧默认值。
+            psi.ArgumentList.Add("-Darmlayer.qemu=" + ArmRuntime("qemu-aarch64-static",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_QEMU"),
+                "/mnt/d/Code/CatClawVideo/JavaBridge/qemu-src/art/qemu-aarch64-static"));
+            psi.ArgumentList.Add("-Darmlayer.sysroot=" + ArmRuntime("sysroot",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_SYSROOT"),
+                "/mnt/d/Code/.armlayer/sysroot"));
+            psi.ArgumentList.Add("-Darmlayer.host=" + ArmRuntime("jnihost_arm64",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_HOST"),
+                "/mnt/d/Code/.armlayer/jnihost_arm64"));
             psi.ArgumentList.Add("-cp");
             psi.ArgumentList.Add(ClassPath(jar));
             psi.ArgumentList.Add("bridge.Server");
@@ -192,6 +198,46 @@ public static class LocalArmBridge
         {
             var p = Path.Combine(root, "JavaBridge", "bridge.jar");
             if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 解析 ARM 运行时文件：环境变量 → 随包 `JavaBridge/armlayer/` → 旧开发机默认值。
+    /// 随包的 Windows 路径会转成 WSL 路径（/mnt/d/…），因为 jnihost 是 ELF、只能由 wsl 里的 qemu 执行。
+    /// </summary>
+    private static string ArmRuntime(string name, string? env, string devDefault)
+    {
+        if (!string.IsNullOrEmpty(env)) return env!;
+        var jb = FindJavaBridgeDir();
+        if (jb is not null)
+        {
+            var p = Path.Combine(jb, "armlayer", name);
+            if (File.Exists(p) || Directory.Exists(p)) return ToWslPath(p);
+        }
+        return devDefault;
+    }
+
+    /// <summary>Windows 路径 → WSL 路径（D:\a\b → /mnt/d/a/b）；已经是 / 开头就原样返回。</summary>
+    private static string ToWslPath(string path)
+    {
+        if (path.StartsWith("/")) return path;
+        if (path.Length >= 2 && path[1] == ':' && char.IsLetter(path[0]))
+        {
+            var sb = new System.Text.StringBuilder("/mnt/");
+            sb.Append(char.ToLowerInvariant(path[0]));
+            for (var i = 2; i < path.Length; i++) sb.Append(path[i] == '\\' ? '/' : path[i]);
+            return sb.ToString();
+        }
+        return path;
+    }
+
+    private static string? FindJavaBridgeDir()
+    {
+        foreach (var root in Candidates())
+        {
+            var p = Path.Combine(root, "JavaBridge");
+            if (Directory.Exists(p)) return p;
         }
         return null;
     }

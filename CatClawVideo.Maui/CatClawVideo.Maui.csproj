@@ -329,6 +329,17 @@
 	     ART guest 里，宿主不再常驻任何 Java 进程；纯 .class jar 的 d8 预转换改用
 	     系统 Java（有就用、没有则该类 jar 源明确报错）。 -->
 	<ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+		<!-- 轻量 ARM 层运行时（2026-11-11）：jnihost 是 ELF，只能由 WSL 里的 qemu 执行。
+		     不随包分发 ⇒ LocalArmBridge 找不到 ⇒ 静默回落模拟器（这就是"还是用虚拟机"的实际原因）。 -->
+		<Content Include="..\JavaBridge\armlayer\runtime\**\*">
+		  <Link>JavaBridge\armlayer\runtime\%(RecursiveDir)%(Filename)%(Extension)</Link>
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<!-- JRE：轻量层要用本机 JRE 跑 jar，没有它整条路起不来（已退役过，2026-11-11 重新随包） -->
+		<Content Include="..\JavaBridge\jre\**\*">
+		  <Link>JavaBridge\jre\%(RecursiveDir)%(Filename)%(Extension)</Link>
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
 		<Content Include="..\JavaBridge\bridge.jar">
 			<Link>JavaBridge\bridge.jar</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

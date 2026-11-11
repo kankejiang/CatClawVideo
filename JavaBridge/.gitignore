@@ -4,3 +4,7 @@ data/
 sources.txt
 *.log
 build-unidbg/
+
+# 轻量层的随包运行时（体积大、由构建脚本从开发机拷入）
+armlayer/runtime/
+jre/

@@ -5175,3 +5175,43 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 - 自己用 ssKey 解：5 种密钥 × 3 种模式全乱码（早期）
 
 剩下唯一可能是有状态的 `cKey(php, site)` 组合，而 `php`/`site` 本身就在密文里 —— 鸡生蛋问题。
+
+## 一百三十一、第一百九十一轮：“为什么还是用虚拟机方案”——找到了
+
+### 现象
+
+用户说打开轻量层之后**仍然走模拟器**。
+
+### 根因（两条，都在打包与路径上）
+
+1. **随包的 JavaBridge 里没有 JRE**（2026-09-29 退役时撤掉了 `jre\`，60.9MB）。
+   `LocalArmBridge.FindJava()` 找不到 `JavaBridge\jre\bin\java.exe` ⇒ `TryStartAsync` 直接返回 false
+   ⇒ `EnsureReadyAsync` 打印“[arm] 找不到 java 或 bridge.jar，回落到模拟器方案”**静默回落**。
+2. **三条运行时路径写死成开发机绝对路径**：
+
+       -Darmlayer.qemu=/mnt/d/Code/CatClawVideo/JavaBridge/qemu-src/art/qemu-aarch64-static
+       -Darmlayer.sysroot=/mnt/d/Code/.armlayer/sysroot
+       -Darmlayer.host=/mnt/d/Code/.armlayer/jnihost_arm64
+
+   换台机器/换个盘符必然不存在 —— 就算有 JRE 也起不来。
+
+### 修法
+
+1. `JavaBridge\armlayer\runtime\` 收纳 ARM 运行时（qemu 12.3MB + sysroot 4.3MB + jnihost 96KB = 16.7MB），
+   与 `JavaBridge\jre\` 一起随包分发（csproj 两个 `<Content Include>`）。
+2. `LocalArmBridge` 新增 `ArmRuntime()`：**环境变量 → 随包 `JavaBridge/armlayer/runtime/` → 旧默认值**，
+   并把 Windows 路径自动转成 WSL 路径（`D:\a\b` → `/mnt/d/a/b`）。
+
+### 实测（用**打包产物**本身跑的）
+
+    目录：CatClawVideo.Maui\bin\Debug\net11.0-windows10.0.26100.0\win-x64\JavaBridge
+    ping: True
+    load: True
+    home: 9539 B
+
+也就是说：**只靠随包文件，轻量层能起来并出真实数据**。
+
+### 仍然存在的硬前提
+
+`jnihost_arm64` 是 **ELF**，只能由 **WSL 里的 qemu** 执行 ——
+所以这台机器（以及任何要用轻量层的机器）**必须有 WSL**。没有 WSL 时仍然回落模拟器（行为与以前一致）。
