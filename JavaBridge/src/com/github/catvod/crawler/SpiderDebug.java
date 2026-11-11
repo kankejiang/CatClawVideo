@@ -2,6 +2,10 @@ package com.github.catvod.crawler;
 
 /** TVBox SpiderDebug 日志 stub。 */
 public class SpiderDebug {
+    /** 已经打过栈的消息文本（同类只打一次）。 */
+    private static final java.util.Set<String> STACKED =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
     /**
      * 异常日志：**打出完整栈**（2026-11-08）。原来只打 toString，
      * 壳把「反射拿不到 Method」这类信息全吞在一句 NPE 里，排障时看不到是谁、调了什么。

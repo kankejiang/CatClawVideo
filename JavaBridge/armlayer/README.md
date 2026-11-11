@@ -4934,3 +4934,20 @@ load + search + detail：**prefs 相关行数 = 0**。
 | 直播/JS 类站点 | 需要 js 运行时，不走 jar | ❌ 不在本方案范围 |
 
 **也就是说：剩下的失败没有一类是“桥/执行层写错了”。**
+
+### 第一百八十八轮：日志被自己的插桩淹没了（修）
+
+`SpiderDebug.log(String)` 那段“守卫类消息补调用栈”的插桩是**每条都打栈**，
+而壳的 `boot guard pending` 每秒打一次 —— 一轮装载下来几百行栈，
+把真正要找的 `DECRYPT`/`[cookie]` 行全埋了（本轮想追解密路径时就被埋了）。
+
+改成**同类消息只打第一次的栈**（`Set<String> STACKED`）：
+
+    if (STACKED.add(msg)) new Throwable("[SpiderDebug 调用栈]").printStackTrace();
+
+这不改变任何行为，只是让日志重新可读。
+
+### 顺带确认
+
+`NiuLai` 这类加密 ext 站点仍然是 `IOException: NiuLai ext requires only php and site` ——
+**站点收到的是密文**，说明宿主这边没有替它解密（`FishCrypto.g` 在我们环境里返回 `{}`，第 133 轮 ART 上同样）。
