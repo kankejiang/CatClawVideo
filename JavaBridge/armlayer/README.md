@@ -4991,3 +4991,17 @@ load + search + detail：**prefs 相关行数 = 0**。
 ART 对照、参数 bug、存储、源失效）把 130 节分组列出，每条带节号。
 
 以后要查“某个方向是不是试过”，先看 `索引.md`。
+
+### 第一百九十二轮：第二个独立站点的全链路复核
+
+换一个完全不同的站点（酷狗 / csp_Kugou）：
+
+    home=159B    分类=6666|0
+    category=1114B   id=https://www.kugou.com/yy/rank/home/1-6666.html?from=rank
+    detail=1518B     from=Qile
+    player=214B      url=https://www.kugou.com/mixsong/g9b2v34b.html
+
+加上前面的 Dm84（detail=1180B / player=505B / url=hhjx.hhplayer.com），
+**两个互不相干的站点、两条独立链路都跑通了。**
+
+这排除了“只有某一个站能跑通”的可能。
