@@ -4710,3 +4710,22 @@ Libvio 的 ext 是镜像站列表：
 | Cookie 从哪来 | **未知**（CookieManager 不用、ext 不认） |
 | 详情能否出 | 这批站点目前都出不来 |
 | 已实现但暂无用的 | CookieManager 桩、cookie op、SpiderCookies、设置页入口 |
+
+### 补充（第一百七十六轮）：SharedPreferences 也不是它读数据的地方
+
+桥本来就有全量 prefs 读日志（`[prefs 全量读] <名字>.<键> → …`）。跑了一遍 Libvio 的
+load + search + detail：**prefs 相关行数 = 0**。
+
+也就是说：这个壳在这条路径上**不读 SharedPreferences**。
+（CookieManager 不用、ext 不认、SharedPreferences 不读。）
+
+## 还没试过的（留给后面的人）
+
+1. **看壳到底从哪里读持久数据**：把所有 `File`/`SQLiteDatabase`/`HttpURLConnection` 的调用点
+   统计出来，找“读写同一个路径”的配对 —— 比继续猜 API 名有效
+2. **在真机上抓包**：用 mitmproxy 看产品访问站点时带了什么 Cookie/Header，
+   再反推它从哪读（这是唯一能直接看到“正常工作时数据长什么样”的办法）
+3. **换一批源验证“详情本来能不能出”**：现在的订阅里可能大量站点已失效，
+   用官方示例源跑一次，能区分“壳不行”和“源不行”
+
+以上三条都不是“再试一个字段名”，而是换方法。
