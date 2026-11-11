@@ -4582,3 +4582,27 @@ ART 的返回原文：
 
 把 App 侧的 Cookie（用户粘贴/浏览器导出）通过 `cookie` op 推给桥，
 并在调用站点前自动推一次。这样 Libvio 这类站点就有机会出真实详情。
+
+### 第一百七十轮：把 Cookie 通道接到应用侧
+
+新增 `CatClawVideo.Core/Providers/SpiderCookies.cs`：
+
+- 文件：`{AppData}\CatClawVideo\spider-cookies.json`（可用 `CATCLAW_COOKIE_FILE` 覆盖）
+- 格式：`{"libvio.host":"cf_clearance=…; token=…", "*":"兜底"}`
+- API：`Load() / Get(host) / Set(host, cookie)`
+
+`SpiderBridgeClient` 在首次就绪时调用 `PushCookiesOnceAsync`，把每条 Cookie 用
+`{"op":"cookie"}` 推给桥；桥放进 `CookieManager` 桩里。
+
+实测：
+
+    [c] 读到: cf_clearance=diag; token=abc
+    [c] home=39B
+
+（写入/读取/推送链路通；具体站点能否出详情取决于 Cookie 是否有效。）
+
+### 踩到的坑（记一笔）
+
+在**本会话的沙箱里**，子进程写 `%APPDATA%\CatClawVideo.debug\` 会被拒
+（PowerShell 同路径可写，dotnet 进程不行），所以加了 `CATCLAW_COOKIE_FILE` 覆盖，
+测试时指向工作区。产品正常运行不受影响。

@@ -1292,6 +1292,36 @@ public static class SpiderBridgeClient
 
     /// <summary>把桌面桥的参数形态规整成 bridge APK 那边的形态（见各处注释）。</summary>
     /// <summary>详情/播放"看着成功但其实没有内容"的三种形态，命中即判定该站点需要完整后端。</summary>
+
+    private static volatile bool _cookiesPushed;
+
+    /// <summary>
+    /// 把 <see cref="SpiderCookies"/> 里的 Cookie 推给桥一次（每个桥进程一次）。
+    /// 壳里的站点通过 android.webkit.CookieManager 读登录态；桥那边是桩，值由宿主喂。
+    /// </summary>
+    public static async Task PushCookiesOnceAsync(CancellationToken ct)
+    {
+        if (_cookiesPushed) return;
+        var all = SpiderCookies.Load();
+        if (all.Count == 0) { _cookiesPushed = true; return; }
+        _cookiesPushed = true;
+        foreach (var kv in all)
+        {
+            try
+            {
+                await RpcAsync(new JsonObject
+                {
+                    ["id"] = Interlocked.Increment(ref _nextId),
+                    ["op"] = "cookie",
+                    ["host"] = kv.Key,
+                    ["value"] = kv.Value,
+                }, ct).ConfigureAwait(false);
+                Log?.Invoke($"[bridge] 已推送 Cookie：{kv.Key}（{kv.Value.Length} 字符）");
+            }
+            catch (Exception ex) { Log?.Invoke($"[bridge] 推送 Cookie 失败 {kv.Key}：{ex.Message}"); }
+        }
+    }
+
     private static bool CheckNeedsFullBackend(VodSiteInfo site, string method, string result)
     {
         if (method is not ("detailContent" or "playerContent")) return false;
@@ -1357,6 +1387,7 @@ public static class SpiderBridgeClient
         if (!ShouldRoute(site)) return false;
         if (Loaded.ContainsKey(site.Key)) return true;
         if (!await EnsureReadyAsync(ct).ConfigureAwait(false)) return false;
+        await PushCookiesOnceAsync(ct).ConfigureAwait(false);
         await LoadGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -1408,6 +1439,7 @@ public static class SpiderBridgeClient
             return null;
         }
         if (!await EnsureReadyAsync(ct).ConfigureAwait(false)) return null;
+        await PushCookiesOnceAsync(ct).ConfigureAwait(false);
 
         // ★ 2026-10-12 拆锁：原来一把 Gate 把 load + call + 等响应整段锁死，97 个站全排一条队。
         //   现在 load 段走 LoadGate（转译层同刻只容一个 load），call 段**不持任何全局锁** ——
