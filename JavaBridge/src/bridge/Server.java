@@ -1868,8 +1868,20 @@ public class Server {
                             .invoke(instance, args.optString(0), args.optString(1), !ext.isEmpty(), ext);
                 }
                 case "detailContent" -> {
+                    // ★ 2026-11-11 修：宿主发的 args 是 [[\"id\"]]（外面一层是参数表，里面才是 id 数组）。
+                    //   原来直接 args.optString(0)，拿到的是 JSON 文本 [\"6343.html\"]（带括号和引号），
+                    //   站点用它去拼 URL ⇒ 一律 404 ⇒ 返回空记录，而且 vod_id 里能看到这层引号。
+                    //   这是“详情永远为空”的真正原因之一。
                     List<String> ids = new ArrayList<>();
-                    ids.add(args.optString(0));
+                    Object first = args == null || args.length() == 0 ? null : args.opt(0);
+                    if (first instanceof org.json.JSONArray inner) {
+                        for (int i = 0; i < inner.length(); i++) {
+                            String s = inner.optString(i, "");
+                            if (!s.isEmpty()) ids.add(s);
+                        }
+                    } else if (first != null) {
+                        ids.add(String.valueOf(first));
+                    }
                     result = cls.getMethod("detailContent", List.class).invoke(instance, ids);
                 }
                 case "searchContent" -> {
