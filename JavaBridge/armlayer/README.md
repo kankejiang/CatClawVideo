@@ -4606,3 +4606,23 @@ ART 的返回原文：
 在**本会话的沙箱里**，子进程写 `%APPDATA%\CatClawVideo.debug\` 会被拒
 （PowerShell 同路径可写，dotnet 进程不行），所以加了 `CATCLAW_COOKIE_FILE` 覆盖，
 测试时指向工作区。产品正常运行不受影响。
+
+### 第一百七十二轮：链路实测 + 修掉一个真 bug
+
+先按“只调 `PreloadSiteAsync`、不手动推送”的方式验证，第一次就抓到一个 bug：
+
+    [bridge] 推送 Cookie 失败 libvio.host：bridge 未连接
+    [bridge] 预加载 cookiecheck2 已装载（csp_Libvio）
+
+**推送发生在 RPC 连接建立之前**，Cookie 被静默丢掉，而装载照常成功 ——
+这种“看起来成功、实际没生效”的问题最难发现。
+
+修法：`PushCookiesOnceAsync` 里先 `Connect()`；只有全部推成功才置 `_cookiesPushed`。
+
+修完：
+
+    [arm] [cookie] libvio.host ← 28 字符
+    [bridge] 已推送 Cookie：libvio.host（28 字符）
+    [bridge] 预加载 cookiecheck2 已装载（csp_Libvio）
+
+**桥确实收到了，链路打通。**

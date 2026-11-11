@@ -1304,7 +1304,9 @@ public static class SpiderBridgeClient
         if (_cookiesPushed) return;
         var all = SpiderCookies.Load();
         if (all.Count == 0) { _cookiesPushed = true; return; }
-        _cookiesPushed = true;
+        // 必须**先连上**：这个方法在 EnsureReadyAsync 之后立刻被调用，
+        // 但此时 RPC 连接可能还没建立（实测会报“bridge 未连接”，然后静默丢掉 Cookie）。
+        if (!Connect()) return;
         foreach (var kv in all)
         {
             try
@@ -1318,8 +1320,9 @@ public static class SpiderBridgeClient
                 }, ct).ConfigureAwait(false);
                 Log?.Invoke($"[bridge] 已推送 Cookie：{kv.Key}（{kv.Value.Length} 字符）");
             }
-            catch (Exception ex) { Log?.Invoke($"[bridge] 推送 Cookie 失败 {kv.Key}：{ex.Message}"); }
+            catch (Exception ex) { Log?.Invoke($"[bridge] 推送 Cookie 失败 {kv.Key}：{ex.Message}"); return; }
         }
+        _cookiesPushed = true;
     }
 
     private static bool CheckNeedsFullBackend(VodSiteInfo site, string method, string result)
