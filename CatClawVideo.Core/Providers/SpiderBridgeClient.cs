@@ -1370,6 +1370,17 @@ public static class SpiderBridgeClient
             case "searchContent":
                 // 桌面：[key, pg] → bridge：[key, false, pg]（3 参搜不到时会自动裁到 2 参）
                 return new[] { Json(args, 0), "false", Json(args, 1) };
+            case "detailContent":
+                // 桌面：[ [id1, id2, …] ] → bridge：[id1, id2, …]
+                // （2026-11-11 修：原来落到 default，把整个数组 ToJsonString() 成 "[\"6257.html\"]"，
+                //   站点拿它拼 URL ⇒ 详情一律空记录。桥那边也已兼容“收到 JSON 文本”的情况，但源头在这里。）
+                {
+                    var first = args.Count > 0 ? args[0] : null;
+                    if (first is JsonArray ids)
+                        return ids.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : "")
+                                  .Where(s => s.Length > 0).ToArray();
+                    return new[] { Json(args, 0) };
+                }
             case "playerContent":
                 // 桌面：[flag, id] → bridge：[flag, id, ""]（第 3 参是 List，空串 → 空表）
                 return new[] { Json(args, 0), Json(args, 1), "" };

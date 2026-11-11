@@ -4836,3 +4836,22 @@ load + search + detail：**prefs 相关行数 = 0**。
 1. 上面的实测跑的是 **pg.jar（标准 TVBox 源）**，不是我们那份已经大面积失效的订阅
 2. 本订阅里 14 个站只有 3 个还有可用分类 —— 这是**源的问题**，不是桥的问题
 3. 壳（FishGuard）源仍需要那几个 gate 才能出首页；标准源不需要
+
+### 第一百八十一轮：修在客户端（源头）——应用自己的调用链全通了
+
+上一轮修的是桥（收到 JSON 文本时也能解开）；这一轮找到**真正产生 JSON 文本的地方**：
+`SpiderBridgeClient.NormalizeArgs` 的 `default` 分支把 `[ [id] ]` 整体 `ToJsonString()`，
+于是发出去的是 `["[\"6257.html\"]"]`。
+
+加了一个 case：
+
+    case "detailContent": 若 args[0] 是数组 → 逐个取字符串，铺平成一维
+
+改完走**应用自己的调用链**（`SpiderBridgeClient.TryCallAsync`）：
+
+    [t] home=9539B      分类=1
+    [t] category=6199B  影片=6257.html
+    [t] detail=1180B    from=线路1  首集=37$/p/6257-1-37.html
+    [t] player=505B     url=https://hhjx.hhplayer.com/?url=8EF5DD07…
+
+**首页 → 分类 → 详情 → 播放，全程走产品代码，链路完整。**
