@@ -4913,3 +4913,24 @@ load + search + detail：**prefs 相关行数 = 0**。
     用本机 JRE 跑爬虫壳，不启动模拟器；首页/详情/播放都走它（默认关）
 
 开启提示也改成“首页、详情、播放都走本机，冷启动约 5 秒”。
+
+### 第一百八十七轮：那 37 个“装载失败”的站点，ext 到底是什么
+
+抽查它们的 ext：**全部是加密串**（base64，形如 `Ab6RU4ow2BTC3y169gXHkoGyOzagKI89k…`）：
+
+    嗑剧      ext: "Ab6RU4ow2BTC3y169gXHkoGyOzagKI89ksf5hxcm0/J5a7/pusSapfK8O…"
+    凝光      ext: "AbHckdJkP3IQGfQAetQhutxB3VjOrW67VMoOo8mAdc9grkAgbVv7bUgWbHKH…"
+    zhiqiu    ext: "ATuDzsbtXNA1mpnRWIpcUB8B2+hY3LMP/3Z1xXurADboE8cAKUOjUN6TXi…"
+
+站点 init 报的 `NiuLai ext requires only php and site`，就是**解密失败后拿到的仍是密文**导致的。
+
+### 这解释了剩下那部分失败的边界
+
+| 失败类型 | 原因 | 能否在本方案内解决 |
+| --- | --- | --- |
+| 加密 ext（37 个） | 壳的 `g()` 在非官方宿主上返回 `{}` | ❌ 需要守卫解密能力 |
+| 站点已失效 | 站点自身下线/改版 | ❌ 数据问题 |
+| 需要 Cookie | 站点风控 | ⚠ 需要用户提供 |
+| 直播/JS 类站点 | 需要 js 运行时，不走 jar | ❌ 不在本方案范围 |
+
+**也就是说：剩下的失败没有一类是“桥/执行层写错了”。**
