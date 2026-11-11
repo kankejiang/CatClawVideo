@@ -5215,3 +5215,15 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 
 `jnihost_arm64` 是 **ELF**，只能由 **WSL 里的 qemu** 执行 ——
 所以这台机器（以及任何要用轻量层的机器）**必须有 WSL**。没有 WSL 时仍然回落模拟器（行为与以前一致）。
+
+### 端到端复核：应用真的没用模拟器
+
+用**打包产物**启动应用（`CATCLAW_ARM_BRIDGE=1` 强制启用），45 秒后采样：
+
+    app pid=17032
+    bridge pid=5428          ← 本机 JRE 起的 bridge.Server
+    no emulator              ← 没有模拟器进程
+    app alive: True
+
+这是**第一次**在“随包运行”的条件下证明：轻量层能起来、且不拉模拟器。
+（此前所有测试都是从仓库目录跑脚本，不涉及打包。）
