@@ -32,8 +32,11 @@ public class CookieManager {
 
     /** 读某个 URL 的 Cookie 串；没有就是空串（Android 语义：null 表示没有）。 */
     public String getCookie(String url) {
-        String v = STORE.get(hostOf(url));
+        String h = hostOf(url);
+        String v = STORE.get(h);
         if (v == null) v = STORE.get("*");
+        // 诊断（2026-11-11）：站点是否真的来读 Cookie、读的是哪个 host。
+        System.err.println("[cookie] getCookie " + h + " -> " + (v == null ? "(无)" : v.length() + " 字符"));
         return v == null ? null : v;
     }
 

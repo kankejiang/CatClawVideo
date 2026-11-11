@@ -4626,3 +4626,36 @@ ART 的返回原文：
     [bridge] 预加载 cookiecheck2 已装载（csp_Libvio）
 
 **桥确实收到了，链路打通。**
+
+### 补充（第一百七十三轮）：**这个壳根本不用 `android.webkit.CookieManager`**
+
+给 CookieManager 加了读取日志之后跑 Libvio：
+
+    search: {"list":[{"vod_id":"714891553","vod_name":"庆余年 第二季",…}]}   ← 真实数据
+    getCookie 调用次数: 0
+
+再静态统计整个 jar：
+
+    CookieManager       引用类数 = 0
+    CookieStore         引用类数 = 0
+    SharedPreferences   引用类数 = 5
+    getCookie           出现在 2 个类（PanWebShare123 / PanWebShareGuangYa，是它们自己的方法）
+
+而壳里读 Cookie 的正经入口是：
+
+    merge.f0.k.Q(String) → merge.h0.d → d.g()   // 壳自己的 Cookie 仓库
+
+### 结论（要更正的）
+
+| 之前的说法 | 实际 |
+| --- | --- |
+| “站点用 `CookieManager` 读登录态，我们补上就能通” | **这个壳压根不碰 `CookieManager`** |
+| “Libvio 的 Cookie 卡片说明桩生效了” | 那句话来自壳自己的仓库/站点的业务判断，不是我们的桩 |
+
+**因此第 169–172 轮那套 Cookie 通道，对这个壳是无效的**
+（对别的壳可能有用——很多 TVBox 壳确实用 `CookieManager`）。
+
+### 要真正喂 Cookie，得往壳自己的仓库里写
+
+`merge.f0.k` / `merge.h0.d` —— 下一轮再查它们的 setter；
+这条路依赖壳内部实现，稳定性远不如 Android 标准接口。
