@@ -174,10 +174,22 @@ def check(entries):
     missing = [r for r in REQUIRE if r not in kind]
     if missing:
         raise SystemExit("拒绝打包：缺必需条目 %s" % missing)
-    head = read_entry("init", src["init"])[:32] if kind["init"] == "file" else b""
+    head = read_entry("init", src["init"]) if kind["init"] == "file" else b""
     if not (head[:4] == b"\x7fELF" or (head[:2] == b"#!" and b"/bin/sh" in head)):
         raise SystemExit("拒绝打包：/init 既不是 ELF 也不是 `#!/bin/sh` 脚本"
                          "（实测 `#!/bin/busybox sh` 在 PID1 的 execve 里稳定 ENOENT）")
+    # CRLF 检查：本仓 core.autocrlf 默认开，脚本一旦在 checkout 时被换成 CRLF，
+    # 打进 initramfs 后内核的表现是 `Failed to execute /init (error -2)` —— 现场在 guest 里，
+    # 宿主只看到一次 panic，跟「公式错了」一样查不动。所以在**打包这一步**就拒。
+    for name, k, _, arg in entries:
+        if k == "file" and (name == "init" or name.endswith(".sh")):
+            body = head if name == "init" else read_entry(name, arg)
+            if body[:4] == b"\x7fELF":
+                continue  # ELF 里的 0x0D 只是数据，不是换行（拿二进制当脚本查会一片假红）
+            if b"\r" in body:
+                raise SystemExit("拒绝打包：条目 %s 里有 CR（CRLF 换行）。"
+                                 "busybox sh 会把 `#!/bin/sh\\r` 的解释器名当成 \"/bin/sh\\r\"，"
+                                 "内核 execve 得到 ENOENT。请确认 .gitattributes 的 eol=lf 生效。" % name)
     if kind["bin/sh"] != "link":
         raise SystemExit("拒绝打包：/bin/sh 必须是符号链接（指向 /bin/busybox）—— shebang 走的是它")
     bad = [e[0] for e in entries
