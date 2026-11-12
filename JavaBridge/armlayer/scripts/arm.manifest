@@ -1,0 +1,34 @@
+# aarch64 mini guest 的 initramfs 清单（Windows 构建位唯一可行的输入：这里不依赖软链/设备节点能力）
+# 本文件产出的 cpio 已钉死为 sha256 b0d117b0466e39880d9f1cdaae4a1800d626fae5fc610ef8ba7cec80d4ddc525
+#   python JavaBridge/armlayer/scripts/pack_initrd.py --manifest <本文件> -o arm.cpio.gz
+# ⚠ 下面三条的本地路径是**实验期暂存位**，随包前必须换成包内归属（第 3 步定）：
+#   - bin/busybox、lib/ld-musl-aarch64.so.1：Alpine aarch64 netboot 解出来的件（919,232 / 723,408 B），
+#     仓库里目前没有；
+#   - usr/guest/FishGuard-v8.so：从 4MB Guard jar 里解出的 arm64 库（735,264 B），按站点动态变化，
+#     生产上这条应由宿主释放、不能写死在 initrd 里。
+# 其余件都在仓库内：内核见 vmlinuz-virt（9,196,032 B，Alpine aarch64，也还没入库）。
+dir bin
+dir dev
+dir lib
+dir system
+dir system/bin
+dir system/lib64
+dir tmp
+dir usr
+dir usr/guest
+file init JavaBridge/armlayer/scripts/guest_init.sh 755
+file bin/busybox .zwork/armmini/fs/busybox 755
+link bin/sh /bin/busybox
+file lib/ld-musl-aarch64.so.1 .zwork/armmini/fs/ld-musl-aarch64.so.1 755
+link lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1
+dev dev/console 5 1 644
+file system/bin/linker64 JavaBridge/armlayer/runtime/sysroot/system/bin/linker64 755
+file system/lib64/libc++.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc++.so 644
+file system/lib64/libc.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc.so 644
+file system/lib64/libdl.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libdl.so 644
+file system/lib64/liblog.so JavaBridge/armlayer/runtime/sysroot/system/lib64/liblog.so 644
+file system/lib64/libm.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libm.so 644
+file usr/guest/jnihost_arm64 JavaBridge/armlayer/runtime/jnihost_arm64 755
+file usr/guest/FishGuard-v8.so .zwork/armmini/FishGuard-v8.so 644
+file usr/guest/probe.sh JavaBridge/armlayer/scripts/probe.sh 755
+file usr/guest/fixed.txt .zwork/armmini/fixed.txt 644
