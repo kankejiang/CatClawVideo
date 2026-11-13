@@ -223,4 +223,81 @@ class ParserTest {
         assertEquals(1.0f, cues[0].timeSec, 0.01f)
         assertEquals(4, cues[0].mode)  // 底部弹幕
     }
+
+    // ── 真实抓包得到的响应形态（回归夹具） ──────────────────────
+
+    @Test
+    fun `fishcloud homeContent shape has empty class but filter keys`() {
+        // 真机上 csp_FishCloud 的 homeContent 实际返回（截取关键结构）：
+        // class 为空数组，filters 带着分类索引，list 可能为空
+        val json = """
+            {"class":[],"list":[],"filters":{
+              "1":[{"key":"cateId","name":"类型","value":[{"n":"全部","v":"1"},{"n":"科幻片","v":"6"}]}],
+              "2":[{"key":"cateId","name":"类型","value":[{"n":"全部","v":"2"}]}],
+              "26":[]
+            }}
+        """.trimIndent()
+        val cats = SpiderJsonParser.parseCategories(json)
+        assertEquals("应从 filters 键反推出 3 个分类", 3, cats.size)
+        // 有筛选器的分类应带上筛选器
+        val c1 = cats.first { it.id == "1" }
+        assertEquals(1, c1.filters.size)
+        assertEquals("类型", c1.filters[0].name)
+    }
+
+    @Test
+    fun `pianDan search-placeholder detail is recognized as non-playable`() {
+        // csp_PianDan 的 detailContent 实际返回：vod_play_url 是 msearch: 占位符
+        val D = "\u0024\u0024\u0024"
+        val S = "\u0024"
+        val json = "{\"list\":[{\"vod_id\":\"msearch:可能的爱\",\"vod_name\":\"可能的爱\"," +
+            "\"vod_play_from\":\"搜索\",\"vod_play_url\":\"可能的爱" + S + "msearch:可能的爱\"}]," +
+            "\"parse\":0,\"jx\":0}"
+        val srcs = SpiderJsonParser.parsePlaySources(json)
+        assertEquals(1, srcs.size)
+        assertEquals("搜索", srcs[0].name)
+        // 剧集地址不是 http → 调用方应据此判定「无可播线路」，而不是硬喂播放器
+        assertEquals(false, srcs[0].episodes[0].url.startsWith("http"))
+    }
+
+    @Test
+    fun `wogg categoryContent empty response is well-formed`() {
+        // csp_Wogg 实际返回（分类可拿到但列表空）
+        val json = """{"list":[],"parse":0,"jx":0}"""
+        val items = SpiderJsonParser.parseItems(json, "k", "站")
+        assertEquals(0, items.size)
+    }
+
+    @Test
+    fun `maccms live response shape`() {
+        // 实测 cj.lziapi.com 的真实响应片段
+        val json = """
+            {"code":1,"msg":"数据列表","page":1,"pagecount":8190,"limit":20,
+             "class":[{"type_id":1,"type_pid":0,"type_name":"电影片"}],
+             "list":[{"vod_id":132306,"vod_name":"豆腐妈妈","type_id":21,"type_name":"台湾剧",
+                      "vod_pic":"https://p/1.webp","vod_remarks":"更新至12集"}]}
+        """.trimIndent()
+        val cats = SpiderJsonParser.parseCategories(json)
+        assertEquals(1, cats.size)
+        assertEquals("电影片", cats[0].name)
+        val items = SpiderJsonParser.parseItems(json, "lzi", "量子")
+        assertEquals(1, items.size)
+        assertEquals("豆腐妈妈", items[0].title)
+        assertEquals("更新至12集", items[0].remarks)
+    }
+
+    @Test
+    fun `maccms real play url shape`() {
+        // 实测：liangzi 那条线是 /share/xxx（网页），lzm3u8 那条是 index.m3u8（真流）
+        val D = "\u0024\u0024\u0024"
+        val S = "\u0024"
+        val json = "{\"code\":1,\"list\":[{" +
+            "\"vod_play_from\":\"liangzi" + D + "lzm3u8\"," +
+            "\"vod_play_url\":\"HD中字" + S + "https://v.lzcdn27.com/share/aff0a6a4" +
+            D + "HD中字" + S + "https://v.lfthirtytwo.com/20261113/11850_ed8ad5cb/index.m3u8\"}]}"
+        val srcs = SpiderJsonParser.parsePlaySources(json)
+        assertEquals(2, srcs.size)
+        assertTrue(srcs[0].episodes[0].url.contains("/share/"))
+        assertTrue(srcs[1].episodes[0].url.contains(".m3u8"))
+    }
 }

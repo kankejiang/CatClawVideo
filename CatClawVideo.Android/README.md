@@ -174,21 +174,28 @@ adb logcat -s CatClawSelfTest
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），17 个用例覆盖解析层：
+纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**22 个用例全绿**：
 
 ```
-ParserTest > 17 tests, 17 passed
+ParserTest > 22 tests, 22 passed
 ```
 
 覆盖的回归点包括：三重解密（含盐前缀非 4 倍数形态）、多仓展开、裸 MacCMS 自动识别、
-相对 jar 路径解析、filters 空数组反推分类、`vod_score` 字符串容错、
+相对 jar 路径解析、filters 反推分类（含混合形态）、`vod_score` 字符串容错、
 `header` 双重编码、`video://` 嗅探标记、弹幕乱序排序、裸 `&` 修复。
 
-**这些测试抓出了 3 个真实 bug**：
+后半段用例是**真实抓包夹具**：`cj.lziapi.com` 的实际响应、`csp_FishCloud` 的
+`{"class":[],"filters":{...}}`、`csp_PianDan` 的 `msearch:` 占位符、
+`csp_Wogg` 的空列表响应 —— 都是从真机 logcat 抄下来的原始形态。
+
+**这些测试抓出了 4 个真实 bug**：
 1. 隐写提取用了 `android.util.Base64` —— 纯逻辑不该依赖 Android 运行时，改 `java.util.Base64`
-2. 弹幕 XML 解析返回 0 条 —— `XmlPullParser` 是 Android API，单测环境被 stub
+2. 弹幕 XML 解析恒返回 0 条 —— `XmlPullParser` 是 Android API，单测环境被 stub
    （`Method newInstance not mocked`），改 DOM 解析
 3. `filters` 全为空数组时分类推导漏判 —— 实测 FishCloud 返回 `{"1":[],"2":[]}` 形态
+4. **混合形态丢分类** —— `{"1":[...],"26":[]}` 里 `26` 会静默丢失。原因是先判
+   「能解析出筛选器的分类非空就返回」，跳过了对空数组键的处理。
+   第 3、4 点是同一个测试先失败两次才收敛到正确实现。
 
 第 2 点同样影响 `MacCmsXml`（也用了 XmlPullParser），已一并改为 DOM。
 

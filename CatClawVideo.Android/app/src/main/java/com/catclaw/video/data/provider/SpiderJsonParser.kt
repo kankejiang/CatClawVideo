@@ -55,26 +55,24 @@ object SpiderJsonParser {
         }
         if (fromClass.isNotEmpty()) return fromClass
 
-        // ★ 兜底：部分站点（实测 FishCloud）返回 {"class":[], "filters":{"1":[...]}}——
-        //   分类表为空但 filters 里带着完整分类索引。TVBox 对这种情况会得到空分类，
-        //   站点因此在 TVBox 里也「看不见分类」；这里从 filters 的键反推分类，
-        //   让这类站点至少能通过「全部」入口浏览。
-        if (filtersByType.isNotEmpty()) {
-            return filtersByType.keys.map { id ->
-                VodCategory(id, "分类$id", filtersByType[id] ?: emptyList())
+        // ★ 兜底：部分站点（实测 FishCloud）返回 {"class":[], "filters":{"1":[...],"26":[]}}——
+        //   分类表为空但 filters 里带着分类索引。TVBox 对这种情况会得到空分类，
+        //   站点因此在 TVBox 里也「看不见分类」；这里从 filters 的**全部键**反推分类。
+        //   注意必须用 keySet() 而不是「能解析出筛选器的分类」——否则
+        //   {"1":[...], "26":[]} 这种混合形态会丢掉 26（实测 FishCloud 就是混合的）。
+        if (fromClass.isEmpty()) {
+            val filterKeys = root.get("filters")
+                ?.takeIf { it.isJsonObject }
+                ?.asJsonObject
+                ?.keySet()
+                ?.toList()
+            if (!filterKeys.isNullOrEmpty()) {
+                return filterKeys.map { id ->
+                    VodCategory(id, "分类$id", filtersByType[id] ?: emptyList())
+                }
             }
         }
-        // 最后兜底：filters 的键存在但每个值都是空数组（实测形态 {"1":[],"2":[]}）
-        // —— 仍应把键当作分类，否则整站无内容入口。
-        val filterKeys = root.get("filters")
-            ?.takeIf { it.isJsonObject }
-            ?.asJsonObject
-            ?.keySet()
-            ?.toList()
-        if (!filterKeys.isNullOrEmpty()) {
-            return filterKeys.map { VodCategory(it, "分类$it") }
-        }
-        return emptyList()
+        return fromClass
     }
 
     /** filters 有两种形态：TVBox 标准 `[{key,name,value:[{n,v}]}]`，或 `{key:[{n,v}]}`。 */
