@@ -5,11 +5,13 @@
 
 ## 当前状态
 
-**主链路已在真机（Xiaomi M2011K2C / Android 14 / arm64-v8a）上跑通：**
+**点播主链路已在真机（Xiaomi M2011K2C / Android 14 / arm64-v8a）上跑通：**
 
 ```
 订阅解析 → 站点/分类 → 海报墙 → 详情（线路+剧集）→ 播放（含自动换线）
 ```
+
+**加固爬虫包（FishGuard）也已跑通**：真实 csp_ 站点的分类/列表/详情接口都能返回数据。
 
 实测记录（真机 logcat + 截图）：
 
@@ -21,6 +23,23 @@
 | 详情 | ✅ 2 条线路，剧集解析正确 |
 | 播放 | ✅ 出画面、有声、进度推进（00:08 / 1:36:59） |
 | 自动换线 | ✅ 坏线路（返回网页）自动跳到可用线路 |
+| **FishGuard 加固包** | ✅ 分类 7-10 个、原生解密层正常启动 |
+
+## 参照 TVBox 源码修正的协议细节
+
+本版在实现过程中拉取了 TVBox 原版源码
+（`q215613905/TVBoxOSC` → `sourceCode-89ec1b7`，332 个 Java 文件）做对拍，
+纠正了三个**凭猜测会写错**的调用参数：
+
+| 方法 | 错误写法 | TVBox 实际 | 影响 |
+|---|---|---|---|
+| `homeContent(boolean)` | `false` | **`true`**（`SourceViewModel:281`） | 传 false 会跳过「加载完整分类+筛选器」分支 |
+| `categoryContent(tid,pg,filter,ext)` | `filter=是否有筛选` | **恒 `true`**（`SourceViewModel:500`） | 该参数是「请求带筛选能力」，不是「本次是否筛选」 |
+| `searchContent(key,quick,pg)` | 三参版传页码 | **只调两参版**（`:969/1081`） | 三参重写多为半成品，读不到 pg 就返空 |
+| `playerContent(flag,id,vipFlags)` | 空列表 | 订阅顶层 `flags`（`ApiConfig.vipParseFlags`） | 网盘/VIP 源缺它返回空 |
+
+另外补上了 `playerContent` 返回值规范化（对齐 `normalizePlayerResult`）：
+`url` 可能是 JSON 数组、可能带 `video://`（需嗅探）/`proxy://`（本地代理）前缀。
 
 ## 与 MAUI 版的关系
 
@@ -42,6 +61,35 @@
 - `DexClassLoader` 的 parent 必须是 App 自身 ClassLoader
 - **三级锁**：站点级 → jar 级 → 实例级（多站点共用 jar 会写同一个 Init 静态单例）
 - 调用顺序固定：`siteKey` → `initApi(SpiderApi)` → `init(Context, ext)`
+
+### 2b. 加固包初始化（`data/provider/ProtectedJarDetector.kt`）
+**这是让 107 个 csp_ 站点能用的关键**，参照 TVBox 原版 `ProtectedInitJar` 逐条移植：
+
+- **加固包识别**：直接解析 dex 结构，判「存在 `com.github.catvod.spider.Init`」+
+  「其方法调用了 `android.os.Process.killProcess`」+「白名单不含本应用包名」。
+  全程纯字节解析，不执行任何 dex 代码。
+- **专用初始化流程**（加固包必须走这条，普通 `Init.init(Context)` 不够）：
+  1. 反射 `Init.get()` 拿单例
+  2. 注入 Context —— **有个容易漏的细节**：Guard 系网盘源要弹对话框，
+     jar 内部 `instanceof Activity` 判 UI 能力，所以优先绑 Activity；
+     但字段声明类型若是 `android.app.Application`，绑 Activity 会抛
+     `IllegalArgumentException`，必须按类型降级。
+  3. 反射 `DexNative.getLoader(Context)` 拿 native 解密后的真实 `DexClassLoader`
+  4. 把该 loader 写回 Init 实例的 DexClassLoader 字段
+  5. 补调 `saveConfig()` / `replaceCloudDiskNames()` / `startGoProxy(Context)`
+- **失败必须留痕**：loader 没绑上时下一阶段会 ART abort 且无 Java 异常可捕
+  （MAUI 版 2026-09-19 真机闪退的根因），所以这里每步都记日志。
+
+验证证据（真机 `files/` 目录）：运行后出现 `moyu/go_prepared_v3_so`、
+`moyu/go_successful_v3_so`、`fishflight/active.stage`（内容 `fishcrypto_nreg_ok`）
+—— 这些是加固包 **native 解密层与 Go 代理自己写出来的**，说明壳真的跑起来了。
+
+### 2c. 本地代理服务器（`data/provider/LocalProxyServer.kt`）
+对齐 TVBox `RemoteServer` 的 `/proxy` 语义：
+- 爬虫返回 `http://127.0.0.1:<port>/proxy?do=xxx` 时由它承接
+- 响应契约：`Object[]{ code:Int, mime:String, body:InputStream, headers:Map? }`
+- 端口从 9978 起扫（让出 6677–6999 给 jar 自身服务）
+- 只绑 `127.0.0.1`（本机爬虫回调，不需暴露局域网）
 
 ### 3. 播放（`ui/PlayerScreen.kt`）
 - **双 UA 会导致 CDN 400**：header 里已有 UA 时不再补默认 UA
@@ -125,9 +173,13 @@ adb logcat -s CatClawSelfTest
 
 ## 已知问题
 
-1. **`triedSourceIndexes` 在换线后不会重置**：同一部片重试时可能误判「都试过了」。
-2. **首页只有单页**：列表未接分页滚动加载。
+1. **Wogg / FishCloud 等站点列表为空**：分类正常但 `categoryContent` 返回
+   `{"list":[]}` 且耗时仅 ~40ms（无网络请求），说明爬虫内部短路。
+   查 MAUI 版历史扫描记录（`JavaBridge/armlayer/覆盖统计.md`）——
+   Wogg 当时也是「首页 OK / 列表空」，**这是站点侧的长期状态，不是移植回归**。
+2. **PianDan 是搜索聚合器**：它的 `detailContent` 返回 `msearch:片名` 占位符，
+   设计上就没有播放地址，不应拿它做端到端判据。
 3. **`PlayUrlSniffer` 是静态正则嗅探**，不执行页面 JS；对动态渲染的播放页无效
    （原版有 WebView 嗅探链，本版未移植）。
-4. **无剧集级进度记忆 UI**：`play_history` 已写入，但没有「继续观看」入口。
-5. **首页标题与站点名重复占两行**，小屏上略显拥挤。
+4. **首页只有单页**：列表未接分页滚动加载。
+5. **无剧集级进度记忆 UI**：`play_history` 已写入，但没有「继续观看」入口。

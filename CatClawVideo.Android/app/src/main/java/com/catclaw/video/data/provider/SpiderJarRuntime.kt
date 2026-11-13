@@ -36,6 +36,23 @@ import java.util.concurrent.locks.ReentrantLock
  */
 class SpiderJarRuntime(private val context: Context) {
 
+    /** 加固包检测与初始化（FishGuard / NP 系）——必须在实例化爬虫之前跑。 */
+    private val detector = ProtectedJarDetector(context).also { d ->
+        // 前台 Activity 访问器：加固包的网盘配置对话框需要 Activity token
+        d.currentActivity = {
+            try {
+                com.catclaw.video.CurrentActivityHolder.get()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    init {
+        // 把宿主的日志出口接给检测器，方便排查「为什么这个站点起不来」
+        ProtectedJarDetector.logger = { msg -> log(msg) }
+    }
+
     /** 已加载的爬虫实例，key = 站点 key。 */
     private val instances = ConcurrentHashMap<String, Spider>()
 
@@ -57,7 +74,10 @@ class SpiderJarRuntime(private val context: Context) {
 
     fun getCategories(site: VodSite): List<VodCategory> {
         val json = call(site, "homeContent") { spider ->
-            spider.homeContent(false)
+            // 对齐 TVBox SourceViewModel:281 —— 恒传 true。
+            // 传 false 时不少爬虫会跳过「加载完整分类 + 筛选器」分支，
+            // 表现为分类表为空或只有一级分类。
+            spider.homeContent(true)
         } ?: return emptyList()
         return SpiderJsonParser.parseCategories(json)
     }
@@ -69,16 +89,25 @@ class SpiderJarRuntime(private val context: Context) {
         filter: Map<String, String>,
     ): List<VodItem> {
         val json = call(site, "categoryContent") { spider ->
-            val ext = if (filter.isEmpty()) null else HashMap(filter)
-            spider.categoryContent(category.id, page.toString(), filter.isNotEmpty(), ext)
+            // 参数语义对齐 TVBox SourceViewModel:500 — `sp.categoryContent(id, page, true, filterMap)`。
+            // 第三个参数在原版**恒为 true**（表示「请求带筛选能力」），不是「本次是否筛选」；
+            // 传 false 会让部分爬虫走「不支持筛选」分支直接返回空列表。
+            spider.categoryContent(
+                category.id,
+                page.toString(),
+                true,
+                HashMap(filter),
+            )
         } ?: return emptyList()
         return SpiderJsonParser.parseItems(json, site.key, site.name)
     }
 
     fun search(site: VodSite, keyword: String): List<VodItem> {
         val json = call(site, "searchContent") { spider ->
-            // 协议第三参是页码；原版曾把 page 传成 false 导致翻页失效
-            spider.searchContent(keyword, true, "1")
+            // 对齐 TVBox SourceViewModel:969/1081 —— 实际只调两参版本
+            // `searchContent(key, quick)`。三参版本在原版里从未被调用，
+            // 而部分爬虫的三参重写是半成品（读不到 pg 就返回空）。
+            spider.searchContent(keyword, false)
         } ?: return emptyList()
         return SpiderJsonParser.parseItems(json, site.key, site.name)
     }
@@ -94,13 +123,40 @@ class SpiderJarRuntime(private val context: Context) {
     fun resolvePlayUrl(site: VodSite, item: VodItem, episode: VodEpisode): PlayRequest {
         val flag = episode.flag ?: ""
         val json = call(site, "playerContent") { spider ->
-            // 第三参 vipFlags 传空列表（不是 null，个别 jar 会直接遍历）
-            spider.playerContent(flag, episode.url, emptyList())
+            // 第三参是「VIP 解析器 flag 列表」，来自订阅顶层 `flags` 字段
+            // （TVBox: ApiConfig.vipParseFlags）。原版实现在这里传空列表会让
+            // 部分爬虫直接走空分支返回 ""——必须传订阅声明的 flags。
+            spider.playerContent(flag, episode.url, vipParseFlags)
         }
         if (json.isNullOrBlank()) {
-            throw IllegalStateException("爬虫没有返回播放地址（playerContent 为空）")
+            throw IllegalStateException(
+                "爬虫没有返回播放地址（playerContent 为空）" +
+                    "；lineFlag=$flag，vipFlags=${vipParseFlags.size} 个"
+            )
         }
         return SpiderJsonParser.parsePlayRequest(json, episode.name)
+    }
+
+    /**
+     * 订阅顶层 `flags` 声明的 VIP 解析器列表（TVBox `ApiConfig.vipParseFlags`）。
+     * 由订阅加载时写入，爬虫 `playerContent` 的第三参就是它。
+     */
+    @Volatile
+    var vipParseFlags: List<String> = emptyList()
+
+    /**
+     * 调试用：直接返回某个协议方法的原始 JSON（不解析）。
+     * 排查「解析出来是空」时先看爬虫到底回了什么，避免盲目改解析器。
+     */
+    fun <T> callRaw(site: VodSite, op: String, block: (Spider) -> T?): String? {
+        val spider = runCatching { ensureSpider(site) }.getOrElse {
+            log("[spider] ${site.name} 初始化失败：${it.message}")
+            return null
+        }
+        return runCatching { block(spider)?.toString() }.getOrElse {
+            log("[spider] ${site.name}.$op 调用失败：${it.message}")
+            null
+        }
     }
 
     // ── 调用骨架 ────────────────────────────────────────────────
@@ -158,7 +214,11 @@ class SpiderJarRuntime(private val context: Context) {
             val clazz = loader.loadClass(className)
             val spider = clazz.getDeclaredConstructor().newInstance() as Spider
 
-            // 顺序固定：siteKey → initApi → init(Context, ext)
+            // 顺序严格对齐 TVBox JarLoader.getSpider：
+            //   siteKey → initApi(SpiderApi) → init(Context, ext)
+            //
+            // 注意：initApi 必须在 init 之前。XBPQ（饭太硬/海阔系）会重写 initApi
+            // 并在里面调 super.initApi(api)；顺序反了它拿不到 api 实例。
             spider.siteKey = site.key
             try {
                 spider.initApi(SpiderApi())
@@ -196,12 +256,57 @@ class SpiderJarRuntime(private val context: Context) {
     private fun createLoader(jarFile: File): DexClassLoader {
         val optDir = File(context.codeCacheDir, "spider_opt").apply { mkdirs() }
         // parent 必须是 App 自身 ClassLoader——宿主提供 Spider/SpiderApi 等桩类
-        return DexClassLoader(
+        val loader = DexClassLoader(
             jarFile.absolutePath,
             optDir.absolutePath,
-            null,
+            optDir.absolutePath,
             context.classLoader,
         )
+
+        // ★ 关键：TVBox 在实例化任何爬虫之前，必须先把 jar 的 Init 类初始化好。
+        //   普通包只调 Init.init(Context)；加固包（FishGuard/NP）要走
+        //   ProtectedJarDetector 的专用流程（读 DexNative 解出来的真实 DexClassLoader）。
+        //   少了这一步，所有 csp_ 站点都会返回 null 或直接崩 —— 这是原版
+        //   JarLoader.invokeInit 的核心语义。
+        initJar(loader, jarFile)
+        return loader
+    }
+
+    /**
+     * 初始化 jar 的 Init 类（对齐 TVBox `JarLoader.invokeInit`）。
+     *
+     * @throws IllegalStateException 加固包绑定失败时抛出（调用方应放弃该 jar，
+     *         绝不能再尝试 newInstance —— 会让 ART abort）
+     */
+    private fun initJar(loader: DexClassLoader, jarFile: File) {
+        val initClass = try {
+            loader.loadClass("com.github.catvod.spider.Init")
+        } catch (_: ClassNotFoundException) {
+            // 没有 Init 类的简单 jar（如纯 JS 包或极简爬虫），跳过
+            log("[spider] ${jarFile.name} 无 Init 类，跳过初始化")
+            return
+        }
+
+        val isProtected = detector.isProtected(jarFile.absolutePath)
+        if (isProtected) {
+            log("[spider] ${jarFile.name} 是加固包，走 ProtectedInitJar 流程")
+            if (!detector.init(initClass)) {
+                throw IllegalStateException(
+                    "加固 jar 初始化失败（DexNative 未绑定 loader）：${jarFile.name}"
+                )
+            }
+            log("[spider] ${jarFile.name} 加固包初始化成功")
+            return
+        }
+
+        // 普通包：Init.init(Context)
+        try {
+            initClass.getMethod("init", android.content.Context::class.java)
+                .invoke(null, context)
+            log("[spider] ${jarFile.name} 普通包 Init.init 完成")
+        } catch (t: Throwable) {
+            log("[spider] ${jarFile.name} Init.init 失败（继续）：${t.message}")
+        }
     }
 
     /**
@@ -286,8 +391,62 @@ class SpiderJarRuntime(private val context: Context) {
         loaders.clear()
     }
 
+    // ── 代理回调（对齐 TVBox JarLoader.proxyInvoke） ──────────────
+
+    /**
+     * 把 `/proxy` 请求转给 jar 的 `proxy(Map)` 静态方法。
+     *
+     * <p>查找顺序对齐原版：先按 `siteKey` 找对应 jar，再试最近使用的，
+     * 最后遍历所有已加载 jar —— 因为站点 jar 常共用同一个 Proxy 实现。</p>
+     */
+    fun proxyInvoke(params: Map<String, String>): Array<Any?>? {
+        // ① 按 siteKey 定位
+        val siteKey = params["siteKey"]
+        if (!siteKey.isNullOrEmpty()) {
+            instances[siteKey]?.let { spider ->
+                invokeProxy(spider.javaClass.classLoader, params)?.let { return it }
+            }
+        }
+        // ② 遍历所有已加载的 loader
+        for ((_, loader) in loaders) {
+            invokeProxy(loader, params)?.let { return it }
+        }
+        return null
+    }
+
+    /** 反射调 `com.github.catvod.spider.Proxy.proxy(Map)`。 */
+    private fun invokeProxy(loader: ClassLoader?, params: Map<String, String>): Array<Any?>? {
+        if (loader == null) return null
+        return try {
+            val clazz = loader.loadClass("com.github.catvod.spider.Proxy")
+            val result = clazz.getMethod("proxy", Map::class.java).invoke(null, params)
+            @Suppress("UNCHECKED_CAST")
+            result as? Array<Any?>
+        } catch (_: ClassNotFoundException) {
+            null
+        } catch (t: Throwable) {
+            log("[proxy] Proxy.proxy 调用失败：${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+    }
+
     companion object {
         var logger: ((String) -> Unit)? = null
         private fun log(msg: String) = logger?.invoke(msg)
+
+        /**
+         * 把本地代理端口注入爬虫侧（对齐 TVBox `JarLoader.injectProxyPort`）。
+         *
+         * <p>两处都要写：宿主自己的 `com.github.catvod.Proxy`（若存在），
+         * 以及每个 jar 里自带的 `com.github.catvod.Proxy`（jar 自带时以 jar 为准）。</p>
+         */
+        fun injectProxyPort(port: Int) {
+            SpiderApi.setHostProxyPort(port)
+            try {
+                val hostProxy = Class.forName("com.github.catvod.Proxy")
+                hostProxy.getMethod("set", Int::class.javaPrimitiveType).invoke(null, port)
+            } catch (_: Throwable) {
+            }
+        }
     }
 }

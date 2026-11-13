@@ -32,6 +32,10 @@ class AppContainer(context: Context) {
     val db: VideoDatabase = VideoDatabase.get(context)
     val repo: VodRepository = VodRepository(context)
 
+    /** 本地代理（爬虫 /proxy 回调、网盘配置页、防盗链取流都依赖它）。 */
+    val proxy: com.catclaw.video.data.provider.LocalProxyServer =
+        com.catclaw.video.data.provider.LocalProxyServer(repo.spiderRuntime)
+
     private val _sites = MutableStateFlow<List<VodSite>>(emptyList())
     val sites: StateFlow<List<VodSite>> = _sites.asStateFlow()
 
@@ -57,6 +61,10 @@ class AppContainer(context: Context) {
     private val itemIndex = mutableMapOf<String, VodItem>()
 
     init {
+        // 本地代理必须最早起来：爬虫的 getAddress()/getPort() 和网盘配置页都依赖它，
+        // 晚起会让首次请求拿到空端口（表现为「云盘配置页打不开」）。
+        runCatching { proxy.start() }
+            .onFailure { _error.value = "本地代理启动失败：${it.message}" }
         // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
         // 少了这一步，重装/重启后首页永远是「还没有片源」。
         restoreLastSubscription()
@@ -108,8 +116,7 @@ class AppContainer(context: Context) {
                         _error.value = e.message
                         Result.failure(e)
                     }
-                )
-            } finally {
+                )            } finally {
                 _loading.value = false
             }
         }
@@ -130,7 +137,12 @@ class AppContainer(context: Context) {
         val host = runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
 
         return when (val parsed = TvBoxConfigParser.parse(decoded, host, baseUrl, depth, lineIndex)) {
-            is TvBoxConfigParser.LoadResult.Sites -> Result.success(parsed.sites)
+            is TvBoxConfigParser.LoadResult.Sites -> {
+                // 把订阅声明的 VIP 解析器 flags 下发给爬虫运行时
+                // （playerContent 第三参；缺了它很多网盘/VIP 源返回空）
+                repo.spiderRuntime.vipParseFlags = parsed.vipFlags
+                Result.success(parsed.sites)
+            }
             is TvBoxConfigParser.LoadResult.Lines -> {
                 // 多仓：默认取选中的线路继续加载
                 loadSubscriptionInternal(parsed.resolvedFrom, lineIndex, depth + 1)

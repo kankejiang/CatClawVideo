@@ -28,7 +28,17 @@ class VodRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val macCms = MacCmsProvider()
-    private val spider = SpiderJarRuntime(appContext)
+
+    /** spider jar 运行时（对外暴露，供本地代理服务器回调）。 */
+    val spiderRuntime = SpiderJarRuntime(appContext)
+    private val spider: SpiderJarRuntime get() = spiderRuntime
+
+    init {
+        // 日志出口：排查「某站点为什么起不来」时看这个
+        SpiderJarRuntime.logger = { msg -> logger?.invoke(msg) }
+        MacCmsProvider.logger = { msg -> logger?.invoke(msg) }
+        PlayUrlSniffer.logger = { msg -> logger?.invoke(msg) }
+    }
 
     /** 站点能否取数（不可播的给出原因，UI 直接展示）。 */
     fun availabilityNote(site: VodSite): String? {

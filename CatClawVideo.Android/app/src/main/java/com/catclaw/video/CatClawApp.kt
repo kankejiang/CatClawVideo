@@ -20,7 +20,13 @@ class CatClawApp : Application() {
         } catch (_: Throwable) {
             // 兼容层缺失不阻塞启动（仅影响 Guard 系网盘的配置对话框）
         }
+        // 前台 Activity 访问器：加固包的网盘对话框需要 Activity token
+        currentActivityProvider = { CurrentActivityHolder.get() }
     }
+
+    /** 由 MainActivity 在 onResume/onPause 维护。 */
+    var currentActivityProvider: (() -> android.app.Activity?)? = null
+        private set
 
     companion object {
         lateinit var instance: CatClawApp

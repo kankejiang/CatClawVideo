@@ -26,7 +26,14 @@ object TvBoxConfigParser {
 
     sealed class LoadResult {
         /** 解出站点列表。 */
-        data class Sites(val sites: List<VodSite>) : LoadResult()
+        data class Sites(
+            val sites: List<VodSite>,
+            /** 订阅顶层 `flags`：VIP 解析器标识列表（TVBox `ApiConfig.vipParseFlags`），
+             *  爬虫 `playerContent` 的第三参就是它。 */
+            val vipFlags: List<String> = emptyList(),
+            /** 订阅顶层 `spider` 全局包地址。 */
+            val globalSpider: String? = null,
+        ) : LoadResult()
         /** 是多仓索引：需要先选一条线，再递归加载那条线。 */
         data class Lines(val lines: List<SubscriptionLine>, val resolvedFrom: String) : LoadResult()
         data class Fail(val message: String) : LoadResult()
@@ -75,7 +82,20 @@ object TvBoxConfigParser {
             detectSingleMacCmsSite(obj, baseUrl)?.let { return LoadResult.Sites(listOf(it)) }
             return LoadResult.Fail("配置里没有可用的站点（sites 为空）")
         }
-        return LoadResult.Sites(sites)
+        return LoadResult.Sites(
+            sites = sites,
+            vipFlags = readStringList(obj, "flags"),
+            globalSpider = obj.str("spider").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    /** 读顶层字符串数组字段（如 `flags`）。 */
+    private fun readStringList(obj: JsonObject, key: String): List<String> {
+        val el = obj.get(key) ?: return emptyList()
+        if (!el.isJsonArray) return emptyList()
+        return el.asJsonArray.mapNotNull { item ->
+            if (item.isJsonPrimitive) item.asString.takeIf { it.isNotBlank() } else null
+        }
     }
 
     /**

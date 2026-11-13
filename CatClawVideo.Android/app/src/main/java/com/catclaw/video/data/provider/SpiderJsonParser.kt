@@ -159,17 +159,34 @@ object SpiderJsonParser {
     fun parsePlayRequest(json: String, fallbackTitle: String): PlayRequest {
         val root = parseObj(json) ?: throw IllegalStateException("playerContent 返回的不是 JSON：${json.take(120)}")
 
-        val url = root.looseStr("url")
+        var url = root.looseStr("url")
+        val playUrl = root.looseStr("playUrl")
         val msg = root.looseStr("msg").ifEmpty { root.looseStr("errMsg") }
         if (url.isEmpty()) {
             throw IllegalStateException(msg.ifEmpty { "爬虫未返回播放地址（url 为空）" })
         }
 
+        // ── 返回值规范化（对齐 TVBox SourceViewModel.normalizePlayerResult） ──
+        var parse = root.get("parse")?.let { if (it.isJsonPrimitive) it.asInt else 0 } ?: 0
+        // ① url 可能是 JSON 数组（多地址）
+        if (url.startsWith("[") && url.endsWith("]")) {
+            url = normalizeUrlArray(url, root) ?: url
+            parse = 0
+        }
+        // ② video:// 前缀 = 需嗅探；proxy:// 前缀 = 本地代理直取
+        if (url.startsWith("video://", ignoreCase = true)) {
+            url = url.substring(8)
+            parse = 1
+        } else if (url.startsWith("proxy://", ignoreCase = true)) {
+            parse = 0
+        } else if (playUrl.isEmpty() && !root.has("parse") && !root.has("jx") && looksLikeVideoUrl(url)) {
+            // 明确是视频格式且爬虫没声明 parse → 直连
+            parse = 0
+        }
+
         val headers = readHeaders(root.get("header"))
         val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
         val referer = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
-
-        val parse = root.get("parse")?.let { if (it.isJsonPrimitive) it.asInt else 0 } ?: 0
 
         return PlayRequest(
             title = fallbackTitle,
@@ -178,9 +195,32 @@ object SpiderJsonParser {
             referer = referer,
             userAgent = ua,
             headers = headers,
-            // parse=1 表示需要网页嗅探（本版本暂未接嗅探链，交给播放器直连试）
             needsSniff = parse == 1,
         )
+    }
+
+    /** url 数组形态：取第一个可用项，并处理其中的 proxy:// / video:// 前缀。 */
+    private fun normalizeUrlArray(url: String, root: JsonObject): String? {
+        return try {
+            val arr = JsonParser.parseString(url).asJsonArray
+            val urls = arr.mapNotNull { el ->
+                if (!el.isJsonPrimitive) return@mapNotNull null
+                var s = el.asString
+                if (s.startsWith("video://", ignoreCase = true)) s = s.substring(8)
+                s.takeIf { it.isNotBlank() }
+            }
+            urls.firstOrNull()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 粗判是否为直接可播的视频格式（对齐 DefaultConfig.isVideoFormat 的核心）。 */
+    private fun looksLikeVideoUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains(".m3u8") || u.contains(".mp4") || u.contains(".flv") ||
+            u.contains(".mkv") || u.contains(".ts") || u.contains(".avi") ||
+            u.contains(".mov") || u.contains(".m4v") || u.contains("/index.m3u8")
     }
 
     /** header 兼容对象与「双重编码字符串」两种形态。 */
