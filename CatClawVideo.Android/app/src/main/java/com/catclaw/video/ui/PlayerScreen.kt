@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SubtitlesOff
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,6 +89,8 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
 
     var sourceIndex by remember { mutableIntStateOf(initialSourceIndex) }
+    /** 当前剧集索引（「下一集」会推进它）。 */
+    var episodeIndex by remember { mutableIntStateOf(initialEpisodeIndex) }
     var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
     var resolving by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -98,7 +104,7 @@ fun PlayerScreen(
     var danmakuOn by remember { mutableStateOf(true) }
 
     val currentSource = sourceList.getOrNull(sourceIndex)
-    val episode: VodEpisode? = currentSource?.episodes?.getOrNull(initialEpisodeIndex)
+    val episode: VodEpisode? = currentSource?.episodes?.getOrNull(episodeIndex)
         ?: currentSource?.episodes?.firstOrNull()
 
     /** 从未尝试过的下一条线路（自动换线用）。 */
@@ -121,7 +127,7 @@ fun PlayerScreen(
         var idx = sourceIndex
         while (true) {
             val src = sourceList.getOrNull(idx)
-            val ep = src?.episodes?.getOrNull(initialEpisodeIndex) ?: src?.episodes?.firstOrNull()
+            val ep = src?.episodes?.getOrNull(episodeIndex) ?: src?.episodes?.firstOrNull()
             if (src == null || ep == null) break
             try {
                 var req = container.repo.resolvePlayUrl(site, item, ep)
@@ -165,7 +171,7 @@ fun PlayerScreen(
     }
 
     // 首次解析
-    LaunchedEffect(item.sourceKey, item.id, initialEpisodeIndex) {
+    LaunchedEffect(item.sourceKey, item.id, episodeIndex) {
         resolveAndPrepare(autoSwitch = true)
     }
 
@@ -300,6 +306,41 @@ fun PlayerScreen(
                     color = Color.White.copy(alpha = 0.7f),
                     maxLines = 2,
                 )
+            }
+            // 弹幕开关（有弹幕时才显示）
+            if (danmakuCues.isNotEmpty()) {
+                IconButton(onClick = { danmakuOn = !danmakuOn }) {
+                    Icon(
+                        imageVector = if (danmakuOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
+                        contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                        tint = if (danmakuOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
+                    )
+                }
+            }
+            // 手动换到下一条线路（跳过当前）
+            if (sourceList.size > 1) {
+                IconButton(onClick = {
+                    val next = sourceList.indices.firstOrNull { it != sourceIndex }
+                    if (next != null) {
+                        sourceIndex = next
+                        triedSourceIndexes = setOf(next)
+                        scope.launch { resolveAndPrepare(autoSwitch = true) }
+                    }
+                }) {
+                    Icon(Icons.Default.SwapHoriz, contentDescription = "换线", tint = Color.White)
+                }
+            }
+            // 下一集
+            val hasNext = (episodeIndex + 1) < (currentSource?.episodes?.size ?: 0)
+            if (hasNext) {
+                IconButton(onClick = {
+                    episodeIndex += 1
+                    playRequest = null
+                    triedSourceIndexes = setOf(sourceIndex)
+                    scope.launch { resolveAndPrepare(autoSwitch = true) }
+                }) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "下一集", tint = Color.White)
+                }
             }
         }
 
