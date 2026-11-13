@@ -1,0 +1,112 @@
+package com.catclaw.video.data.model
+
+/**
+ * 站点类型。对应 MAUI 版 `VodSiteInfo.Type` 与 `VodSpiderKind`。
+ *
+ * TVBox 约定的 `site.type`：0=xml、1=json(MacCMS)、3=spider。
+ * spider 再按 api 形态细分为 jar/dex 与 JS 脚本。
+ */
+enum class SpiderKind {
+    /** 非爬虫源（MacCMS json/xml 等直接按 API 协议取数） */
+    NONE,
+
+    /** Java jar/dex 爬虫（api 形如 csp_Xxx） */
+    JAR,
+
+    /** 脚本爬虫（api 为 http(s) .js / drp 地址） */
+    SCRIPT,
+}
+
+/** 影视站点（订阅解析后的统一描述，跨 TVBox / 影视仓多仓格式）。 */
+data class VodSite(
+    /** 站点唯一标识（TVBox 源的 key） */
+    val key: String,
+    /** 显示名称 */
+    val name: String,
+    /** 站点 API 地址（MacCMS 接口 / csp_ 协议 / spider 等） */
+    val api: String,
+    /** 源类型：0=xml、1=json、3=spider */
+    val type: Int,
+    /** spider 源的 ext（URL 或内嵌 json） */
+    val ext: String? = null,
+    /** 所属订阅 */
+    val subscriptionName: String = "",
+    /** spider 包地址（"url;md5;hash"，也可能是伪装成 .jpg 的 jar） */
+    val jar: String? = null,
+    /** 爬虫运行时类型 */
+    val spiderKind: SpiderKind = SpiderKind.NONE,
+    /** 请求超时（秒），来自订阅配置 */
+    val timeoutSeconds: Int? = null,
+    /** 不可播原因；可播为 null */
+    val statusNote: String? = null,
+    /** 是否声明了站内搜索接口（用于封面兜底检索） */
+    val declaredSearch: Boolean = false,
+) {
+    val playable: Boolean get() = statusNote == null
+}
+
+/** 分类。 */
+data class VodCategory(
+    val id: String,
+    val name: String,
+    /** 多维筛选器（对应 TVBox homeContent 的 filters[type_id]）；空 = 该站不提供 */
+    val filters: List<VodFilterGroup> = emptyList(),
+)
+
+data class VodFilterGroup(
+    val key: String,
+    val name: String,
+    val values: List<VodFilterValue> = emptyList(),
+)
+
+data class VodFilterValue(
+    val display: String,
+    val param: String,
+)
+
+/** 影片条目。 */
+data class VodItem(
+    val id: String,
+    val sourceKey: String,
+    val title: String,
+    val cover: String? = null,
+    val category: String? = null,
+    val year: String? = null,
+    val area: String? = null,
+    val remarks: String? = null,
+    val score: Double = 0.0,
+    /** 来源站点名（跨站聚合列表展示用） */
+    val siteName: String? = null,
+    /** 操作入口卡片的 action JSON（非空表示不是影片而是入口） */
+    val action: String = "",
+    /** vod_tag：folder/cover 表示这是一层目录，点进去要重新拉列表 */
+    val tag: String = "",
+)
+
+/** 播放线路（一条线路含全部剧集）。 */
+data class VodPlaySource(
+    val name: String,
+    val episodes: List<VodEpisode> = emptyList(),
+)
+
+/** 单集。 */
+data class VodEpisode(
+    val name: String,
+    val url: String,
+    /** 线路 flag（vod_play_from 的值；spider 常按它分支解析） */
+    val flag: String? = null,
+)
+
+/** 播放请求（进入播放页的统一参数）。 */
+data class PlayRequest(
+    val title: String,
+    val url: String,
+    /** 爬虫给的失败原因；网盘源尤其重要（如「夸克盘容量不足」），此时 url 为空 */
+    val message: String = "",
+    val referer: String? = null,
+    val userAgent: String? = null,
+    /** 完整请求头（TVBox spider header 全量透传） */
+    val headers: Map<String, String> = emptyMap(),
+    /** 是否需要网页嗅探（parse=1） */
+    val needsSniff: Boolean = false,
+)

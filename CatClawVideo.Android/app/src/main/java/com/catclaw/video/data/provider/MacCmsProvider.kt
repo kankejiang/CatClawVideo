@@ -1,0 +1,265 @@
+package com.catclaw.video.data.provider
+
+import com.catclaw.video.data.model.PlayRequest
+import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodEpisode
+import com.catclaw.video.data.model.VodItem
+import com.catclaw.video.data.model.VodPlaySource
+import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.net.Http
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.net.URLEncoder
+
+/**
+ * MacCMS JSON 资源站适配器（苹果 CMS V10 标准 json 接口），移植自
+ * `MacCmsJsonProvider`。
+ *
+ * <p>协议：分类 `ac=list` / 列表·详情·搜索 `ac=videolist`
+ * （`t=`分类、`ids=`指定、`wd=`关键词、`pg=`页）。</p>
+ *
+ * <p>播放地址：`vod_play_from` 与 `vod_play_url` 按 `$$$` 对齐拆线路，
+ * 线路内「集名$直链」以 `#` 分隔。</p>
+ *
+ * <p>原版实测踩过的两个坑，这里都保留：</p>
+ * <ul>
+ *   <li>取 `vod_score` 不能用「强转数字」——元素非数字时**抛异常**而不是返回默认值，
+ *       外层 catch 会把整页归零。实测有站点返回 `vod_score = "0.0"`（字符串）。</li>
+ *   <li>取字符串要宽松：字符串直接用、数字转文本、其他类型给空串。
+ *       直接 `getAsString()` 遇到对象/数组会抛。</li>
+ * </ul>
+ */
+class MacCmsProvider {
+
+    /** 带浏览器 UA + 20s 超时（量子源偶发慢响应，15s 会误超时）。 */
+    private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"
+
+    fun canHandle(site: VodSite): Boolean =
+        site.type == 0 || site.type == 1 ||
+            site.api.contains("api.php/provide/vod", ignoreCase = true)
+
+    private fun buildUrl(api: String, query: String): String {
+        val base = api.trimEnd('/')
+        return base + (if (api.contains('?')) "&" else "?") + query
+    }
+
+    private fun getJson(site: VodSite, query: String): String {
+        val r = Http.getText(buildUrl(site.api, query), ua = ua)
+        if (!r.ok) {
+            providerLog("[http] ${site.name} 返回 HTTP ${r.code} ${r.error ?: ""}")
+            return ""
+        }
+        return r.body
+    }
+
+    // ── 分类 ────────────────────────────────────────────────────
+
+    fun getCategories(site: VodSite): List<VodCategory> {
+        val raw = getJson(site, "ac=list")
+        if (raw.isBlank()) return emptyList()
+        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parseCategories(raw)
+        return try {
+            val root = JsonParser.parseString(raw).asJsonObject
+            val cats = root.get("class") ?: return emptyList()
+            if (!cats.isJsonArray) return emptyList()
+            cats.asJsonArray.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                val o = el.asJsonObject
+                // type_id 可能是数字
+                val id = o.raw("type_id")
+                val name = o.looseStr("type_name")
+                if (id.isNotEmpty() && name.isNotEmpty()) VodCategory(id, name) else null
+            }
+        } catch (e: Throwable) {
+            providerLog("[categories] ${site.name} 解析失败：${e.message}")
+            emptyList()
+        }
+    }
+
+    // ── 列表 ────────────────────────────────────────────────────
+
+    fun getItems(
+        site: VodSite,
+        category: VodCategory,
+        page: Int = 1,
+        filter: Map<String, String> = emptyMap(),
+    ): List<VodItem> {
+        val query = buildString {
+            append("ac=videolist")
+            if (category.id.isNotEmpty()) {
+                append("&t=").append(enc(category.id))
+            }
+            append("&pg=").append(page)
+            // MacCMS 的筛选就是普通查询参数（area/year/lang/vodclass…）
+            if (filter.isNotEmpty()) {
+                filter.forEach { (k, v) ->
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        append('&').append(enc(k)).append('=').append(enc(v))
+                    }
+                }
+                // TVBox 同时再传一个 f=<筛选JSON>，不少 CMS 变体只认这个
+                val json = filter.entries.joinToString(",", "{", "}") { (k, v) ->
+                    "\"${k.replace("\"", "\\\"")}\":\"${v.replace("\"", "\\\"")}\""
+                }
+                append("&f=").append(enc(json))
+            }
+        }
+        return fetchItems(site, query)
+    }
+
+    fun search(site: VodSite, keyword: String): List<VodItem> {
+        if (keyword.isBlank()) return emptyList()
+        return fetchItems(site, "ac=videolist&wd=" + enc(keyword.trim()))
+    }
+
+    private fun fetchItems(site: VodSite, query: String): List<VodItem> {
+        val raw = getJson(site, query)
+        if (raw.isBlank()) return emptyList()
+        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parseItems(raw, site.key)
+        return try {
+            val root = JsonParser.parseString(raw).asJsonObject
+            val list = root.get("list")
+            if (list == null || !list.isJsonArray) {
+                providerLog("[items] 响应无 list 字段，前120字: ${raw.take(120)}")
+                return emptyList()
+            }
+            val items = list.asJsonArray.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                val o = el.asJsonObject
+                val id = o.raw("vod_id")
+                if (id.isEmpty() || id == "null") return@mapNotNull null
+                VodItem(
+                    id = id,
+                    sourceKey = site.key,
+                    title = o.looseStr("vod_name"),
+                    cover = o.looseStr("vod_pic").ifEmpty { null },
+                    category = o.looseStr("type_name").ifEmpty { null },
+                    year = o.looseStr("vod_year").ifEmpty { null },
+                    area = o.looseStr("vod_area").ifEmpty { null },
+                    remarks = o.looseStr("vod_remarks").ifEmpty { null },
+                    score = o.looseDouble("vod_score"),
+                    siteName = site.name,
+                )
+            }
+            providerLog("[items] ${site.name} 解析到 ${items.size} 条")
+            items
+        } catch (e: Throwable) {
+            providerLog("[items] ${site.name} 解析失败：${e.message}")
+            emptyList()
+        }
+    }
+
+    // ── 详情 / 线路 ─────────────────────────────────────────────
+
+    fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> {
+        val raw = getJson(site, "ac=videolist&ids=" + enc(item.id))
+        if (raw.isBlank()) return emptyList()
+        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parsePlaySources(raw)
+        return try {
+            val root = JsonParser.parseString(raw).asJsonObject
+            val list = root.get("list")
+            if (list == null || !list.isJsonArray || list.asJsonArray.size() == 0) return emptyList()
+            val it = list.asJsonArray[0]
+            if (!it.isJsonObject) return emptyList()
+            val o = it.asJsonObject
+            val from = o.looseStr("vod_play_from")
+            val playUrl = o.looseStr("vod_play_url")
+
+            val names = from.split("$$$").map { it.trim() }
+            val blocks = playUrl.split("$$$").map { it.trim() }
+
+            val out = mutableListOf<VodPlaySource>()
+            var i = 0
+            while (i < blocks.size && i < names.size) {
+                val eps = mutableListOf<VodEpisode>()
+                blocks[i].split('#').map { it.trim() }.filter { it.isNotEmpty() }.forEach { ep ->
+                    val sep = ep.indexOf('$')
+                    if (sep > 0) {
+                        eps.add(
+                            VodEpisode(
+                                name = ep.substring(0, sep).trim(),
+                                url = ep.substring(sep + 1).trim(),
+                                flag = names[i],
+                            )
+                        )
+                    }
+                }
+                if (eps.isNotEmpty()) out.add(VodPlaySource(names[i], eps))
+                i++
+            }
+            out
+        } catch (e: Throwable) {
+            providerLog("[detail] ${site.name} 解析失败：${e.message}")
+            emptyList()
+        }
+    }
+
+    // ── 播放地址 ────────────────────────────────────────────────
+
+    /**
+     * MacCMS 直链源的集地址即播放地址（m3u8/mp4 或 302 跳转直链）。
+     * 磁力/电驴给出明确原因而不是把协议串喂给播放器
+     * （否则播放器只会报一句无信息量的 `Source error`）。
+     */
+    fun resolvePlayUrl(site: VodSite, episode: VodEpisode): PlayRequest {
+        val url = episode.url
+        require(!url.startsWith("ed2k://", ignoreCase = true)) {
+            "该集为电驴(ed2k)下载链接，暂不支持在线播放；可复制链接到下载工具"
+        }
+        if (url.startsWith("magnet:", ignoreCase = true)) {
+            // 磁力在安卓端这一版暂不接线（迅雷 .so 已复用在包里，引擎封装留待后续）
+            throw UnsupportedOperationException(
+                "磁力播放需要迅雷引擎，本版本暂未接线；可改用其他线路"
+            )
+        }
+        return PlayRequest(
+            title = episode.name,
+            url = url,
+            referer = site.api.takeIf { it.isNotEmpty() },
+            userAgent = ua,
+        )
+    }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    companion object {
+        /** 诊断日志：主链路也曾因静默 catch 掩盖真 bug，这里保留出口。 */
+        var logger: ((String) -> Unit)? = null
+        private fun providerLog(msg: String) = logger?.invoke(msg)
+    }
+}
+
+// ── JSON 宽松取值工具（对应原版 Str / GetDouble 的语义） ──────────
+
+/** 宽松取字符串：字符串直接用、数字/布尔转文本、对象数组给空串。 */
+internal fun JsonObject.looseStr(name: String): String {
+    val v: JsonElement = get(name) ?: return ""
+    if (v.isJsonNull) return ""
+    return when {
+        v.isJsonPrimitive -> v.asJsonPrimitive.asString
+        else -> ""
+    }
+}
+
+/** 取原始文本（不需要引号，用于 id 这类可能为数字的字段）。 */
+internal fun JsonObject.raw(name: String): String {
+    val v: JsonElement = get(name) ?: return ""
+    if (v.isJsonNull) return ""
+    return v.toString().trim('"')
+}
+
+/**
+ * 宽松取 double。
+ * 原版注释：`TryGetDouble` 在元素非 Number 时**抛异常**而非返回 false，
+ * 外层 catch 会让整页归零 —— 所以这里必须吞掉异常给默认值。
+ */
+internal fun JsonObject.looseDouble(name: String): Double {
+    val v: JsonElement = get(name) ?: return 0.0
+    if (v.isJsonNull) return 0.0
+    return try {
+        if (v.isJsonPrimitive) v.asJsonPrimitive.asString.toDoubleOrNull() ?: 0.0 else 0.0
+    } catch (_: Throwable) {
+        0.0
+    }
+}

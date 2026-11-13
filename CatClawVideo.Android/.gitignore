@@ -1,0 +1,13 @@
+# Kotlin/Android 构建产物
+*.iml
+.gradle/
+local.properties
+.idea/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+!release/**/*.apk

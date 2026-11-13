@@ -1,0 +1,183 @@
+package com.catclaw.video.app
+
+import android.content.Context
+import com.catclaw.video.data.db.VideoDatabase
+import com.catclaw.video.data.model.SpiderKind
+import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodItem
+import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.provider.MacCmsProvider
+import com.catclaw.video.data.provider.SpiderJarRuntime
+import com.catclaw.video.data.provider.VodRepository
+import com.catclaw.video.data.subscription.SubscriptionDecoder
+import com.catclaw.video.data.subscription.TvBoxConfigParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 应用级状态容器（对应 MAUI 版 DI 里的一堆单例 Service）。
+ *
+ * <p>职责：持有已解析的站点列表、当前选中站点、订阅配置；对外暴露
+ * Compose 可直接观察的 [StateFlow]。</p>
+ *
+ * <p>注意：这里是手写的轻量容器，不引入 Koin/Hilt——本版主链路只需要
+ * 数据库、片源仓库、订阅三样东西，加 DI 框架是过度设计。</p>
+ */
+class AppContainer(context: Context) {
+
+    val db: VideoDatabase = VideoDatabase.get(context)
+    val repo: VodRepository = VodRepository(context)
+
+    private val _sites = MutableStateFlow<List<VodSite>>(emptyList())
+    val sites: StateFlow<List<VodSite>> = _sites.asStateFlow()
+
+    private val _currentSite = MutableStateFlow<VodSite?>(null)
+    val currentSite: StateFlow<VodSite?> = _currentSite.asStateFlow()
+
+    private val _categories = MutableStateFlow<List<VodCategory>>(emptyList())
+    val categories: StateFlow<List<VodCategory>> = _categories.asStateFlow()
+
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    /** 剧集缓存：详情页拉过一次后播放页直接用，避免二次请求。 */
+    private val playSourceCache = mutableMapOf<String, List<com.catclaw.video.data.model.VodPlaySource>>()
+
+    /** 播放页待播参数（Compose 路由不适合传对象，用容器暂存）。 */
+    var pendingPlay: com.catclaw.video.ui.PendingPlay? = null
+
+    /** 首页/搜索列表里回查条目（详情页路由只带 key+id）。 */
+    private val itemIndex = mutableMapOf<String, VodItem>()
+
+    init {
+        // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
+        // 少了这一步，重装/重启后首页永远是「还没有片源」。
+        restoreLastSubscription()
+    }
+
+    private fun restoreLastSubscription() {
+        val saved = runCatching { db.listSubscriptions() }.getOrDefault(emptyList())
+        val last = saved.lastOrNull() ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { loadSubscription(last.first) }
+                .onFailure { _error.value = "恢复上次订阅失败：${it.message}" }
+        }
+    }
+
+    fun rememberItems(items: List<VodItem>) {
+        items.forEach { itemIndex["${it.sourceKey}#${it.id}"] = it }
+        // 防止无限增长：超过 2000 条时只留最近的 1000 条
+        if (itemIndex.size > 2000) {
+            val keep = itemIndex.entries.toList().takeLast(1000).associate { it.key to it.value }
+            itemIndex.clear()
+            itemIndex.putAll(keep)
+        }
+    }
+
+    fun findItem(sourceKey: String, itemId: String): VodItem? = itemIndex["$sourceKey#$itemId"]
+
+    val playableSites: List<VodSite> get() = _sites.value.filter { it.playable }
+
+    // ── 订阅 ────────────────────────────────────────────────────
+
+    /**
+     * 加载一条订阅并解析成站点列表。支持多仓递归（`urls` → 选线 → 再加载）。
+     */
+    suspend fun loadSubscription(url: String, lineIndex: Int = 0): Result<List<VodSite>> =
+        withContext(Dispatchers.IO) {
+            _loading.value = true
+            _error.value = null
+            try {
+                val result = loadSubscriptionInternal(url, lineIndex, depth = 0)
+                result.fold(
+                    onSuccess = { sites ->
+                        _sites.value = sites
+                        // 自动选中第一个可播站点并拉分类
+                        sites.firstOrNull { it.playable }?.let { selectSite(it) }
+                        db.addSubscription(url, sites.firstOrNull()?.subscriptionName ?: url)
+                        Result.success(sites)
+                    },
+                    onFailure = { e ->
+                        _error.value = e.message
+                        Result.failure(e)
+                    }
+                )
+            } finally {
+                _loading.value = false
+            }
+        }
+
+    private suspend fun loadSubscriptionInternal(
+        url: String,
+        lineIndex: Int,
+        depth: Int,
+    ): Result<List<VodSite>> {
+        if (depth > 3) return Result.failure(IllegalStateException("多仓嵌套超过 3 层"))
+
+        val decoded = when (val r = SubscriptionDecoder.fetch(url)) {
+            is SubscriptionDecoder.Result.Ok -> r.text
+            is SubscriptionDecoder.Result.Fail -> return Result.failure(IllegalStateException(r.message))
+        }
+
+        val baseUrl = url.substringBeforeLast('/', "").let { if (it.isEmpty()) url else "$it/" }
+        val host = runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
+
+        return when (val parsed = TvBoxConfigParser.parse(decoded, host, baseUrl, depth, lineIndex)) {
+            is TvBoxConfigParser.LoadResult.Sites -> Result.success(parsed.sites)
+            is TvBoxConfigParser.LoadResult.Lines -> {
+                // 多仓：默认取选中的线路继续加载
+                loadSubscriptionInternal(parsed.resolvedFrom, lineIndex, depth + 1)
+            }
+            is TvBoxConfigParser.LoadResult.Fail ->
+                Result.failure(IllegalStateException(parsed.message))
+        }
+    }
+
+    /** 探测是不是多仓（用于 UI 先让用户选线）。 */
+    suspend fun probeLines(url: String): List<TvBoxConfigParser.SubscriptionLine> =
+        withContext(Dispatchers.IO) {
+            when (val r = SubscriptionDecoder.fetch(url)) {
+                is SubscriptionDecoder.Result.Ok -> TvBoxConfigParser.probeLines(r.text)
+                else -> emptyList()
+            }
+        }
+
+    // ── 站点与分类 ──────────────────────────────────────────────
+
+    suspend fun selectSite(site: VodSite) {
+        _currentSite.value = site
+        _loading.value = true
+        _error.value = null
+        try {
+            val cats = repo.getCategories(site)
+            _categories.value = cats
+            if (cats.isEmpty()) {
+                val note = repo.availabilityNote(site)
+                _error.value = note ?: "该站点没有返回分类（站点可能已失效）"
+            }
+        } catch (t: Throwable) {
+            _error.value = "拉取分类失败：${t.message}"
+            _categories.value = emptyList()
+        } finally {
+            _loading.value = false
+        }
+    }
+
+    fun cachePlaySources(key: String, sources: List<com.catclaw.video.data.model.VodPlaySource>) {
+        playSourceCache[key] = sources
+    }
+
+    fun cachedPlaySources(key: String): List<com.catclaw.video.data.model.VodPlaySource>? =
+        playSourceCache[key]
+
+    fun clearError() {
+        _error.value = null
+    }
+}

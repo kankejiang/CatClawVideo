@@ -1,0 +1,172 @@
+package com.catclaw.video.data.subscription
+
+import android.util.Base64
+import com.catclaw.video.data.net.Http
+import com.catclaw.video.data.net.HttpResult
+import com.catclaw.video.data.net.ByteResult
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.net.URLEncoder
+
+/**
+ * 加密订阅三重解密通道（移植自 MAUI 版 `TvBoxSubscriptionManager`）。
+ *
+ * <p>饭太硬 / 影视仓生态里大量订阅地址不是明文 JSON，有三种形态：</p>
+ * 1. **明文直读**：响应本身就是 JSON（最常见）。
+ *    前置条件是 UA = `okhttp/4.x`，否则防直连源会 302 到 HTML 导航页。
+ * 2. **图片尾部隐写**：响应 `Content-Type` 为 image 类型，真实 base64 配置附加在图片
+ *    结束标记（PNG `IEND`+CRC / JPEG 尾部 `FFD9`）之后。
+ * 3. **官方解密接口**：拿到的东西不以 `{`/`[` 开头（如「2423」前缀密文），
+ *    回退 `jiemi.php?url=<订阅地址>` 取明文。
+ *
+ * <p>三通道全失败才抛带**实际落地地址**的异常——用户报「无法解析」时，
+ * 光说「返回的是图片」没法定位，得知道站点已被 302 到哪。</p>
+ */
+object SubscriptionDecoder {
+
+    /** 判定为「二进制/图片」的魔数：JPEG FFD8 / PNG 8950 4E47 / BMP 'BM'。 */
+    fun isBinary(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        return (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) ||
+            (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) ||
+            (bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte())
+    }
+
+    sealed class Result {
+        data class Ok(val text: String, val finalUrl: String) : Result()
+        data class Fail(val message: String) : Result()
+    }
+
+    /**
+     * 拉取并解出明文配置文本。
+     *
+     * @param url 订阅地址（已剥掉 `#line=N`）
+     */
+    fun fetch(url: String): Result {
+        val resp: ByteResult = Http.getBytes(url, ua = Http.TVBOX_UA)
+        if (!resp.ok) {
+            return Result.Fail("订阅拉取失败（HTTP ${resp.code}）${resp.error?.let { "：$it" } ?: ""}")
+        }
+        val landed = "\n内容来自：${resp.finalUrl}" +
+            if (resp.contentType.isNotEmpty()) "（${resp.contentType}）" else ""
+
+        // 通道 2：图片隐写
+        val text: String = if (resp.contentType.startsWith("image/", ignoreCase = true) || isBinary(resp.bytes)) {
+            val stego = tryExtractFromImage(resp.bytes)
+                ?: return Result.Fail(
+                    "该订阅地址返回的是图片/二进制内容，且未在图片中找到隐藏配置。$landed\n" +
+                        "请使用明文 TVBox json 或 MacCMS 直连地址。"
+                )
+            stego
+        } else {
+            // 通道 1：明文直读
+            String(resp.bytes, Charsets.UTF_8)
+        }
+
+        // 通道 3：非 JSON 开头 → 官方解密接口
+        val probe = text.trimStart()
+        if (!probe.startsWith("{") && !probe.startsWith("[")) {
+            val decrypted = tryOfficialDecrypt(url)
+                ?: return Result.Fail(
+                    "该订阅返回的既不是 JSON 配置，也不是能通过官方通道解密的密文" +
+                        "（可能是网页或被防直连处理过）。$landed\n" +
+                        "可改用明文 TVBox json 或 MacCMS 直连地址。"
+                )
+            return Result.Ok(decrypted, resp.finalUrl)
+        }
+        return Result.Ok(text, resp.finalUrl)
+    }
+
+    /**
+     * 饭太硬官方解密通道（`jiemi.php?url=`）：返回「// 注释头 + 明文 JSON」。
+     * 解密失败或结果仍非 JSON 返回 null。
+     */
+    private fun tryOfficialDecrypt(subscriptionUrl: String): String? {
+        return try {
+            val jm = "http://www.xn--sss604efuw.net/jm/jiemi.php?url=" +
+                URLEncoder.encode(subscriptionUrl, "UTF-8")
+            val r: HttpResult = Http.getText(jm, ua = Http.TVBOX_UA)
+            if (!r.ok) return null
+            val idx = r.body.indexOf('{')
+            if (idx < 0) return null
+            val json = r.body.substring(idx).trimStart()
+            if (json.startsWith("{") || json.startsWith("[")) json else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 从图片尾部提取隐写配置。
+     *
+     * 流程：定位图片结束标记 → 清洗非 base64 字符 → 前缀可能混入干扰字符，
+     * 先按 4 字符对齐逐偏移尝试；再按「盐前缀 + base64」形态用 JSON 开头的
+     * 铁打标志（eyJ = `{"`、W1si = `[{"`、W3si = `[{ `）直解 —— 盐长不是 4 的倍数时
+     * 对齐循环永远试不到真起点。
+     */
+    fun tryExtractFromImage(bytes: ByteArray): String? {
+        val end = findImageEnd(bytes)
+        if (end < 0 || end + 8 >= bytes.size) return null
+
+        val tail = String(bytes, end, bytes.size - end, Charsets.US_ASCII)
+        val clean = tail.replace(Regex("[^A-Za-z0-9+/]"), "")
+        if (clean.length < 16) return null
+
+        // 先按 4 字节对齐扫
+        var skip = 0
+        val limit = minOf(256, clean.length - 4)
+        while (skip < limit) {
+            decodeJsonAt(clean, skip)?.let { return it }
+            skip += 4
+        }
+
+        // 再按「盐前缀」形态：直接找 JSON 的 base64 开头标志
+        for (marker in listOf("eyJ", "W1si", "W3si")) {
+            var at = clean.indexOf(marker)
+            while (at >= 0) {
+                decodeJsonAt(clean, at)?.let { return it }
+                at = clean.indexOf(marker, at + marker.length)
+            }
+        }
+        return null
+    }
+
+    /** 从 [clean] 的 [from] 位置起尝试 base64 解码，能解出 JSON 就返回。 */
+    private fun decodeJsonAt(clean: String, from: Int): String? {
+        if (from >= clean.length) return null
+        var seg = clean.substring(from)
+        val rem = seg.length % 4
+        if (rem != 0) seg += "=".repeat(4 - rem)
+        return try {
+            val decoded = String(Base64.decode(seg, Base64.DEFAULT), Charsets.UTF_8)
+            val trimmed = decoded.trimStart('\u0000').trimStart()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) trimmed else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 定位图片结束标记（PNG `IEND`+4 字节 CRC / JPEG 尾部 `FFD9`），未识别返回 -1。 */
+    private fun findImageEnd(bytes: ByteArray): Int {
+        // PNG：IEND + 4 字节 CRC
+        var i = 0
+        while (i + 8 <= bytes.size) {
+            if (bytes[i] == 'I'.code.toByte() && bytes[i + 1] == 'E'.code.toByte() &&
+                bytes[i + 2] == 'N'.code.toByte() && bytes[i + 3] == 'D'.code.toByte()
+            ) {
+                return i + 8
+            }
+            i++
+        }
+        // JPEG：从尾往前找 FFD9
+        var j = bytes.size - 2
+        while (j >= 0) {
+            if (bytes[j] == 0xFF.toByte() && bytes[j + 1] == 0xD9.toByte()) return j + 2
+            j--
+        }
+        return -1
+    }
+}
