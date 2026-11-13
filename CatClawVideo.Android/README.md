@@ -158,7 +158,40 @@ adb logcat -s CatClawSelfTest
 
 输出六步结果：订阅拉取 → 配置解析 → 分类 → 列表 → 详情 → 播放地址。
 
-## 尚未移植
+## 已有功能
+
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 订阅解析 | ✅ | TVBox / 影视仓 / 猫爪源，含多仓递归与三重解密 |
+| MacCMS 片源 | ✅ | JSON + XML 双协议 |
+| spider jar | ✅ | 含 FishGuard 加固包初始化 |
+| 首页海报墙 | ✅ | 分类切换 + 分页滚动加载 |
+| 搜索 | ✅ | 跨源聚合，标题精确优先 |
+| 详情 | ✅ | 线路切换 + 剧集网格 + 收藏 |
+| 播放 | ✅ | Media3 ExoPlayer，header 透传 / HLS / 自动换线 |
+| 继续观看 / 收藏 | ✅ | 进度条 + 一键续播 |
+| 弹幕 | ✅ | 订阅 `danmaku` 模板 → XML/弹弹play JSON |
+
+## 测试
+
+纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），17 个用例覆盖解析层：
+
+```
+ParserTest > 17 tests, 17 passed
+```
+
+覆盖的回归点包括：三重解密（含盐前缀非 4 倍数形态）、多仓展开、裸 MacCMS 自动识别、
+相对 jar 路径解析、filters 空数组反推分类、`vod_score` 字符串容错、
+`header` 双重编码、`video://` 嗅探标记、弹幕乱序排序、裸 `&` 修复。
+
+**这些测试抓出了 3 个真实 bug**：
+1. 隐写提取用了 `android.util.Base64` —— 纯逻辑不该依赖 Android 运行时，改 `java.util.Base64`
+2. 弹幕 XML 解析返回 0 条 —— `XmlPullParser` 是 Android API，单测环境被 stub
+   （`Method newInstance not mocked`），改 DOM 解析
+3. `filters` 全为空数组时分类推导漏判 —— 实测 FishCloud 返回 `{"1":[],"2":[]}` 形态
+
+第 2 点同样影响 `MacCmsXml`（也用了 XmlPullParser），已一并改为 DOM。
+
 
 按约定，第一版只做点播主链路。以下留待后续：
 
@@ -166,10 +199,9 @@ adb logcat -s CatClawSelfTest
 - WebDAV 网络媒体库
 - 下载 / BT（迅雷 .so 已在包里，引擎封装未接）
 - 投屏（DLNA）/ 串流（`CatClawVideo.Stream`）/ 遥控
-- 弹幕（站点 `danmaku` 字段 + 弹弹play）
 - JS 脚本爬虫（drpy2 / Jint 等价物）
-- 搜索历史、收藏页、播放历史页的 UI（数据层已就绪）
 - 磁力播放
+- 弹幕**搜索 UI**（现在是按订阅模板自动拉，不能手动换源/搜索）
 
 ## 已知问题
 
@@ -181,5 +213,6 @@ adb logcat -s CatClawSelfTest
    设计上就没有播放地址，不应拿它做端到端判据。
 3. **`PlayUrlSniffer` 是静态正则嗅探**，不执行页面 JS；对动态渲染的播放页无效
    （原版有 WebView 嗅探链，本版未移植）。
-4. **首页只有单页**：列表未接分页滚动加载。
-5. **无剧集级进度记忆 UI**：`play_history` 已写入，但没有「继续观看」入口。
+4. **应用内更新未移植**（MAUI 版有 GitHub release 检查 + APK 安装引导）。
+5. **真机验证被 MIUI 拦住**：新包名 `com.catclaw.video.kt` 首次安装需人工确认，
+   本轮后续改动未经真机验证，但有 17 个单元测试覆盖解析层。

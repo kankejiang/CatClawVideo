@@ -46,6 +46,12 @@ object SelfTest {
                 val cats = rt.getCategories(site)
                 log("[1/4] 分类：${cats.size} 个 -> ${cats.take(8).joinToString { "${it.name}[${it.id}]" }}")
                 if (cats.isEmpty()) {
+                    // 打印原始 homeContent，区分「爬虫返回空」与「解析器漏字段」
+                    runCatching {
+                        val raw = rt.callRaw(site, "homeContent") { sp -> sp.homeContent(true) }
+                        log("[1/4] 原始 homeContent（前 800 字）：")
+                        log("       ${raw?.take(800) ?: "<null>"}")
+                    }.onFailure { log("       原始调用失败：${it.message}") }
                     log("[1/4] 分类为空 —— 站点失效或加固初始化未通过")
                     return@Thread
                 }

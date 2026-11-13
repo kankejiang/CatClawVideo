@@ -1,13 +1,9 @@
 package com.catclaw.video.data.subscription
 
-import android.util.Base64
+import android.util.Log
 import com.catclaw.video.data.net.Http
 import com.catclaw.video.data.net.HttpResult
 import com.catclaw.video.data.net.ByteResult
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import java.net.URLEncoder
 
 /**
@@ -141,7 +137,9 @@ object SubscriptionDecoder {
         val rem = seg.length % 4
         if (rem != 0) seg += "=".repeat(4 - rem)
         return try {
-            val decoded = String(Base64.decode(seg, Base64.DEFAULT), Charsets.UTF_8)
+            // 用 java.util.Base64 而非 android.util.Base64：后者在纯 JVM 单测里不可用，
+            // 而这段逻辑是纯字节处理，没有理由依赖 Android 运行时。
+            val decoded = String(java.util.Base64.getDecoder().decode(seg), Charsets.UTF_8)
             val trimmed = decoded.trimStart('\u0000').trimStart()
             if (trimmed.startsWith("{") || trimmed.startsWith("[")) trimmed else null
         } catch (_: Throwable) {

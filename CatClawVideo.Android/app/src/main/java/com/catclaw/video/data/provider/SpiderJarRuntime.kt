@@ -79,8 +79,26 @@ class SpiderJarRuntime(private val context: Context) {
             // 表现为分类表为空或只有一级分类。
             spider.homeContent(true)
         } ?: return emptyList()
+        lastHomeJson = json
         return SpiderJsonParser.parseCategories(json)
     }
+
+    /**
+     * 首页推荐内容（`homeContent` 返回里的 `list`）。
+     *
+     * <p>对「分类为空但 list 有内容」的站点（实测 FishCloud 返回 50KB 的 list），
+     * 这是唯一能展示内容的入口 —— TVBox 的「首页推荐」用的正是它。</p>
+     */
+    fun getHomeRecommend(site: VodSite): List<VodItem> {
+        val json = lastHomeJson ?: call(site, "homeContent") { it.homeContent(true) }
+            ?: return emptyList()
+        lastHomeJson = json
+        return SpiderJsonParser.parseItems(json, site.key, site.name)
+    }
+
+    /** 最近一次 homeContent 原始返回（首页推荐与分类共用同一次请求，避免重复打网络）。 */
+    @Volatile
+    private var lastHomeJson: String? = null
 
     fun getItems(
         site: VodSite,

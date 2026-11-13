@@ -57,6 +57,17 @@ class VodRepository(context: Context) {
         }
     }
 
+    /**
+     * 首页推荐内容。「分类为空但首页 list 有数据」的站点靠它出内容
+     * （实测 FishCloud：class 为空、list 有 50KB）。
+     */
+    suspend fun getHomeRecommend(site: VodSite): List<VodItem> = withContext(Dispatchers.IO) {
+        when {
+            spider.canHandle(site) -> spider.getHomeRecommend(site)
+            else -> emptyList()
+        }
+    }
+
     suspend fun getItems(
         site: VodSite,
         category: VodCategory,

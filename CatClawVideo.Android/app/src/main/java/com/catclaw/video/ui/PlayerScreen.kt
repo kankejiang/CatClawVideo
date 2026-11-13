@@ -94,6 +94,8 @@ fun PlayerScreen(
     var durationMs by remember { mutableLongStateOf(0L) }
     var triedSourceIndexes by remember { mutableStateOf(setOf(initialSourceIndex)) }
     var statusText by remember { mutableStateOf("") }
+    var danmakuCues by remember { mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList()) }
+    var danmakuOn by remember { mutableStateOf(true) }
 
     val currentSource = sourceList.getOrNull(sourceIndex)
     val episode: VodEpisode? = currentSource?.episodes?.getOrNull(initialEpisodeIndex)
@@ -165,6 +167,22 @@ fun PlayerScreen(
     // 首次解析
     LaunchedEffect(item.sourceKey, item.id, initialEpisodeIndex) {
         resolveAndPrepare(autoSwitch = true)
+    }
+
+    // 弹幕：按订阅模板拉一次（片名 + 集名填占位符）
+    LaunchedEffect(item.id, episode?.name) {
+        val tpl = container.danmakuTemplate
+        if (tpl.isNullOrBlank()) return@LaunchedEffect
+        danmakuCues = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.catclaw.video.data.danmaku.DanmakuSource.load(
+                    tpl, item.title, episode?.name.orEmpty(),
+                )
+            }.getOrDefault(emptyList())
+        }
+        if (danmakuCues.isNotEmpty()) {
+            statusText = "弹幕 ${danmakuCues.size} 条"
+        }
     }
 
     // 建/重建 player
@@ -242,6 +260,14 @@ fun PlayerScreen(
                     player?.let { this.player = it }
                 }
             },
+        )
+
+        // 弹幕层：盖在视频上方、控制条下方
+        DanmakuLayer(
+            positionMs = positionMs,
+            cues = danmakuCues,
+            enabled = danmakuOn,
+            modifier = Modifier.fillMaxSize(),
         )
 
         Row(

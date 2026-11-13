@@ -33,6 +33,8 @@ object TvBoxConfigParser {
             val vipFlags: List<String> = emptyList(),
             /** 订阅顶层 `spider` 全局包地址。 */
             val globalSpider: String? = null,
+            /** 订阅顶层 `danmaku`：弹幕搜索接口模板（含 {name}/{episode} 占位符）。 */
+            val danmakuUrl: String? = null,
         ) : LoadResult()
         /** 是多仓索引：需要先选一条线，再递归加载那条线。 */
         data class Lines(val lines: List<SubscriptionLine>, val resolvedFrom: String) : LoadResult()
@@ -86,6 +88,9 @@ object TvBoxConfigParser {
             sites = sites,
             vipFlags = readStringList(obj, "flags"),
             globalSpider = obj.str("spider").takeIf { it.isNotEmpty() },
+            // 弹幕模板：TVBox 的 ApiConfig.danmaku，形如
+            // http://host/danmu?name={name}&episode={episode}
+            danmakuUrl = obj.str("danmaku").takeIf { it.isNotEmpty() },
         )
     }
 

@@ -57,6 +57,10 @@ class AppContainer(context: Context) {
     /** 播放页待播参数（Compose 路由不适合传对象，用容器暂存）。 */
     var pendingPlay: com.catclaw.video.ui.PendingPlay? = null
 
+    /** 订阅顶层 `danmaku` 模板（含 {name}/{episode} 占位符）；空 = 该订阅无弹幕。 */
+    @Volatile
+    var danmakuTemplate: String? = null
+
     /** 首页/搜索列表里回查条目（详情页路由只带 key+id）。 */
     private val itemIndex = mutableMapOf<String, VodItem>()
 
@@ -141,6 +145,8 @@ class AppContainer(context: Context) {
                 // 把订阅声明的 VIP 解析器 flags 下发给爬虫运行时
                 // （playerContent 第三参；缺了它很多网盘/VIP 源返回空）
                 repo.spiderRuntime.vipParseFlags = parsed.vipFlags
+                // 弹幕模板：订阅顶层 danmaku（Replace 见 DanmakuSource.load）
+                danmakuTemplate = parsed.danmakuUrl
                 Result.success(parsed.sites)
             }
             is TvBoxConfigParser.LoadResult.Lines -> {

@@ -23,7 +23,10 @@ android {
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "com.catclaw.video"
+        // 与 MAUI 版刻意区分：MAUI 版是 com.catclaw.video(.debug)，
+        // Kotlin 版用 com.catclaw.video.kt，否则两者会互相覆盖安装
+        // （实测覆盖后 MAUI 版的 files/ 运行期产物被清空）。
+        applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

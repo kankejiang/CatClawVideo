@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +63,7 @@ fun HomeScreen(
     container: AppContainer,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onOpenItem: (VodItem) -> Unit,
 ) {
     val sites by container.sites.collectAsStateWithLifecycle()
@@ -72,17 +75,34 @@ fun HomeScreen(
     var selectedCategory by remember { mutableStateOf<VodCategory?>(null) }
     var items by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var itemsLoading by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(1) }
     val scope = rememberCoroutineScope()
+
+    /** 拉第一页：有分类走分类，分类为空或拉不到内容时退到首页推荐。 */
+    suspend fun loadFirstPage(
+        site: com.catclaw.video.data.model.VodSite,
+        cat: VodCategory?,
+    ): List<VodItem> {
+        if (cat != null) {
+            val got = runCatching { container.repo.getItems(site, cat, 1) }.getOrDefault(emptyList())
+            if (got.isNotEmpty()) return got
+        }
+        // 分类为空 / 拉不到 → 首页推荐（实测 FishCloud 的 homeContent.list 有 50KB）
+        return runCatching { container.repo.getHomeRecommend(site) }.getOrDefault(emptyList())
+    }
 
     // 分类变化 → 拉第一页
     LaunchedEffect(categories, currentSite?.key) {
         val site = currentSite ?: return@LaunchedEffect
-        val cat = selectedCategory ?: categories.firstOrNull() ?: return@LaunchedEffect
+        val cat = selectedCategory ?: categories.firstOrNull()
         selectedCategory = cat
         itemsLoading = true
         page = 1
-        items = runCatching { container.repo.getItems(site, cat, 1) }.getOrDefault(emptyList())
+        hasMore = true
+        items = loadFirstPage(site, cat)
+        hasMore = items.isNotEmpty() && cat != null
         container.rememberItems(items)
         itemsLoading = false
     }
@@ -98,6 +118,7 @@ fun HomeScreen(
             title = "猫爪影视",
             onOpenSettings = onOpenSettings,
             onOpenSearch = onOpenSearch,
+            onOpenLibrary = onOpenLibrary,
         )
 
         // 站点切换
@@ -133,9 +154,9 @@ fun HomeScreen(
                                 val site = currentSite ?: return@launch
                                 itemsLoading = true
                                 page = 1
-                                items = runCatching {
-                                    container.repo.getItems(site, cat, 1)
-                                }.getOrDefault(emptyList())
+                                hasMore = true
+                                items = loadFirstPage(site, cat)
+                                hasMore = items.isNotEmpty()
                                 container.rememberItems(items)
                                 itemsLoading = false
                             }
@@ -153,14 +174,47 @@ fun HomeScreen(
                 items.isEmpty() -> CenterMessage(
                     if (sites.isEmpty()) "还没有片源\n点右上角设置添加订阅地址" else "该分类暂无内容"
                 )
-                else -> PosterGrid(items = items, onOpenItem = onOpenItem)
+                else -> PosterGrid(
+                    items = items,
+                    loadingMore = loadingMore,
+                    hasMore = hasMore,
+                    onLoadMore = {
+                        val site = currentSite ?: return@PosterGrid
+                        val cat = selectedCategory
+                        if (loadingMore || !hasMore || site == null) return@PosterGrid
+                        scope.launch {
+                            loadingMore = true
+                            val next = page + 1
+                            val got = runCatching {
+                                container.repo.getItems(site, cat!!, next)
+                            }.getOrDefault(emptyList())
+                            // 去重追加（部分源翻页会重复返回上一页）
+                            val existing = items.mapTo(HashSet()) { "${it.sourceKey}#${it.id}" }
+                            val fresh = got.filter { "${it.sourceKey}#${it.id}" !in existing }
+                            if (fresh.isNotEmpty()) {
+                                items = items + fresh
+                                page = next
+                                container.rememberItems(items)
+                            }
+                            // 没有新内容或本页不满一屏就停止翻页
+                            hasMore = fresh.isNotEmpty() && got.isNotEmpty()
+                            loadingMore = false
+                        }
+                    },
+                    onOpenItem = onOpenItem,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TopBar(title: String, onOpenSettings: () -> Unit, onOpenSearch: () -> Unit) {
+private fun TopBar(
+    title: String,
+    onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenLibrary: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -172,6 +226,9 @@ private fun TopBar(title: String, onOpenSettings: () -> Unit, onOpenSearch: () -
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        IconButton(onClick = onOpenLibrary) {
+            Icon(Icons.Default.PlaylistPlay, contentDescription = "我的")
+        }
         IconButton(onClick = onOpenSearch) {
             Icon(Icons.Default.Search, contentDescription = "搜索")
         }
@@ -182,8 +239,26 @@ private fun TopBar(title: String, onOpenSettings: () -> Unit, onOpenSearch: () -
 }
 
 @Composable
-private fun PosterGrid(items: List<VodItem>, onOpenItem: (VodItem) -> Unit) {
+private fun PosterGrid(
+    items: List<VodItem>,
+    loadingMore: Boolean,
+    hasMore: Boolean,
+    onLoadMore: () -> Unit,
+    onOpenItem: (VodItem) -> Unit,
+) {
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+
+    // 滚到接近底部自动加载下一页（提前 6 行触发，避免用户看到空白等待）
+    androidx.compose.runtime.LaunchedEffect(gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index, hasMore, loadingMore) {
+        val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
+        val total = gridState.layoutInfo.totalItemsCount
+        if (hasMore && !loadingMore && total > 0 && last >= total - 6) {
+            onLoadMore()
+        }
+    }
+
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 108.dp),
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -191,6 +266,16 @@ private fun PosterGrid(items: List<VodItem>, onOpenItem: (VodItem) -> Unit) {
     ) {
         items(items, key = { "${it.sourceKey}#${it.id}" }) { item ->
             PosterCard(item = item, onClick = { onOpenItem(item) })
+        }
+        if (loadingMore) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            }
         }
     }
 }

@@ -33,8 +33,7 @@ object SpiderJsonParser {
 
     fun parseCategories(json: String): List<VodCategory> {
         val root = parseObj(json) ?: return emptyList()
-        val arr = root.get("class") ?: return emptyList()
-        if (!arr.isJsonArray) return emptyList()
+        val arr = root.get("class")
 
         // filters 是「按分类 id 索引」的对象
         val filtersByType = mutableMapOf<String, List<VodFilterGroup>>()
@@ -42,14 +41,40 @@ object SpiderJsonParser {
             parseFilterGroups(v, tid)?.let { filtersByType[tid] = it }
         }
 
-        return arr.asJsonArray.mapNotNull { el ->
-            if (!el.isJsonObject) return@mapNotNull null
-            val o = el.asJsonObject
-            val id = o.raw("type_id")
-            val name = o.looseStr("type_name")
-            if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
-            VodCategory(id, name, filtersByType[id] ?: emptyList())
+        val fromClass = if (arr != null && arr.isJsonArray) {
+            arr.asJsonArray.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                val o = el.asJsonObject
+                val id = o.raw("type_id")
+                val name = o.looseStr("type_name")
+                if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
+                VodCategory(id, name, filtersByType[id] ?: emptyList())
+            }
+        } else {
+            emptyList()
         }
+        if (fromClass.isNotEmpty()) return fromClass
+
+        // ★ 兜底：部分站点（实测 FishCloud）返回 {"class":[], "filters":{"1":[...]}}——
+        //   分类表为空但 filters 里带着完整分类索引。TVBox 对这种情况会得到空分类，
+        //   站点因此在 TVBox 里也「看不见分类」；这里从 filters 的键反推分类，
+        //   让这类站点至少能通过「全部」入口浏览。
+        if (filtersByType.isNotEmpty()) {
+            return filtersByType.keys.map { id ->
+                VodCategory(id, "分类$id", filtersByType[id] ?: emptyList())
+            }
+        }
+        // 最后兜底：filters 的键存在但每个值都是空数组（实测形态 {"1":[],"2":[]}）
+        // —— 仍应把键当作分类，否则整站无内容入口。
+        val filterKeys = root.get("filters")
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?.keySet()
+            ?.toList()
+        if (!filterKeys.isNullOrEmpty()) {
+            return filterKeys.map { VodCategory(it, "分类$it") }
+        }
+        return emptyList()
     }
 
     /** filters 有两种形态：TVBox 标准 `[{key,name,value:[{n,v}]}]`，或 `{key:[{n,v}]}`。 */

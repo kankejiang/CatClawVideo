@@ -1,0 +1,226 @@
+package com.catclaw.video
+
+import com.catclaw.video.data.danmaku.DanmakuSource
+import com.catclaw.video.data.provider.SpiderJsonParser
+import com.catclaw.video.data.subscription.SubscriptionDecoder
+import com.catclaw.video.data.subscription.TvBoxConfigParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 纯 JVM 单元测试：覆盖解析层里「有明确对错」的逻辑。
+ *
+ * <p>这些用例都是从 TVBox 源码与真机实测结论反推出来的回归点 ——
+ * 每个断言背后都对应一次真实的 bug 或协议约定。</p>
+ */
+class ParserTest {
+
+    // ── 订阅三重解密 ────────────────────────────────────────────
+
+    @Test
+    fun `isBinary detects jpeg and png`() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00, 0x00)
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        assertTrue(SubscriptionDecoder.isBinary(jpeg))
+        assertTrue(SubscriptionDecoder.isBinary(png))
+        assertTrue(!SubscriptionDecoder.isBinary("{\"a\":1}".toByteArray()))
+    }
+
+    @Test
+    fun `image steganography extracts base64 config after IEND`() {
+        // 构造：假 PNG（含 IEND + 4 字节 CRC）+ base64 配置
+        val config = """{"sites":[{"key":"a","name":"A","type":1,"api":"http://x"}]}"""
+        val b64 = java.util.Base64.getEncoder().encodeToString(config.toByteArray())
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47) + "xxxxIEND".toByteArray() +
+            byteArrayOf(0, 0, 0, 0) + b64.toByteArray()
+        val out = SubscriptionDecoder.tryExtractFromImage(png)
+        assertNotNull("应能从 IEND 之后解出配置", out)
+        assertTrue(out!!.startsWith("{"))
+    }
+
+    @Test
+    fun `image steganography handles salt prefix not multiple of 4`() {
+        // 盐长 10（非 4 倍数）——4 字节对齐循环永远试不到真起点，
+        // 必须靠 eyJ / W1si 标志定位。这是 MAUI 版 2026-09-26 实测的形态。
+        val config = """{"sites":[]}"""
+        val b64 = java.util.Base64.getEncoder().encodeToString(config.toByteArray())
+        val salt = "Rn5dFaW95"  // 10 字符，全是 base64 合法字符
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47) + "xxxxIEND".toByteArray() +
+            byteArrayOf(0, 0, 0, 0) + (salt + b64).toByteArray()
+        val out = SubscriptionDecoder.tryExtractFromImage(png)
+        assertNotNull("盐前缀形态也应能解出", out)
+    }
+
+    // ── 订阅配置解析 ────────────────────────────────────────────
+
+    @Test
+    fun `parse tvbox config with sites and global spider`() {
+        val json = """
+            {"spider":"http://x/spider.jar;md5;abc",
+             "flags":["youku","qq"],
+             "danmaku":"http://x/danmu?name={name}&episode={episode}",
+             "sites":[
+               {"key":"m1","name":"MacCMS","type":1,"api":"http://api1/"},
+               {"key":"s1","name":"Spider","type":3,"api":"csp_Wogg"}
+             ]}
+        """.trimIndent()
+        val r = TvBoxConfigParser.parse(json, "test", "http://x/")
+        assertTrue(r is TvBoxConfigParser.LoadResult.Sites)
+        val sites = (r as TvBoxConfigParser.LoadResult.Sites).sites
+        assertEquals(2, sites.size)
+        // MacCMS type=1 + http → 可播
+        assertTrue(sites[0].playable)
+        // spider 站点回退到全局 jar
+        assertEquals("http://x/spider.jar", sites[1].jar?.substringBefore(';'))
+        // flags 与 danmaku 都应被读出来
+        assertEquals(listOf("youku", "qq"), r.vipFlags)
+        assertEquals("http://x/danmu?name={name}&episode={episode}", r.danmakuUrl)
+    }
+
+    @Test
+    fun `parse multiline repos returns lines`() {
+        val json = """
+            {"urls":[{"name":"线路1","url":"http://a/cfg.json"},{"name":"线路2","url":"http://b/cfg.json"}]}
+        """.trimIndent()
+        val r = TvBoxConfigParser.parse(json, "test", "")
+        assertTrue(r is TvBoxConfigParser.LoadResult.Lines)
+        assertEquals(2, (r as TvBoxConfigParser.LoadResult.Lines).lines.size)
+    }
+
+    @Test
+    fun `bare maccms response auto-detected as single site`() {
+        // 用户直接把 api.php 地址当订阅贴进来的情况
+        val json = """{"code":1,"class":[{"type_id":1,"type_name":"电影"}]}"""
+        val r = TvBoxConfigParser.parse(json, "host", "http://api.example.com/api.php/provide/vod/")
+        assertTrue(r is TvBoxConfigParser.LoadResult.Sites)
+        val sites = (r as TvBoxConfigParser.LoadResult.Sites).sites
+        assertEquals(1, sites.size)
+        assertEquals(1, sites[0].type)
+        assertTrue(sites[0].playable)
+    }
+
+    @Test
+    fun `relative jar path resolved against subscription base`() {
+        val json = """{"sites":[{"key":"a","name":"A","type":3,"api":"csp_X","jar":"./libs/x.jar"}]}"""
+        val r = TvBoxConfigParser.parse(json, "test", "http://host/dir/sub.json")
+        val site = (r as TvBoxConfigParser.LoadResult.Sites).sites[0]
+        assertEquals("http://host/dir/libs/x.jar", site.jar)
+    }
+
+    // ── spider 协议 JSON 解析 ───────────────────────────────────
+
+    @Test
+    fun `parse categories with filters`() {
+        val json = """
+            {"class":[{"type_id":"1","type_name":"电影"}],
+             "filters":{"1":[{"key":"area","name":"地区","value":[{"n":"全部","v":""},{"n":"大陆","v":"大陆"}]}]}}
+        """.trimIndent()
+        val cats = SpiderJsonParser.parseCategories(json)
+        assertEquals(1, cats.size)
+        assertEquals("电影", cats[0].name)
+        assertEquals(1, cats[0].filters.size)
+        assertEquals(2, cats[0].filters[0].values.size)
+    }
+
+    @Test
+    fun `empty class falls back to filters keys`() {
+        // FishCloud 实测形态：class 为空但 filters 有完整分类索引
+        val json = """{"class":[],"filters":{"1":[],"2":[],"26":[]}}"""
+        val cats = SpiderJsonParser.parseCategories(json)
+        assertEquals("应从 filters 键反推出分类", 3, cats.size)
+        assertTrue(cats.map { it.id }.containsAll(listOf("1", "2", "26")))
+    }
+
+    @Test
+    fun `parse items tolerates string score`() {
+        // 实测有站点返回 vod_score = "0.0"（字符串），强转数字会抛异常导致整页归零
+        val json = """
+            {"list":[{"vod_id":"1","vod_name":"片名","vod_pic":"http://p/1.jpg","vod_score":"0.0"}]}
+        """.trimIndent()
+        val items = SpiderJsonParser.parseItems(json, "k", "站")
+        assertEquals(1, items.size)
+        assertEquals(0.0, items[0].score, 0.001)
+        assertEquals("片名", items[0].title)
+    }
+
+    @Test
+    fun `parse play sources splits lines and episodes`() {
+        // 用 D 表示 $$$（避免 Kotlin 字符串模板）：TVBox 用 $$$ 分隔线路、# 分集、$ 分集名与地址
+        val D = "\u0024\u0024\u0024"
+        val S = "\u0024"
+        val json = "{\"list\":[{" +
+            "\"vod_play_from\":\"线路1" + D + "线路2\"," +
+            "\"vod_play_url\":\"第1集" + S + "http://a/1.m3u8#第2集" + S + "http://a/2.m3u8" +
+            D + "正片" + S + "http://b/x.mp4\"}]}"
+        val srcs = SpiderJsonParser.parsePlaySources(json)
+        assertEquals(2, srcs.size)
+        assertEquals(2, srcs[0].episodes.size)
+        assertEquals("http://a/1.m3u8", srcs[0].episodes[0].url)
+        assertEquals(1, srcs[1].episodes.size)
+    }
+
+    @Test
+    fun `player content with double-encoded header string`() {
+        // Wogg/玩偶4K 这类 jar 回的是双重编码的字符串 header，只认对象会让请求头全丢
+        val json = """{"parse":0,"url":"http://v/index.m3u8","header":"{\"Referer\":\"http://ref/\",\"User-Agent\":\"UA1\"}"}"""
+        val req = SpiderJsonParser.parsePlayRequest(json, "第1集")
+        assertEquals("http://v/index.m3u8", req.url)
+        assertEquals("http://ref/", req.referer)
+        assertEquals("UA1", req.userAgent)
+    }
+
+    @Test
+    fun `player content with video scheme needs sniff`() {
+        val json = """{"url":"video://http://page/play.html"}"""
+        val req = SpiderJsonParser.parsePlayRequest(json, "x")
+        assertEquals("http://page/play.html", req.url)
+        assertTrue("video:// 前缀应标记为需嗅探", req.needsSniff)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `empty player url carries crawler message`() {
+        val json = """{"url":"","msg":"夸克盘容量不足,请购买会员扩容"}"""
+        SpiderJsonParser.parsePlayRequest(json, "x")
+    }
+
+    // ── 弹幕解析 ────────────────────────────────────────────────
+
+    @Test
+    fun `parse bilibili danmaku xml sorted by time`() {
+        // 故意乱序：渲染层按升序二分投喂，不排序会丢弹幕
+        val xml = """
+            <i><d p="10.5,1,25,16777215">second</d><d p="2.0,5,25,16711680">first</d></i>
+        """.trimIndent()
+        val cues = DanmakuSource.parseXml(xml)
+        assertEquals(2, cues.size)
+        assertEquals(2.0f, cues[0].timeSec, 0.01f)
+        assertEquals("first", cues[0].text)
+        assertEquals(10.5f, cues[1].timeSec, 0.01f)
+    }
+
+    @Test
+    fun `parse danmaku xml with bare ampersand`() {
+        // 原始弹幕常含裸 &，直接 XML 解析会抛
+        val xml = """<i><d p="1,1,25,16777215">A & B</d></i>"""
+        val cues = DanmakuSource.parseXml(xml)
+        assertEquals(1, cues.size)
+        assertTrue(cues[0].text.contains("&"))
+    }
+
+    @Test
+    fun `parse dandanplay json`() {
+        val json = """
+            {"count":2,"comments":[
+              {"p":"5.0,1,25,16777215","m":"次条"},
+              {"p":"1.0,4,25,16777215","m":"首条"}
+            ]}
+        """.trimIndent()
+        val cues = DanmakuSource.parseDandanplayJson(json)
+        assertEquals(2, cues.size)
+        assertEquals(1.0f, cues[0].timeSec, 0.01f)
+        assertEquals(4, cues[0].mode)  // 底部弹幕
+    }
+}

@@ -4,9 +4,11 @@ import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.w3c.dom.NodeList
+import org.xml.sax.InputSource
 
 /**
  * 苹果 CMS 的 **XML** 接口解析（TVBox 里 `type == 0` 那一支），移植自 `MacCmsXml`。
@@ -17,9 +19,13 @@ import java.io.StringReader
  *
  * <p>字段全在**属性**上，剧集在 `dd` 的**文本**里。</p>
  *
- * <p><b>安全</b>：这是网络来的 XML，必须禁 DTD / 禁外部实体，
- * 否则一个带外部实体的响应就能让进程去读本地文件（XXE）。
- * Android 的 XmlPullParser 默认不处理 DTD，这里显式关掉相关特性。</p>
+ * <p><b>两个实现要点</b>：</p>
+ * <ul>
+ *   <li><b>安全</b>：这是网络来的 XML，必须禁 DTD / 禁外部实体，否则一个带外部实体的
+ *       响应就能让进程去读本地文件（XXE）。</li>
+ *   <li><b>用 DOM 而非 XmlPullParser</b>：后者是 Android API，纯 JVM 单测里被 stub
+ *       （`not mocked`），解析逻辑会完全不可测。MacCMS XML 响应通常几十 KB，DOM 够用。</li>
+ * </ul>
  */
 object MacCmsXml {
 
@@ -32,33 +38,35 @@ object MacCmsXml {
         return i < raw.length && raw[i] == '<'
     }
 
-    private fun newParser(): XmlPullParser {
-        val factory = XmlPullParserFactory.newInstance()
-        factory.isNamespaceAware = false
-        // 禁 DTD 与外部实体（XXE 防护）
-        factory.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false)
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-        val parser = factory.newPullParser()
-        return parser
+    /** 解析文档；非法/超限 XML 返回 null（调用方按「无数据」处理，不抛）。 */
+    private fun parse(raw: String): org.w3c.dom.Document? {
+        return try {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Throwable) {}
+                try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Throwable) {}
+                try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Throwable) {}
+                isExpandEntityReferences = false
+            }
+            val builder = factory.newDocumentBuilder()
+            // 禁外部实体解析（双保险）
+            builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
+            builder.parse(InputSource(StringReader(raw)))
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /** `ac=list` 的 `class/ty` → 分类。 */
     fun parseCategories(raw: String): List<VodCategory> {
         val out = mutableListOf<VodCategory>()
-        try {
-            val parser = newParser()
-            parser.setInput(StringReader(raw))
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "ty") {
-                    val id = parser.getAttributeValue(null, "id")?.trim() ?: ""
-                    val name = readText(parser).trim()
-                    if (id.isNotEmpty() && name.isNotEmpty()) out.add(VodCategory(id, name))
-                }
-                event = parser.next()
-            }
-        } catch (_: Throwable) {
-            return emptyList()
+        val doc = parse(raw) ?: return out
+        val nodes = doc.getElementsByTagName("ty")
+        for (i in 0 until nodes.length) {
+            val el = nodes.item(i) as? Element ?: continue
+            val id = el.getAttribute("id")?.trim().orEmpty()
+            val name = (el.textContent ?: "").trim()
+            if (id.isNotEmpty() && name.isNotEmpty()) out.add(VodCategory(id, name))
         }
         return out
     }
@@ -66,33 +74,26 @@ object MacCmsXml {
     /** `list/video` → 影片条目（字段在属性上）。 */
     fun parseItems(raw: String, sourceKey: String): List<VodItem> {
         val out = mutableListOf<VodItem>()
-        try {
-            val parser = newParser()
-            parser.setInput(StringReader(raw))
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "video") {
-                    val id = parser.getAttributeValue(null, "id")?.trim() ?: ""
-                    if (id.isNotEmpty()) {
-                        out.add(
-                            VodItem(
-                                id = id,
-                                sourceKey = sourceKey,
-                                title = attrs(parser, "name"),
-                                cover = attrs(parser, "pic").ifEmpty { null },
-                                category = attrs(parser, "type").ifEmpty { null },
-                                year = attrs(parser, "year").ifEmpty { null },
-                                area = attrs(parser, "area").ifEmpty { null },
-                                remarks = attrs(parser, "note").ifEmpty { null },
-                                score = attrs(parser, "score").toDoubleOrNull() ?: 0.0,
-                            )
-                        )
-                    }
-                }
-                event = parser.next()
-            }
-        } catch (_: Throwable) {
-            return emptyList()
+        val doc = parse(raw) ?: return out
+        val nodes = doc.getElementsByTagName("video")
+        for (i in 0 until nodes.length) {
+            val el = nodes.item(i) as? Element ?: continue
+            val id = el.getAttribute("id")?.trim().orEmpty()
+            if (id.isEmpty()) continue
+            fun a(name: String) = el.getAttribute(name)?.trim().orEmpty()
+            out.add(
+                VodItem(
+                    id = id,
+                    sourceKey = sourceKey,
+                    title = a("name"),
+                    cover = a("pic").ifEmpty { null },
+                    category = a("type").ifEmpty { null },
+                    year = a("year").ifEmpty { null },
+                    area = a("area").ifEmpty { null },
+                    remarks = a("note").ifEmpty { null },
+                    score = a("score").toDoubleOrNull() ?: 0.0,
+                )
+            )
         }
         return out
     }
@@ -103,54 +104,27 @@ object MacCmsXml {
      */
     fun parsePlaySources(raw: String): List<VodPlaySource> {
         val out = mutableListOf<VodPlaySource>()
-        try {
-            val parser = newParser()
-            parser.setInput(StringReader(raw))
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "dd") {
-                    val flag = parser.getAttributeValue(null, "flag")?.trim() ?: ""
-                    val text = readText(parser)
-                    val eps = mutableListOf<VodEpisode>()
-                    text.split('#').map { it.trim() }.filter { it.isNotEmpty() }.forEach { ep ->
-                        val sep = ep.indexOf('$')
-                        if (sep > 0) {
-                            eps.add(
-                                VodEpisode(
-                                    name = ep.substring(0, sep).trim(),
-                                    url = ep.substring(sep + 1).trim(),
-                                    flag = flag.ifEmpty { null },
-                                )
-                            )
-                        }
-                    }
-                    if (eps.isNotEmpty()) {
-                        out.add(VodPlaySource(flag.ifEmpty { "默认线路" }, eps))
-                    }
+        val doc = parse(raw) ?: return out
+        val ddNodes = doc.getElementsByTagName("dd")
+        for (i in 0 until ddNodes.length) {
+            val el = ddNodes.item(i) as? Element ?: continue
+            val flag = el.getAttribute("flag")?.trim().orEmpty()
+            val text = el.textContent ?: ""
+            val eps = mutableListOf<VodEpisode>()
+            text.split('#').map { it.trim() }.filter { it.isNotEmpty() }.forEach { ep ->
+                val sep = ep.indexOf('$')
+                if (sep > 0) {
+                    eps.add(
+                        VodEpisode(
+                            name = ep.substring(0, sep).trim(),
+                            url = ep.substring(sep + 1).trim(),
+                            flag = flag.ifEmpty { null },
+                        )
+                    )
                 }
-                event = parser.next()
             }
-        } catch (_: Throwable) {
-            return emptyList()
+            if (eps.isNotEmpty()) out.add(VodPlaySource(flag.ifEmpty { "默认线路" }, eps))
         }
         return out
-    }
-
-    private fun attrs(parser: XmlPullParser, name: String): String =
-        parser.getAttributeValue(null, name)?.trim() ?: ""
-
-    /** 读当前标签的完整文本（含嵌套文本节点），读完停在对应 END_TAG。 */
-    private fun readText(parser: XmlPullParser): String {
-        val sb = StringBuilder()
-        val depth = parser.depth
-        while (true) {
-            val ev = parser.next()
-            when (ev) {
-                XmlPullParser.TEXT -> sb.append(parser.text)
-                XmlPullParser.END_TAG -> if (parser.depth == depth) return sb.toString()
-                XmlPullParser.END_DOCUMENT -> return sb.toString()
-                else -> {}
-            }
-        }
     }
 }

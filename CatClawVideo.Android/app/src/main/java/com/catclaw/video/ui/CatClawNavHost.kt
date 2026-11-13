@@ -3,6 +3,7 @@ package com.catclaw.video.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import android.net.Uri
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -18,6 +19,7 @@ object Routes {
     const val HOME = "home"
     const val SEARCH = "search"
     const val SOURCE_CONFIG = "sourceconfig"
+    const val LIBRARY = "library"
     const val DETAIL = "detail"
     const val PLAYER = "player"
 }
@@ -35,7 +37,18 @@ fun CatClawNavHost() {
                 container = container,
                 onOpenSettings = { navController.navigate(Routes.SOURCE_CONFIG) },
                 onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                onOpenItem = { item -> navController.navigate("${Routes.DETAIL}/${item.sourceKey}/${item.id}") },
+                onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
+                onOpenItem = { item -> navController.navigate("${Routes.DETAIL}/${Uri.encode(item.sourceKey)}/${Uri.encode(item.id)}") },
+            )
+        }
+
+        composable(Routes.LIBRARY) {
+            LibraryScreen(
+                container = container,
+                onBack = { navController.popBackStack() },
+                onOpenItem = { item ->
+                    navController.navigate("${Routes.DETAIL}/${Uri.encode(item.sourceKey)}/${Uri.encode(item.id)}")
+                },
             )
         }
 
