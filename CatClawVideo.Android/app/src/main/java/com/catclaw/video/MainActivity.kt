@@ -16,6 +16,14 @@ class MainActivity : ComponentActivity() {
         //   订阅链路：--es selftest <订阅地址>
         //   批量扫描：--es sub <订阅地址>
         //   spider  ：--es spider <jar地址> --es csp <类名，如 PianDan>
+        //   播放验证：--es playurl <直链> [--es playref <referer>]
+        intent?.getStringExtra("playurl")?.takeIf { it.isNotBlank() }?.let { url ->
+            SelfTest.runPlayTest(
+                url,
+                intent?.getStringExtra("playref"),
+                intent?.getStringExtra("playua"),
+            )
+        }
         intent?.getStringExtra("sub")?.takeIf { it.isNotBlank() }?.let { SelfTest.runSweep(it) }
         intent?.getStringExtra("spider")?.takeIf { it.isNotBlank() }?.let { jarUrl ->
             val csp = intent?.getStringExtra("csp")?.takeIf { it.isNotBlank() } ?: "PianDan"

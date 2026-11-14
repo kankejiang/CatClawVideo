@@ -2,6 +2,7 @@ package com.catclaw.video.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -98,9 +99,18 @@ fun LibraryScreen(
 
             val rows = if (tab == 0) history else favorites
             if (rows.isEmpty()) {
-                CenterMessage(
-                    if (tab == 0) "还没有观看记录" else "还没有收藏"
-                )
+                // 用 weight(1f) 占满剩余空间；CenterMessage 内部是 fillMaxSize，
+                // 直接放在 Column 里会和 TabRow 抢空间导致文字重叠。
+                Box(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (tab == 0) "还没有观看记录" else "还没有收藏",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

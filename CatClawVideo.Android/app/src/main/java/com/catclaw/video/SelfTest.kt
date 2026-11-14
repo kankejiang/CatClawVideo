@@ -15,6 +15,104 @@ import com.catclaw.video.data.subscription.TvBoxConfigParser
 object SelfTest {
 
     /**
+     * 播放验证：拿一条真实直链，用 ExoPlayer 实际打开并等首帧。
+     *
+     * <p>用法：`--es playurl &lt;视频直链&gt;`，可选 `--es playref &lt;referer&gt;`。</p>
+     *
+     * <p>为什么要单独测：扫描只能证明「解出了 http 地址」，但地址**能不能播**
+     * 还取决于 header 透传 / HLS MIME 判定 / CDN 是否认 UA。这三处都是
+     * MAUI 版真机踩坑修过的点，不实际放一遍等于没验证。</p>
+     */
+    fun runPlayTest(url: String, referer: String?, userAgent: String?) {
+        val ctx = CatClawApp.context()
+        val headers = LinkedHashMap<String, String>()
+        if (!userAgent.isNullOrBlank()) headers["User-Agent"] = userAgent
+        if (!referer.isNullOrBlank()) headers["Referer"] = referer
+        // 坑①：header 里已有 UA 时不能再补默认 UA（否则 "UA1, UA2" 致 CDN 400）
+        if (headers.keys.none { it.equals("User-Agent", true) }) {
+            headers["User-Agent"] = "Mozilla/5.0 (Linux; Android 12) Chrome/124.0"
+        }
+        log("========== 播放验证 ==========")
+        log("url: ${url.take(120)}")
+        log("请求头: ${headers.keys}")
+
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val firstFrame = java.util.concurrent.atomic.AtomicBoolean(false)
+        val errHolder = java.util.concurrent.atomic.AtomicReference("")
+
+        // ExoPlayer 必须在**主线程**创建与操作（否则 "Player is accessed on the wrong thread"）
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try {
+                val player = buildPlayerForTest(ctx, url, headers)
+                player.addListener(object : androidx.media3.common.Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        firstFrame.set(true)
+                        latch.countDown()
+                    }
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == androidx.media3.common.Player.STATE_READY) {
+                            log("  STATE_READY duration=${player.duration}ms")
+                        }
+                    }
+                    override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
+                        errHolder.set("${e.errorCodeName} ${e.message}")
+                        latch.countDown()
+                    }
+                })
+                player.prepare()
+                player.playWhenReady = true
+
+                // 超时兜底（主线程不能 block，用另一个线程等）
+                Thread {
+                    val ok = latch.await(40, java.util.concurrent.TimeUnit.SECONDS)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        when {
+                            firstFrame.get() -> {
+                                log("首帧已渲染 ✔  位置=${player.currentPosition}ms")
+                                log("========== 播放验证通过 ==========")
+                            }
+                            !ok -> log("超时 40s 未出首帧（state=${player.playbackState}）")
+                            else -> log("播放失败：${errHolder.get()}")
+                        }
+                        runCatching { player.release() }
+                    }
+                }.start()
+            } catch (t: Throwable) {
+                log("[playtest] 异常：${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
+    /** 复用正式播放页的构建设置（header + HLS MIME），确保测的就是线上路径。 */
+    private fun buildPlayerForTest(
+        ctx: android.content.Context,
+        url: String,
+        headers: Map<String, String>,
+    ): androidx.media3.exoplayer.ExoPlayer {
+        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(20000)
+        val player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory)
+            )
+            .build()
+        val lower = url.lowercase()
+        val isHls = lower.contains("m3u8")
+        val src = if (isHls) {
+            androidx.media3.exoplayer.hls.HlsMediaSource.Factory(httpFactory)
+                .createMediaSource(androidx.media3.common.MediaItem.fromUri(url))
+        } else {
+            androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(httpFactory)
+                .createMediaSource(androidx.media3.common.MediaItem.fromUri(url))
+        }
+        player.setMediaSource(src)
+        return player
+    }
+
+    /**
      * 批量扫描：对整份订阅里的所有站点跑「分类 → 列表 → 详情 → 播放」，输出可用率。
      *
      * <p>用法：`--es sub &lt;订阅地址&gt;`。结果同时写 logcat 与
