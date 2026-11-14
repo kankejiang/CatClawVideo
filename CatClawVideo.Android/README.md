@@ -25,6 +25,48 @@
 | 自动换线 | ✅ 坏线路（返回网页）自动跳到可用线路 |
 | **FishGuard 加固包** | ✅ 分类 7-10 个、原生解密层正常启动 |
 
+## 真机验证结果（111 站真实订阅）
+
+用一份真实的 111 站订阅（全部 jar 爬虫）在真机跑全量扫描，前 30 站统计：
+
+| 指标 | 数量 | 占比 |
+|---|---|---|
+| 分类 + 列表拿到 | 26 / 30 | 87% |
+| **解出真实播放直链** | **15 / 30** | **50%** |
+| 分类为空 | 4 | — |
+| 列表全空 | 2 | — |
+
+解出的直链来自真实 CDN，覆盖主要影视 CDN：
+
+```
+yun2.jiexicn.top                    m3u8.meilinvps.com
+onvideo-safety.ssscdn.com           vip.dytt-live.com
+b22-obs-...cmecloud.cn              yzzy.play-cdn8.com
+apd-vlive.apdcdn.tc.qq.com（腾讯）   pcdn-qn-new.samtory.cn
+qd-tjwq-person.tjtele.com           xfyvideochandi2.online
+```
+
+**这两个修复是「能拉列表但播不了」的根因**：
+
+1. **代理端口注入错了类**。TVBox 的 `JarLoader.injectProxyPort` 注入宿主侧
+   `com.github.catvod.Proxy`，但 jar 自带的是 `com.github.catvod.spider.Proxy`
+   —— 只注入前者时 jar 内部静态端口仍是 0，`playerContent` 直接返回
+   「本地代理准备中，请稍后重试」。修法是两个类都注入，并且
+   `set()` / `setPort()` 两种方法 + 直接写静态 int 字段都试一遍。
+
+2. **协议调用没有超时**。第三方 jar 会做网络请求，部分接口会无限等待
+   （实测 csp_Bili 卡 4 分钟无返回，把整个扫描拖死）。对齐 TVBox 的
+   `future.get(timeoutSeconds, SECONDS)`，每次调用包 FutureTask + 超时
+   （订阅可声明 `timeout`，默认 20s）。
+
+另外，**自检脚本自身也有两个错误假设**（它们曾让我误判「站点不可用」）：
+
+- 用 `url.startsWith("http")` 筛「可播线路」是错的。spider 站点的剧集 id
+  绝大多数是**加密 token**：`xxx++yyy++23`（Wogg）、`pgc@...`（Bili）、
+  `swl61hz36dh++f561++...`（木偶）、`sy.eyJpZCI6...`（随缘）。
+  真地址必须拿这个 id 再调 `playerContent` 才解得出来。
+- `runSpider` 路径没启动本地代理，端口恒为 0。
+
 ## 参照 TVBox 源码修正的协议细节
 
 本版在实现过程中拉取了 TVBox 原版源码
@@ -212,14 +254,11 @@ ParserTest > 22 tests, 22 passed
 
 ## 已知问题
 
-1. **Wogg / FishCloud 等站点列表为空**：分类正常但 `categoryContent` 返回
-   `{"list":[]}` 且耗时仅 ~40ms（无网络请求），说明爬虫内部短路。
-   查 MAUI 版历史扫描记录（`JavaBridge/armlayer/覆盖统计.md`）——
-   Wogg 当时也是「首页 OK / 列表空」，**这是站点侧的长期状态，不是移植回归**。
-2. **PianDan 是搜索聚合器**：它的 `detailContent` 返回 `msearch:片名` 占位符，
-   设计上就没有播放地址，不应拿它做端到端判据。
-3. **`PlayUrlSniffer` 是静态正则嗅探**，不执行页面 JS；对动态渲染的播放页无效
+1. **扫描 30/111 站后被系统杀进程**：全量扫描耗时太长，Android 会回收后台进程。
+   分数批跑可绕过（改 `sites.take(n)` 分段）。
+2. **`PlayUrlSniffer` 是静态正则嗅探**，不执行页面 JS；对动态渲染的播放页无效
    （原版有 WebView 嗅探链，本版未移植）。
-4. **应用内更新未移植**（MAUI 版有 GitHub release 检查 + APK 安装引导）。
-5. **真机验证被 MIUI 拦住**：新包名 `com.catclaw.video.kt` 首次安装需人工确认，
-   本轮后续改动未经真机验证，但有 17 个单元测试覆盖解析层。
+3. **应用内更新未移植**（MAUI 版有 GitHub release 检查 + APK 安装引导）。
+4. **弹幕对部分订阅无效**：若订阅的 `danmaku` 指向 TVBox 内置服务
+   （如 `127.0.0.1:5266/danmu/webhtv`），本机没有该服务，弹幕会为空。
+   需要用户自配弹弹play 兼容服务。
