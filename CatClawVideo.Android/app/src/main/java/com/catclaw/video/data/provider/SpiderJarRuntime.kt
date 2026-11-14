@@ -167,14 +167,8 @@ class SpiderJarRuntime(private val context: Context) {
      * 排查「解析出来是空」时先看爬虫到底回了什么，避免盲目改解析器。
      */
     fun <T> callRaw(site: VodSite, op: String, block: (Spider) -> T?): String? {
-        val spider = runCatching { ensureSpider(site) }.getOrElse {
-            log("[spider] ${site.name} 初始化失败：${it.message}")
-            return null
-        }
-        return runCatching { block(spider)?.toString() }.getOrElse {
-            log("[spider] ${site.name}.$op 调用失败：${it.message}")
-            null
-        }
+        val result = call(site, op, block)
+        return result?.toString()
     }
 
     // ── 调用骨架 ────────────────────────────────────────────────
@@ -182,8 +176,10 @@ class SpiderJarRuntime(private val context: Context) {
     /**
      * 取（必要时初始化）站点爬虫实例，执行 [block]。
      *
-     * <p>任何异常都收敛成 null 并记日志——原版的教训是：捕获 Throwable 后
-     * **绝不能再尝试 newInstance**，Guard 壳在初始化失败后会 abort。</p>
+     * <p><b>必须带超时</b>：第三方 jar 会做网络请求，且部分接口（如 B 站未登录的
+     * detailContent）会无限等待。原版 TVBox 用
+     * `future.get(timeoutSeconds, SECONDS)` 包住每次协议调用；不设超时的话
+     * 整个扫描/播放会被一个站点永久拖死（实测 csp_Bili 卡 4 分钟无返回）。</p>
      */
     private fun <T> call(site: VodSite, op: String, block: (Spider) -> T?): T? {
         val spider = try {
@@ -192,11 +188,25 @@ class SpiderJarRuntime(private val context: Context) {
             log("[spider] ${site.name} 初始化失败：${t.javaClass.simpleName}: ${t.message}")
             return null
         }
+        // 站点可在订阅里声明 timeout；默认 20s（对齐原版 getPlayTimeoutSeconds 量级）
+        val timeoutSec = (site.timeoutSeconds ?: DEFAULT_CALL_TIMEOUT_SEC).coerceIn(5, 120)
+        val task = java.util.concurrent.FutureTask<T?> { block(spider) }
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "spider-${site.key}").apply { isDaemon = true }
+        }
         return try {
-            block(spider)
-        } catch (t: Throwable) {
-            log("[spider] ${site.name}.$op 调用失败：${t.javaClass.simpleName}: ${t.message}")
+            executor.submit(task)
+            task.get(timeoutSec.toLong(), java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            task.cancel(true)
+            log("[spider] ${site.name}.$op 超时（${timeoutSec}s）")
             null
+        } catch (t: Throwable) {
+            val cause = (t as? java.util.concurrent.ExecutionException)?.cause ?: t
+            log("[spider] ${site.name}.$op 调用失败：${cause.javaClass.simpleName}: ${cause.message}")
+            null
+        } finally {
+            executor.shutdownNow()
         }
     }
 
@@ -272,6 +282,7 @@ class SpiderJarRuntime(private val context: Context) {
     }
 
     private fun createLoader(jarFile: File): DexClassLoader {
+        log("[spider] 开始为 ${jarFile.name} 创建 DexClassLoader")
         val optDir = File(context.codeCacheDir, "spider_opt").apply { mkdirs() }
         // parent 必须是 App 自身 ClassLoader——宿主提供 Spider/SpiderApi 等桩类
         val loader = DexClassLoader(
@@ -281,6 +292,13 @@ class SpiderJarRuntime(private val context: Context) {
             context.classLoader,
         )
 
+        // ★ 关键：TVBox 在 JarLoader.load() 里对**每个 jar 自带的**
+        //   `com.github.catvod.Proxy` 类反射调用 `set(port)`（见 JarLoader.injectProxyPort）。
+        //   只写宿主侧的 SpiderApi.hostProxyPort 是不够的 —— jar 内部的 Proxy 端口
+        //   仍是 0，于是 playerContent 直接返回「本地代理准备中，请稍后重试」
+        //   （实测 csp_Bili / 琉璃 就卡在这里）。
+        injectProxyPortToJar(loader)
+
         // ★ 关键：TVBox 在实例化任何爬虫之前，必须先把 jar 的 Init 类初始化好。
         //   普通包只调 Init.init(Context)；加固包（FishGuard/NP）要走
         //   ProtectedJarDetector 的专用流程（读 DexNative 解出来的真实 DexClassLoader）。
@@ -288,6 +306,64 @@ class SpiderJarRuntime(private val context: Context) {
         //   JarLoader.invokeInit 的核心语义。
         initJar(loader, jarFile)
         return loader
+    }
+
+    /**
+     * 把本地代理端口注入 jar 自带的 `com.github.catvod.Proxy`（对齐 TVBox
+     * `JarLoader.injectProxyPort`）。
+     *
+     * <p>jar 里的 `Proxy` 是**静态端口持有者**：网盘源拼
+     * `http://127.0.0.1:<port>/proxy?do=xxx` 时读它。宿主不注入就恒为 0，
+     * 爬虫侧判定「代理未就绪」，playerContent 直接返回一句提示而不干活。</p>
+     */
+    private fun injectProxyPortToJar(loader: DexClassLoader) {
+        val port = LocalProxyServer.currentPort
+        if (port <= 0) {
+            log("[spider] 注入代理端口时本地代理尚未启动（port=0）")
+            return
+        }
+        // 注意两个不同的类，都要试：
+        //   com.github.catvod.spider.Proxy   ← jar 自带的（实测本订阅的 jar 用的是这个）
+        //   com.github.catvod.Proxy          ← TVBox 宿主侧的（原版 injectProxyPort 注入它）
+        // 只注入后者时，jar 内部的静态端口仍是 0，playerContent 直接回
+        // 「本地代理准备中，请稍后重试」（实测 csp_Bili / 琉璃）。
+        val candidates = listOf(
+            "com.github.catvod.spider.Proxy",
+            "com.github.catvod.Proxy",
+        )
+        var injected = false
+        for (name in candidates) {
+            try {
+                val cls = loader.loadClass(name)
+                // set(int) 是最常见的形态；部分版本只有 setPort(int)，都试
+                val setter = runCatching { cls.getMethod("set", Int::class.javaPrimitiveType) }
+                    .getOrNull()
+                    ?: runCatching { cls.getMethod("setPort", Int::class.javaPrimitiveType) }.getOrNull()
+                if (setter != null) {
+                    setter.invoke(null, port)
+                    injected = true
+                }
+                // 顺带把静态 int 字段也写一遍（有的 jar 只留字段不给 setter）
+                for (f in cls.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers) &&
+                        (f.type == Int::class.javaPrimitiveType || f.type == Integer::class.java)
+                    ) {
+                        runCatching {
+                            f.isAccessible = true
+                            f.setInt(null, port)
+                        }
+                    }
+                }
+                log("[spider] 已向 jar 的 $name 注入代理端口 $port")
+            } catch (_: ClassNotFoundException) {
+                // 该 jar 没有这个类，试下一个
+            } catch (t: Throwable) {
+                log("[spider] 向 $name 注入失败：${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+        if (!injected) {
+            log("[spider] 该 jar 没有可注入的 Proxy 入口（非网盘类站点可忽略）")
+        }
     }
 
     /**
@@ -409,6 +485,46 @@ class SpiderJarRuntime(private val context: Context) {
         loaders.clear()
     }
 
+    /**
+     * 对**所有已加载**的 jar 重新注入代理端口。
+     *
+     * <p>为什么需要：代理服务器与 jar 加载存在启动顺序竞争 —— 若某个 jar 在代理
+     * 就绪前就被加载，它拿到的端口是 0。原版 `JarLoader.setRecentJarKey` 每次切站
+     * 都会重注入一次，这里提供批量重注入入口。</p>
+     */
+    fun reinjectProxyPort() {
+        val port = LocalProxyServer.currentPort
+        if (port <= 0) {
+            log("[spider] 重注入跳过：本地代理未启动")
+            return
+        }
+        com.github.catvod.crawler.SpiderApi.setHostProxyPort(port)
+        for ((path, loader) in loaders) {
+            try {
+                for (name in listOf("com.github.catvod.spider.Proxy", "com.github.catvod.Proxy")) {
+                    val cls = try {
+                        loader.loadClass(name)
+                    } catch (_: ClassNotFoundException) {
+                        continue
+                    }
+                    runCatching {
+                        cls.getMethod("set", Int::class.javaPrimitiveType).invoke(null, port)
+                    }
+                    for (f in cls.declaredFields) {
+                        if (java.lang.reflect.Modifier.isStatic(f.modifiers) &&
+                            f.type == Int::class.javaPrimitiveType
+                        ) {
+                            runCatching { f.isAccessible = true; f.setInt(null, port) }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                log("[spider] ${path.substringAfterLast('/')} 重注入失败：${t.message}")
+            }
+        }
+        log("[spider] 已对 ${loaders.size} 个 jar 重注入代理端口 $port")
+    }
+
     // ── 代理回调（对齐 TVBox JarLoader.proxyInvoke） ──────────────
 
     /**
@@ -451,6 +567,12 @@ class SpiderJarRuntime(private val context: Context) {
     companion object {
         var logger: ((String) -> Unit)? = null
         private fun log(msg: String) = logger?.invoke(msg)
+
+        /**
+         * 单次协议调用超时（秒）。TVBox 用站点自己的 `playTimeoutSeconds`，
+         * 这里取订阅 `timeout` 或此默认值。没有超时保护的后果见 [call] 注释。
+         */
+        private const val DEFAULT_CALL_TIMEOUT_SEC = 20
 
         /**
          * 把本地代理端口注入爬虫侧（对齐 TVBox `JarLoader.injectProxyPort`）。

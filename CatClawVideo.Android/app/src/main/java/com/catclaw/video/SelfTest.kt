@@ -15,6 +15,172 @@ import com.catclaw.video.data.subscription.TvBoxConfigParser
 object SelfTest {
 
     /**
+     * 批量扫描：对整份订阅里的所有站点跑「分类 → 列表 → 详情 → 播放」，输出可用率。
+     *
+     * <p>用法：`--es sub &lt;订阅地址&gt;`。结果同时写 logcat 与
+     * `external files/sweep.txt`（111 个站点的输出会超过 logcat 环形缓冲）。</p>
+     *
+     * <p>这是回答「到底哪些站点能用」的唯一可靠方式 —— 单站试点容易恰好
+     * 选中失效站点或漏配 ext，得出错误结论。</p>
+     */
+    fun runSweep(subscriptionUrl: String) {
+        val ctx = CatClawApp.context()
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val out = java.io.PrintWriter(
+            java.io.OutputStreamWriter(java.io.FileOutputStream(java.io.File(dir, "sweep.txt")), "UTF-8"),
+            true,
+        )
+
+        fun emit(msg: String) {
+            log(msg)
+            out.println(msg)
+        }
+
+        Thread {
+            try {
+                emit("========== 批量扫描开始 ==========")
+                emit("订阅: $subscriptionUrl")
+
+                val rt = com.catclaw.video.data.provider.SpiderJarRuntime(ctx)
+                com.catclaw.video.data.provider.SpiderJarRuntime.logger = { out.println("  $it") }
+                com.catclaw.video.data.provider.ProtectedJarDetector.logger = { out.println("  $it") }
+
+                // 本地代理必须先起来并注入端口：jar 里 `com.github.catvod.Proxy` 是静态
+                // 端口持有者，为 0 时网盘源会把 playerContent 变成一句「本地代理准备中」。
+                val proxy = com.catclaw.video.data.provider.LocalProxyServer(rt)
+                proxy.logger = { out.println("  $it") }
+                val started = proxy.start()
+                emit("本地代理: ${if (started) "已启动 127.0.0.1:${proxy.portOrZero()}" else "启动失败"}")
+                // 已加载的 jar 也要补注入（上面 start() 之前不会有 loader，双保险）
+                rt.reinjectProxyPort()
+
+                val decoded = com.catclaw.video.data.subscription.SubscriptionDecoder.fetch(subscriptionUrl)
+                val text = when (decoded) {
+                    is com.catclaw.video.data.subscription.SubscriptionDecoder.Result.Ok -> decoded.text
+                    is com.catclaw.video.data.subscription.SubscriptionDecoder.Result.Fail -> {
+                        emit("订阅拉取失败：${decoded.message}")
+                        out.flush()
+                        return@Thread
+                    }
+                }
+                val host = runCatching { java.net.URI(subscriptionUrl).host ?: "local" }.getOrDefault("local")
+                val base = subscriptionUrl.substringBeforeLast('/', "")
+                val parsed = com.catclaw.video.data.subscription.TvBoxConfigParser.parse(text, host, base)
+                if (parsed !is com.catclaw.video.data.subscription.TvBoxConfigParser.LoadResult.Sites) {
+                    emit("配置解析失败或为多仓索引")
+                    out.flush()
+                    return@Thread
+                }
+                rt.vipParseFlags = parsed.vipFlags
+                val sites = parsed.sites.filter { it.spiderKind == com.catclaw.video.data.model.SpiderKind.JAR }
+                emit("共 ${parsed.sites.size} 个站点，其中 jar 爬虫 ${sites.size} 个")
+
+                var catOk = 0
+                var listOk = 0
+                var detailOk = 0
+                var playOk = 0
+                val usable = mutableListOf<String>()
+                val failures = mutableListOf<String>()
+
+                sites.forEachIndexed { idx, site ->
+                    val tag = "[${idx + 1}/${sites.size}] ${site.name}"
+                    val t0 = System.currentTimeMillis()
+                    try {
+                        val cats = rt.getCategories(site)
+                        if (cats.isEmpty()) {
+                            emit("$tag  CAT=0")
+                            failures.add("${site.name}: 无分类")
+                            return@forEachIndexed
+                        }
+                        catOk++
+
+                        var items = emptyList<com.catclaw.video.data.model.VodItem>()
+                        var usedCat = ""
+                        for (cat in cats.take(4)) {
+                            val got = rt.getItems(site, cat, 1, emptyMap())
+                            if (got.isNotEmpty()) {
+                                items = got
+                                usedCat = cat.name
+                                break
+                            }
+                        }
+                        if (items.isEmpty()) {
+                            emit("$tag  CAT=${cats.size} LIST=0  << 列表全空")
+                            failures.add("${site.name}: 分类 ${cats.size} 个但列表空")
+                            return@forEachIndexed
+                        }
+                        listOk++
+                        emit("$tag  CAT=${cats.size} LIST=${items.size} ($usedCat)")
+
+                        val first = items.first()
+                        val srcs = rt.getPlaySources(site, first)
+                        // 打印剧集 id 的真实形态。注意：spider 站点的剧集「地址」绝大多数
+                        // 是**加密 token**（如 Wogg 的 `xxx++yyy++23`、木偶的
+                        // `swl61hz36dh++f561++...`），不是 http 直链 —— 真地址要拿这个
+                        // id 再调 playerContent 才解得出来。所以不能按 http 前缀筛「可播」。
+                        val sampleUrls = srcs.flatMap { it.episodes.take(2) }.take(3)
+                        emit("$tag    └ 线路 ${srcs.size} 样例id: " +
+                            sampleUrls.joinToString(" | ") { it.url.take(50) })
+                        if (srcs.isEmpty()) {
+                            // dump 原始 detailContent，区分「爬虫返回空」与「解析失败」
+                            val raw = rt.callRaw(site, "detailContent") { sp ->
+                                sp.detailContent(listOf(first.id))
+                            }
+                            emit("$tag    └ 原始 detail 前300: ${raw?.take(300) ?: "<null>"}")
+                            failures.add("${site.name}: 详情无线路")
+                            return@forEachIndexed
+                        }
+                        detailOk++
+
+                        // 逐条线路试 playerContent，直到解出 http 地址
+                        var play: com.catclaw.video.data.model.PlayRequest? = null
+                        var lastErr = ""
+                        outer@ for (src in srcs) {
+                            val ep = src.episodes.firstOrNull() ?: continue
+                            try {
+                                val p = rt.resolvePlayUrl(site, first, ep)
+                                if (p.url.startsWith("http")) {
+                                    play = p
+                                    break@outer
+                                }
+                                lastErr = "url 非 http: ${p.url.take(40)}"
+                            } catch (t: Throwable) {
+                                lastErr = "${t.javaClass.simpleName}: ${t.message?.take(50)}"
+                            }
+                        }
+                        if (play == null) {
+                            emit("$tag    └ playerContent 未解出直链（$lastErr）")
+                            failures.add("${site.name}: $lastErr")
+                            return@forEachIndexed
+                        }
+                        playOk++
+                        usable.add(site.name)
+                        emit("$tag    └ PLAY OK ${play.url.take(90)}")
+                    } catch (t: Throwable) {
+                        emit("$tag  ERR ${t.javaClass.simpleName}: ${t.message?.take(100)}")
+                        failures.add("${site.name}: ${t.message?.take(60)}")
+                    }
+                }
+
+                emit("========== 扫描汇总 ==========")
+                emit("站点总数: ${sites.size}")
+                emit("分类可用: $catOk")
+                emit("列表可用: $listOk")
+                emit("详情可用: $detailOk")
+                emit("播放可用: $playOk")
+                emit("完全可用: ${usable.joinToString(", ")}")
+                emit("失败明细:")
+                failures.forEach { emit("  - $it") }
+                out.flush()
+            } catch (t: Throwable) {
+                emit("[sweep] 异常：${t.javaClass.simpleName}: ${t.message}")
+                t.stackTrace.take(6).forEach { emit("        at $it") }
+                out.flush()
+            }
+        }.start()
+    }
+
+    /**
      * spider jar 专项自检：直接构造一个 csp_ 站点，验证
      * 「下载 jar → 加固检测 → Init 初始化 → 实例化 → 接口调用」整条链。
      *
@@ -30,6 +196,13 @@ object SelfTest {
                 val rt = com.catclaw.video.data.provider.SpiderJarRuntime(ctx)
                 com.catclaw.video.data.provider.SpiderJarRuntime.logger = { log("  $it") }
                 com.catclaw.video.data.provider.ProtectedJarDetector.logger = { log("  $it") }
+
+                // ★ 本地代理必须在加载 jar 之前启动：jar 自带的 `com.github.catvod.spider.Proxy`
+                //   是静态端口持有者，为 0 时网盘/网盘类源会把 playerContent 变成
+                //   「本地代理准备中，请稍后重试」（实测 Bili 就卡在这里）。
+                val proxy = com.catclaw.video.data.provider.LocalProxyServer(rt)
+                proxy.logger = { log("  $it") }
+                log("本地代理: ${if (proxy.start()) "已启动 127.0.0.1:${proxy.portOrZero()}" else "启动失败"}")
 
                 val site = VodSite(
                     key = "selftest_$cspName",
@@ -83,44 +256,46 @@ object SelfTest {
                 if (items.isEmpty()) return@Thread
 
                 log("[3/4] 拉详情…")
-                // 先打印第一条的原始 detailContent 返回，定位解析问题
-                runCatching {
-                    val raw = rt.callRaw(site, "detailContent") { sp ->
-                        sp.detailContent(listOf(items[0].id))
-                    }
-                    log("[3/4] 原始 detailContent（前 600 字）：")
-                    log("       ${raw?.take(600)}")
-                }.onFailure { log("       原始调用失败：${it.message}") }
-
                 // 逐条尝试，优先找「非搜索线」且有剧集的条目
-                // （PianDan 这类聚合站的首页列表常带一条 flag 内嵌 bucket 的「搜索」线，
-                //   那条线没有播放地址，是正常的，不该拿它判失败）
+                // 注意：spider 站点的剧集 id 多为加密 token（如 Bili 的 `pgc@...`），
+                // 不是 http 直链 —— 判「可播」必须真正调 playerContent，不能按 http 前缀筛。
                 var picked: Pair<VodItem, List<com.catclaw.video.data.model.VodPlaySource>>? = null
                 for (cand in items.take(8)) {
                     val srcs = runCatching { rt.getPlaySources(site, cand) }.getOrDefault(emptyList())
                     if (srcs.isEmpty()) continue
-                    val playable = srcs.filter { s -> s.episodes.any { it.url.startsWith("http") } }
                     log("       《${cand.title}》线路：${srcs.joinToString { s -> "${s.name}(${s.episodes.size}集)" }}")
-                    if (playable.isNotEmpty()) {
-                        picked = cand to playable
+                    if (srcs.any { it.episodes.isNotEmpty() }) {
+                        picked = cand to srcs
                         break
                     }
                 }
                 if (picked == null) {
-                    log("[3/4] 前 8 条都没有可播线路")
+                    log("[3/4] 前 8 条都没有线路")
                     return@Thread
                 }
-                log("[3/4] 详情 OK：《${picked.first.title}》${picked.second.size} 条可播线路")
+                log("[3/4] 详情 OK：《${picked.first.title}》${picked.second.size} 条线路")
 
                 log("[4/4] 取播放地址…")
-                val firstSource = picked.second.first()
-                val ep = firstSource.episodes.firstOrNull { it.url.startsWith("http") }
-                if (ep == null) {
-                    log("[4/4] 无可播剧集")
+                var play: com.catclaw.video.data.model.PlayRequest? = null
+                var lastErr = ""
+                outer@ for (src in picked.second) {
+                    val ep = src.episodes.firstOrNull() ?: continue
+                    try {
+                        val p = rt.resolvePlayUrl(site, picked.first, ep)
+                        if (p.url.startsWith("http")) {
+                            log("       线路=${src.name} 集=${ep.name}")
+                            play = p
+                            break@outer
+                        }
+                        lastErr = "url 非 http: ${p.url.take(40)}"
+                    } catch (t: Throwable) {
+                        lastErr = "${t.javaClass.simpleName}: ${t.message?.take(60)}"
+                    }
+                }
+                if (play == null) {
+                    log("[4/4] playerContent 未解出直链：$lastErr")
                     return@Thread
                 }
-                log("       线路=${firstSource.name} 集=${ep.name}")
-                val play = rt.resolvePlayUrl(site, picked.first, ep)
                 log("[4/4] 播放地址：${play.url.take(150)}")
                 if (play.headers.isNotEmpty()) log("      请求头：${play.headers.keys}")
                 log("========== spider 自检通过 ==========")

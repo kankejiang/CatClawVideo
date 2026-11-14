@@ -14,7 +14,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // 命令行自检
         //   订阅链路：--es selftest <订阅地址>
+        //   批量扫描：--es sub <订阅地址>
         //   spider  ：--es spider <jar地址> --es csp <类名，如 PianDan>
+        intent?.getStringExtra("sub")?.takeIf { it.isNotBlank() }?.let { SelfTest.runSweep(it) }
         intent?.getStringExtra("spider")?.takeIf { it.isNotBlank() }?.let { jarUrl ->
             val csp = intent?.getStringExtra("csp")?.takeIf { it.isNotBlank() } ?: "PianDan"
             SelfTest.runSpider(jarUrl, csp, intent?.getStringExtra("ext"))

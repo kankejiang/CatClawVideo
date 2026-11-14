@@ -64,6 +64,7 @@ class LocalProxyServer(private val runtime: SpiderJarRuntime) {
                 val ss = ServerSocket(candidate, 16, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 port = candidate
+                currentPort = candidate
                 running.set(true)
                 SpiderJarRuntime.injectProxyPort(candidate)
                 log("[proxy] 本地代理已启动：127.0.0.1:$candidate")
@@ -258,5 +259,13 @@ class LocalProxyServer(private val runtime: SpiderJarRuntime) {
 
         /** 端口范围：从 9978 起（对齐原版，让出 6677–6999 给 jar 自身服务）。 */
         val PORT_RANGE = 9978..9999
+
+        /**
+         * 当前已启动的代理端口，供 [SpiderJarRuntime] 在加载 jar 时注入。
+         * 0 = 未启动（爬虫会判「本地代理准备中」）。
+         */
+        @Volatile
+        var currentPort: Int = 0
+            private set
     }
 }
