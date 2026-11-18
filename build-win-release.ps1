@@ -180,15 +180,15 @@ if (-not (Test-Path "$publishDir\CatClawVideo.Maui.exe")) {
 
 # [1.45/2] x86 mini guest 随包检查：initrd 不入库（>100MB），构建机缺件 = 安装包没有可用的
 #          jar 爬虫运行时（x86 唯一、无回落）—— 显式告警，不静默出废包。
-# ★ 2026-10-11：QEMU ART guest 已**彻底退役** —— jar 爬虫/迅雷/Guard 解密/网盘取流
-#   全部由外置 Android 桥（com.catclaw.bridge，见 .shot/bridgeapk）承担，宿主侧不再需要
-#   QemuGuest\（1606MB，占旧包 89%）。csproj 已在 Release 下 Content Remove。
-#   运行前提变为：本机有 Android SDK + 一个 arm64-capable 的 AVD（默认 catclaw_gapi36，
-#   必须带 libndk_translation 的 google_apis 镜像；AOSP/default 镜像没有 native bridge，不可用）。
+# ★ 2026-10-11：QEMU ART guest 已**彻底退役** —— 宿主侧不再需要 QemuGuest\ 里的 ART guest
+#   （1606MB，占旧包 89%）。csproj 已在 Release 下 Content Remove。
+# ★ 2026-11-12：**Android 模拟器路线也移除**（用户定：完全移除虚拟机方案）。
+#   jar 爬虫改走本机 JRE 桥（JavaBridge）+ 轻量 ARM 层，不再需要 Android SDK / AVD /
+#   libndk_translation 镜像。原先这里写的「运行前提 = 本机有 SDK + arm64-capable AVD」已作废。
 if (Test-Path "$publishDir\QemuGuest") {
     Write-Msg "  ⚠ 发布目录里仍有 QemuGuest\ —— Release 应当已排除它（检查 csproj 的 Content Remove）。" -Color Yellow
 } else {
-    Write-Msg "  QEMU guest 已退役（包内不含 QemuGuest\，爬虫走外置 Android 桥）" -Color Green
+    Write-Msg "  包内不含 QemuGuest\（ART guest 已退役；爬虫走本机 JRE 桥 + 轻量 ARM 层）" -Color Green
 }
 
 # [1.5/2] 生成 resources.pri（.NET 11 下 MakePri 不会自动把应用 PRI 写进 publish 目录，
@@ -217,68 +217,18 @@ if (-not $makepri -or -not (Test-Path $priconfig)) {
     }
 }
 
-# [1.8/2] 随包 Android 环境校验（0.2.5 起安装包自带模拟器 + 系统镜像 + adb）
-# 这一步只做「在不在」的硬校验，不做任何拷贝 —— ISCC 直接按绝对路径收件。
-# ★ 0.2.6 起默认轻量包（运行环境走首运下载，见 build-win-setup.iss 顶部注释）；
-#   只有显式 -BundleRuntime（或环境变量 CATCLAW_BUNDLE_RUNTIME=1）才随包并校验。
-Write-Msg ""
-Write-Msg "[1.8/2] 校验随包 Android 环境..." -Color Yellow
-$BundleRuntime = $env:CATCLAW_BUNDLE_RUNTIME -eq "1"
-if (-not $BundleRuntime) {
-    Write-Msg "  轻量包：运行环境不随包（首运下载）—— 跳过 SDK 校验。要出完整离线包设 CATCLAW_BUNDLE_RUNTIME=1" -Color Cyan
-}
-if ($BundleRuntime) {
-$SdkRoot = ""
-foreach ($c in @($env:CATCLAW_ANDROID_SDK, $env:ANDROID_SDK_ROOT, $env:ANDROID_HOME,
-                 (Join-Path $env:LOCALAPPDATA "Android\Sdk"))) {
-    if ($c -and (Test-Path (Join-Path $c "emulator\emulator.exe"))) { $SdkRoot = $c; break }
-}
-if (-not $SdkRoot) {
-    Write-Msg "  未找到可用的 Android SDK（缺 emulator\emulator.exe）。" -Color Red
-    Write-Msg "  设 CATCLAW_ANDROID_SDK 或 ANDROID_SDK_ROOT 指向 SDK 根后重试。" -Color Red
-    Pause-And-Exit 1
-}
-
-# 必需件清单。⚠ system.img 与 VerifiedBootParams.textproto 必须**成对**：
-#   前者被精简并重签过（vbmeta 摘要随之改变），后者带着配套的
-#   androidboot.vbmeta.{size,hash_alg,digest}；只换其一 ⇒ init 报
-#   "vbmeta digest error isn't allowed" ⇒ 模拟器根本起不来。
-$ImgDir = Join-Path $SdkRoot "system-images\android-36\google_apis_playstore\x86_64"
-$required = @(
-    @{ p = (Join-Path $SdkRoot "emulator\emulator.exe");                        what = "模拟器主程序" },
-    @{ p = (Join-Path $SdkRoot "platform-tools\adb.exe");                       what = "adb" },
-    @{ p = (Join-Path $ImgDir  "system.img");                                    what = "系统镜像" },
-    @{ p = (Join-Path $ImgDir  "VerifiedBootParams.textproto");                  what = "AVB 校验参数（与 system.img 成对）" },
-    @{ p = (Join-Path $ImgDir  "vendor.img");                                    what = "vendor 镜像" },
-    @{ p = (Join-Path $ImgDir  "kernel-ranchu");                                 what = "内核" },
-    @{ p = (Join-Path $ImgDir  "ramdisk.img");                                   what = "ramdisk" }
-)
-$missing = @()
-foreach ($r in $required) { if (-not (Test-Path $r.p)) { $missing += ("    ✗ {0}  ({1})" -f $r.p, $r.what) } }
-if ($missing.Count -gt 0) {
-    Write-Msg "  随包环境缺件，拒绝出废包：" -Color Red
-    foreach ($m in $missing) { Write-Msg $m -Color Red }
-    Pause-And-Exit 1
-}
-# digest 自检：textproto 里必须有 androidboot.vbmeta.digest —— 少了它模拟器起不来
-$tp = Get-Content (Join-Path $ImgDir "VerifiedBootParams.textproto") -Raw -EA SilentlyContinue
-if ($tp -notmatch 'androidboot\.vbmeta\.digest=') {
-    Write-Msg "  VerifiedBootParams.textproto 里没有 androidboot.vbmeta.digest ⇒ 镜像与它对不上。" -Color Red
-    Pause-And-Exit 1
-}
-$szImg = [math]::Round((Get-Item (Join-Path $ImgDir "system.img")).Length / 1MB)
-$szEmu = [math]::Round(((Get-ChildItem (Join-Path $SdkRoot "emulator") -Recurse -File |
-          Measure-Object Length -Sum).Sum) / 1MB)
-Write-Msg ("  SDK: {0}" -f $SdkRoot) -Color Green
-Write-Msg ("  system.img {0} MB（已精简+重签，digest 参数在案）；emulator {1} MB" -f $szImg, $szEmu) -Color Green
-}   # end: BundleRuntime 校验块
+# [1.8/2] 随包 Android 环境校验 —— **已整块移除**（2026-11-12，用户定：完全移除虚拟机方案）。
+#   原来这里校验 emulator.exe / adb.exe / system.img / VerifiedBootParams.textproto /
+#   vendor.img / kernel-ranchu / ramdisk.img 七件，并向 ISCC 传 /DMyAndroidSdk 与 /DMyBundleRuntime。
+#   模拟器路线退役后这些件一个都不需要：jar 爬虫走本机 JRE 桥（JavaBridge）+ 轻量 ARM 层，
+#   不再依赖 Android SDK / AVD / libndk_translation。
+#   ⚠ 别再把它加回来：那 207MB 模拟器目录 + 冷启后 3.2GB 的 AVD scratch 是旧包的主要体积来源。
 
 # [2/2] 编译安装程序
 Write-Msg ""
 Write-Msg "[2/2] 编译安装程序（Inno Setup）..." -Color Yellow
 $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
 $isccArgs = @("/DMyAppVersion=$ver", "/DMyPublishDir=CatClawVideo.Maui\$OutDir\publish")
-if ($BundleRuntime) { $isccArgs += "/DMyAndroidSdk=$SdkRoot"; $isccArgs += "/DMyBundleRuntime=1" }
 $isccArgs += $IssFile
 $isccExit = Invoke-Native -FilePath $IsccPath -Arguments $isccArgs -Label "ISCC 编译"
 if ($isccExit -ne 0) {

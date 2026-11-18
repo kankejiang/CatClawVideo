@@ -14,12 +14,11 @@
 #ifndef MyPublishDir
 #define MyPublishDir "CatClawVideo.Maui\bin\Release\net11.0-windows10.0.26100.0\win-x64\publish"
 #endif
-; 随包 Android 运行环境（模拟器 + 系统镜像 + adb）。由 build-win-release.ps1 用
-; /DMyAndroidSdk=<路径> 传入（它会先校验必要文件在不在）；这里的默认值只是让
-; 单独手跑 ISCC 时也有个合理落点。
-#ifndef MyAndroidSdk
-#define MyAndroidSdk "C:\Users\lvjin\AppData\Local\Android\Sdk"
-#endif
+; ★ 2026-11-12：随包 Android 运行环境（模拟器 + 系统镜像 + adb）**整块移除**。
+;   原来这里有 MyAndroidSdk 定义与 MyBundleRuntime 开关，把 emulator\（裁剪后 207MB）、
+;   platform-tools\adb 三件套、system-images\android-36\google_apis_playstore\x86_64\
+;   打进 {app}\AndroidSdk。模拟器路线退役后这些件不再需要，也不再向 ISCC 传
+;   /DMyAndroidSdk 与 /DMyBundleRuntime（build-win-release.ps1 侧同步删掉了校验块）。
 #define MyAppPublisher "CatClawVideo"
 #define MyAppExeName "CatClawVideo.Maui.exe"
 #define MyAppId "7A4E1D93-6B25-4F08-9C71-CatClawVideoWin"
@@ -82,61 +81,20 @@ Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 Source: "installer\vcrt\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 ; ═══════════════════════════════════════════════════════════════════════════
-; Android 运行环境（模拟器 + 系统镜像 + adb）
+; Android 运行环境（模拟器 + 系统镜像 + adb）—— 2026-11-12 **整块移除**
 ;
-; ★ 0.2.6 起默认**不随包**（轻量包 ~130MB）：运行环境发布在
-;     https://github.com/kankejiang/CatClaw.Qemu/releases（tag android-runtime-v1）
-;   首次使用 jar 源时由客户端提示下载解压到 %LOCALAPPDATA%\CatClawVideo\AndroidSdk
-;   （见 Services/RuntimeProvisioner.cs；网页源 / MacCMS / JS 源不受影响）。
-;   要出「完整离线包」（给离线机器/批量部署）时加编译开关：
-;     ISCC /DMyBundleRuntime=1 build-win-setup.iss
-;
-; 目录刻意与 Android SDK 同构（随包/下载两处布局相同）：
-;   ...\AndroidSdk\emulator\emulator.exe
-;   ...\AndroidSdk\platform-tools\adb.exe
-;   ...\AndroidSdk\system-images\android-36\google_apis_playstore\x86_64\
-; 因为 emulator.exe 把「自己的上一级目录」当作 SDK 根，AVD 里那句相对路径
-; image.sysdir.1 就相对它解析 ⇒ 整包自洽，不碰注册表/环境变量。
-; （2026-10-12 用 junction 复刻该布局冷启实测：76s 开机、native bridge 生效。）
-;
-; ⚠ system.img 与 VerifiedBootParams.textproto 是**强耦合的一对**：
-;   前者被精简并重签过（vbmeta 摘要变了），后者带着配套的
-;   androidboot.vbmeta.{size,hash_alg,digest}。必须同时替换，否则 init 报
-;   "vbmeta digest error isn't allowed" 直接起不来。
-;   ⇒ 既不能只排除其中一个，也绝不能把 *.orig 备份打进包。
+; 移除理由：用户定「完全移除虚拟机方案和代码」。jar 爬虫改走本机 JRE 桥（JavaBridge）
+;   + 轻量 ARM 层，不再需要 emulator.exe / adb / AVD / libndk_translation 镜像。
+; 一并作废的旧知识（留档，别照着复活）：
+;   · 目录与 Android SDK 同构（emulator.exe 把自己上一级当 SDK 根，AVD 的 image.sysdir.1
+;     相对它解析）—— 2026-10-12 junction 复刻实测 76s 开机；
+;   · system.img 与 VerifiedBootParams.textproto 是强耦合的一对（vbmeta digest），
+;     只换其一 ⇒ init 报 "vbmeta digest error isn't allowed"；
+;   · 模拟器目录 663MB → 207MB 的裁剪清单（lib64\qt\*、qemu-system-x86_64.exe、
+;     libvulkan_lvp.dll、lib64\gles_angle\*），靠进程模块表取证、81s boot_completed=1；
+;   · 首运下载走 Services/RuntimeProvisioner.cs（GitHub releases tag android-runtime-v1）。
+; 老用户磁盘上的残留由下面 [InstallDelete] 回收。
 ; ═══════════════════════════════════════════════════════════════════════════
-
-#ifdef MyBundleRuntime
-
-; 模拟器本体（已剔除非 x86_64 的 qemu 引擎，1033MB → 663MB）
-; ★ 瘦身批次 2（2026-10-13，实测取证）：应用始终以 -no-window 拉起模拟器，此时**实际跑的是
-;   qemu-system-x86_64-headless**，整个 Qt UI 栈根本不被加载。取证方法：模拟器起来后 dump
-;   进程模块表 —— emulator.exe + qemu-system-x86_64-headless 一共只加载 132MB，且**没有任何
-;   进程加载过 lib64\qt\ 里的任何一个 DLL**。据此排除下列四项（原始 376MB）：
-;     · lib64\qt\*                        243.0MB  Qt UI（含 116MB 的 Qt6WebEngineCoreAndroidEmu）
-;     · qemu\windows-x86_64\qemu-system-x86_64.exe  62.9MB  只跑 -headless 那个
-;     · lib64\vulkan\libvulkan_lvp.dll     48.4MB  软件 Vulkan（走的是 vk_swiftshader）
-;     · lib64\gles_angle\*                 22.1MB  ANGLE（-gpu swiftshader_indirect 不走它）
-;   裁剪后模拟器目录 663MB → 207MB。**起机实测通过**：用裁掉这四项的树单起一个 AVD，
-;   81 秒 boot_completed=1，ro.dalvik.vm.native.bridge=libndk_translation.so 正常。
-;   ⚠ 刻意**不**排除 netsimd.exe / nimble_bridge.exe（32MB）：它们是模拟 WiFi/BT 的网络仿真，
-;     而 jar 爬虫要在 guest 里真联网取站点数据 —— 为 10MB 上下的压缩收益赌网络栈不划算。
-;   ⚠ 排除项必须靠模块表取证，不能靠"看着像没用"：gles_swiftshader、vk_swiftshader、
-;     libgfxstream_backend、libandroid-emu-* 都在加载表里，动不得。
-Source: "{#MyAndroidSdk}\emulator\*"; DestDir: "{app}\AndroidSdk\emulator"; \
-  Flags: ignoreversion recursesubdirs createallsubdirs; \
-  Excludes: "*.orig,drivers\*,include\*,qsn.exe,emulator-check.exe,lib64\qt\*,lib64\gles_angle\*,lib64\vulkan\libvulkan_lvp.dll,qemu\windows-x86_64\qemu-system-x86_64.exe"
-; adb 三件套（platform-tools 里其余是 fastboot 等，桌面端用不到）
-Source: "{#MyAndroidSdk}\platform-tools\adb.exe"; DestDir: "{app}\AndroidSdk\platform-tools"; Flags: ignoreversion
-Source: "{#MyAndroidSdk}\platform-tools\AdbWinApi.dll"; DestDir: "{app}\AndroidSdk\platform-tools"; Flags: ignoreversion
-Source: "{#MyAndroidSdk}\platform-tools\AdbWinUsbApi.dll"; DestDir: "{app}\AndroidSdk\platform-tools"; Flags: ignoreversion
-; 系统镜像。solidbreak：另起一个 solid 块 —— 它与前面那些 PE/DLL 毫无相似度，
-; 合在一块只会让 ISCC 为了 2.2GB 数据吃光内存而换不来压缩收益。
-Source: "{#MyAndroidSdk}\system-images\android-36\google_apis_playstore\x86_64\*"; \
-  DestDir: "{app}\AndroidSdk\system-images\android-36\google_apis_playstore\x86_64"; \
-  Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; \
-  Excludes: "*.orig"
-#endif   ; MyBundleRuntime
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
@@ -149,13 +107,24 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}(&R)";
 Type: files; Name: "{app}\mpv-2.dll"
 Type: files; Name: "{app}\OpenTK.*.dll"
 Type: files; Name: "{app}\Silk.NET.*.dll"
-; QEMU ART guest 早已退役（外置 Android 桥接管爬虫/迅雷），老版本残留的 525MB 直接回收。
-Type: filesandordirs; Name: "{app}\QemuGuest"
+; ★ 2026-11-12：原来这里是**整目录**删 {app}\QemuGuest（ART guest 退役时回收 525MB）。
+;   现在必须收窄：轻量 ARM 层的 system 传输用 qemu-system-aarch64.exe，它**不是静态单体**，
+;   依赖 QemuGuest\ 里那套共享 DLL（csproj 已按 QemuGuest\*.dll 随包，约 120MB；
+;   不带 DLL 时实测退出码 0xC0000135、串口零字节）。整目录删会把新传输的依赖一起删掉。
+;   ⇒ 只回收真正退役的 ART guest 载荷，**保留 DLL**。
+Type: filesandordirs; Name: "{app}\QemuGuest\x86guest"
+Type: files; Name: "{app}\QemuGuest\qemu-system-x86_64.exe"
+; Android 模拟器路线移除（2026-11-12）：回收老版本随包/首运下载的模拟器环境。
+;   {app}\AndroidSdk 是随包那份（裁剪后 207MB），
+;   {localappdata}\CatClawVideo\AndroidSdk 是 RuntimeProvisioner 首运下载解压的那份。
+Type: filesandordirs; Name: "{app}\AndroidSdk"
+Type: filesandordirs; Name: "{localappdata}\CatClawVideo\AndroidSdk"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
-; 随包环境的 AVD 家目录（%LOCALAPPDATA%\CatClawVideo\avd）：模拟器在里面生成
-; ram.img / userdata-qemu.img / cache.img，冷启后约 3.2GB，纯 scratch，删掉可重建。
+; AVD 家目录（%LOCALAPPDATA%\CatClawVideo\avd）：模拟器在里面生成 ram.img /
+; userdata-qemu.img / cache.img，冷启后约 3.2GB，纯 scratch。模拟器路线已移除，
+; 这条留着是为了把**老用户**机器上那 3.2GB 收回来（新装不会再产生）。
 ; 应用自身的配置与登录态在 %APPDATA%\CatClawVideo，**不动**。
 Type: filesandordirs; Name: "{localappdata}\CatClawVideo\avd"
 
