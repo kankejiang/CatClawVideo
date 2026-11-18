@@ -371,22 +371,24 @@ public partial class SettingsPage : ContentView, ITabView, IRemoteKeyHandler
                     : "已关闭：退出应用时会关闭虚拟机并释放内存（下次启动需冷启动，约 1 分钟）。", "好");
         };
 
-        // 轻量 ARM 层（实验性，2026-11-10）：用本机 JRE + qemu-user 直接跑爬虫壳，
-        // 不走 Android 模拟器。好处是体积 17MB / 冷启 6s；代价是**目前只有首页能用**，
-        // 详情/播放受壳的准入限制拿不到内容。默认关，关着时行为与原来完全一致。
-        _armLayerRow = AddRow("🪶", "轻量 ARM 层（实验性）",
-            "用本机 JRE 跑爬虫壳，不启动模拟器；首页/详情/播放都走它（默认关）",
-            ref rows, Preferences.Default.Get("use_local_arm_bridge", false) ? "已开启" : "已关闭");
+        // 轻量 ARM 层（QEMU 软模拟，2026-11-13）：本机 JRE 跑爬虫壳 + qemu-system-aarch64
+        // mini guest（TCG），不启动 Android 模拟器、也不需要 WSL。
+        // 随包运行时齐备时默认开启；用户仍可在这里切回模拟器。
+        _armLayerRow = AddRow("🪶", "轻量 ARM 层（QEMU 软模拟）",
+            "用本机 JRE + QEMU 软件模拟跑爬虫壳，不启动 Android 模拟器（随包运行时齐备时默认开）",
+            ref rows, CatClawVideo.Core.Providers.LocalArmBridge.Enabled ? "已开启" : "已关闭");
         _armLayerRow.Activated += async (_, _) =>
         {
-            var on = !Preferences.Default.Get("use_local_arm_bridge", false);
+            // 以「当前生效状态」取反：默认开（偏好键不存在）时第一次点击应关闭。
+            var on = !CatClawVideo.Core.Providers.LocalArmBridge.Enabled;
             Preferences.Default.Set("use_local_arm_bridge", on);
             CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled = on;
+            if (!on) CatClawVideo.Core.Providers.SpiderBridgeClient.ResetLocalBackend();
             if (_armLayerRow is not null) _armLayerRow.ValueText = on ? "已开启" : "已关闭";
             var page = HostPage();
             if (page is not null)
                 await page.DisplayAlertAsync("轻量 ARM 层", on
-                    ? "已开启：下次启动会优先用本机 JRE 跑爬虫（不再拉起模拟器）。\n\n首页、详情、播放都走本机，冷启动约 5 秒；个别站点若本身已失效，表现与模拟器方案一致。"
+                    ? "已开启：下次启动会优先用本机 JRE + QEMU 软件模拟跑爬虫（不再拉起 Android 模拟器，也不需要 WSL）。\n\n首页、详情、播放都走本机；个别站点若本身已失效，表现与模拟器方案一致。"
                     : "已关闭：回到 Android 模拟器方案（功能完整）。", "好");
         };
 

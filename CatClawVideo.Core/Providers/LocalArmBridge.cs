@@ -8,14 +8,18 @@ using System.Threading.Tasks;
 namespace CatClawVideo.Core.Providers;
 
 /// <summary>
-/// 「轻量 ARM 层」本地后端：直接在本机用 JRE 跑爬虫桥（bridge.Server --listen），
-/// 让桌面端像连模拟器里的桥一样连 127.0.0.1:&lt;port&gt;，不需要 Android 模拟器。
+/// 「轻量 ARM 层」本地后端：本机 JRE 跑爬虫桥（bridge.Server --listen），
+/// 壳的 ARM native 由随包的 <c>qemu-system-aarch64.exe</c> + mini guest 执行（纯 TCG，
+/// 不需要 WSL，也不需要 Android 模拟器）。桌面端像连模拟器里的桥一样连 127.0.0.1:&lt;port&gt;。
 ///
-/// <para>开关：环境变量 <c>CATCLAW_ARM_BRIDGE=1</c>。可选：
-/// <c>CATCLAW_ARM_JAVA</c>（java.exe 路径）、<c>CATCLAW_ARM_BRIDGE_JAR</c>（bridge.jar 路径）。</para>
+/// <para>开关（优先级从高到低）：设置页「轻量 ARM 层」偏好 → 环境变量
+/// <c>CATCLAW_ARM_BRIDGE=1</c> → 随包运行时齐备时默认开
+/// （<see cref="CanDefaultToSystemTransport"/>）。可选覆盖：
+/// <c>CATCLAW_ARM_JAVA</c>、<c>CATCLAW_ARM_BRIDGE_JAR</c>、<c>CATCLAW_ARM_QEMU_SYSTEM</c>、
+/// <c>CATCLAW_ARM_KERNEL</c>、<c>CATCLAW_ARM_INITRD</c>。</para>
 ///
-/// <para>注意：这是**实验性**后端。已知能力是首页（homeContent），
-/// 详情/播放受爬虫壳的准入限制，多数站点拿不到内容。见 JavaBridge/armlayer/结论与交付.md。</para>
+/// <para>实测：首页/详情/播放地址链路可用；加密 ext 站点仍受壳的准入限制。
+/// 细节见 JavaBridge/armlayer/README.md 与 调查报告-去WSL只用QEMU软模拟-20261112.md。</para>
 /// </summary>
 public static class LocalArmBridge
 {
@@ -23,30 +27,73 @@ public static class LocalArmBridge
     private static readonly object Gate = new();
     /// <summary>启动串行化：并发调用（首页探测一次就可能触发多个）会各起一个 java，
     /// 只有第一个能绑上端口，其余全 BindException（2026-11-11 实测日志里连刷 4 条）。</summary>
-    private static readonly SemaphoreSlim StartLock = new(1, 1);
+    // StartLock 已由 _starting 取代（2026-11-13）：后者不会让并发调用排队等超时
 
     /// <summary>界面开关（null = 未设置，回落到环境变量）。</summary>
     public static bool? ForceEnabled;
 
-    /// <summary>本次运行里本地层启动失败过、已经回落到模拟器（给日志/提示用）。</summary>
-    public static bool FellBackToEmulator { get; internal set; }
+    /// <summary>桥已通过协议 ping（可以安全 Connect）。启动中为 false。</summary>
+    private static volatile bool _ready;
 
     /// <summary>是否启用了本地 ARM 层后端（界面开关优先，其次环境变量）。</summary>
     public static bool Enabled =>
         ForceEnabled ?? (Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE") is "1" or "true" or "yes");
 
+    /// <summary>
+    /// system 传输（Windows 原生 qemu-system-aarch64 + mini guest，免 WSL）的随包三件是否齐备。
+    /// <para>这是「默认就走 QEMU 软模拟」的判据：三件齐备才把开关默认打开；
+    /// 缺件时保持关闭，行为与以前完全一致（回落模拟器）。</para>
+    /// </summary>
+    public static bool SystemTransportReady =>
+        ResolveRuntimeFile("qemu-system-aarch64.exe", "CATCLAW_ARM_QEMU_SYSTEM") is not null
+        && ResolveRuntimeFile("vmlinuz-virt", "CATCLAW_ARM_KERNEL") is not null
+        && ResolveRuntimeFile("arm_rpc.cpio.gz", "CATCLAW_ARM_INITRD") is not null;
+
+    /// <summary>JRE + bridge.jar 是否齐备（轻量层跑起来的最小条件）。</summary>
+    public static bool RuntimeReady => FindJava() is not null && FindBridgeJar() is not null;
+
+    /// <summary>system 传输 + JRE 都齐备 ⇒ 可以把「轻量 ARM 层」设为默认后端。</summary>
+    public static bool CanDefaultToSystemTransport => SystemTransportReady && RuntimeReady;
+
     /// <summary>启动（或复用）本地桥并等到端口可连接。成功返回 true。</summary>
     public static async Task<bool> TryStartAsync(int port, Action<string>? log = null, CancellationToken ct = default)
     {
         if (!Enabled) return false;
-        lock (Gate) { if (_proc is { HasExited: false }) return true; }
-        await StartLock.WaitAsync(ct).ConfigureAwait(false);
+        // ★ 只有「进程活着 **且** 已经 ping 通过」才算可复用。
+        //   只看进程活着会骗人：java 刚起来还没监听时，并发调用就返回 true ⇒
+        //   EnsureReady 置 _ready 并抢先 Connect() ⇒ 占住桥的唯一 accept 槽 ⇒
+        //   真正等待的就绪检测再也 ping 不进来（2026-11-13 实测，白等 90s）。
+        lock (Gate) { if (_proc is { HasExited: false } && _ready) return true; }
+        // 2026-11-13：正在启动中就**直接放行**，不让后来者排队。
+        //   实测：首页探测并发十几个站，每个都进这里；第一个在等 QEMU 起（几十秒），
+        //   其余全堵在锁上，25 秒预算一到整层被判不可用 -> 静默回落模拟器
+        //   （日志就是十几条 正在准备轻量 ARM 层 然后没了）。
+        //   桥是长生命周期资源：等它起好，下一次调用自然命中。
+        if (Interlocked.CompareExchange(ref _starting, 1, 0) != 0)
+        {
+            // ★ 2026-11-13 修正：这里**不能返回 true**（上一版就是因此出问题）。
+            //   返回 true 会让 EnsureReady 立刻置 _ready 并 Connect() —— 桥的本地监听
+            //   一次只接受一条连接（startLocalListener 串行 accept），那条连接会占住
+            //   accept 槽，真正等待中的启动者再也 ping 不进来，白等到 90s 超时。
+            //   让并发调用先失败/稍后重试；启动者就绪后写 _ready，其余调用自然命中。
+            log?.Invoke("[arm] 本地桥正在启动中，本次请求先跳过（稍后重试）");
+            return false;
+        }
         try
         {
             return await TryStartCoreAsync(port, log, ct).ConfigureAwait(false);
         }
-        finally { StartLock.Release(); }
+        finally
+        {
+            Interlocked.Exchange(ref _starting, 0);
+        }
     }
+
+    /// <summary>1 = 有线程正在启动桥。</summary>
+    private static int _starting;
+
+    /// <summary>是否正有一个线程在启动桥（并发调用据此区分「还在起」与「真不可用」）。</summary>
+    public static bool IsStarting => Volatile.Read(ref _starting) != 0;
 
     private static async Task<bool> TryStartCoreAsync(int port, Action<string>? log, CancellationToken ct)
     {
@@ -69,7 +116,7 @@ public static class LocalArmBridge
                 var b = await PingBuildAsync(port, ct).ConfigureAwait(false);
                 if (b is not null)
                 {
-                    if (b == mine) { log?.Invoke($"[arm] 127.0.0.1:{port} 已有同版爬虫桥（{b}），直接复用"); return true; }
+                    if (b == mine) { log?.Invoke($"[arm] 127.0.0.1:{port} 已有同版爬虫桥（{b}），直接复用"); _ready = true; return true; }
                     log?.Invoke($"[arm] 端口上的桥是旧版（{b} ≠ {mine}），先停掉再起");
                     KillStaleBridge(log);
                     break;
@@ -81,6 +128,7 @@ public static class LocalArmBridge
         if (await PingAsync(port, ct).ConfigureAwait(false))
         {
             log?.Invoke($"[arm] 127.0.0.1:{port} 已有爬虫桥，直接复用");
+            _ready = true;
             return true;
         }
         // 腾端口：删掉可能残留的 adb forward（本地模式下不需要它）
@@ -116,6 +164,43 @@ public static class LocalArmBridge
             // ★ 2026-11-11 修：这三条原来是**开发机绝对路径**（/mnt/d/Code/…），
             //   安装到别的机器上必然不存在 ⇒ 桥起不来 ⇒ 静默回落到模拟器。
             //   现在优先用随包分发的 JavaBridge/armlayer/，找不到才退回旧默认值。
+            // ★ 2026-11-13：优先走 **system 传输**（Windows 原生 qemu-system-aarch64 + mini guest），
+            //   它不需要 WSL。三件套齐备才启用；缺件时 FishNative 自己会退回 user 传输。
+            var sysQemu = ArmRuntimeWin("qemu-system-aarch64.exe",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_QEMU_SYSTEM"), "");
+            var sysKernel = ArmRuntimeWin("vmlinuz-virt",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_KERNEL"), "");
+            var sysInitrd = ArmRuntimeWin("arm_rpc.cpio.gz",
+                Environment.GetEnvironmentVariable("CATCLAW_ARM_INITRD"), "");
+            if (sysQemu.Length > 0 && File.Exists(sysQemu)
+                && sysKernel.Length > 0 && File.Exists(sysKernel)
+                && sysInitrd.Length > 0 && File.Exists(sysInitrd))
+            {
+                psi.ArgumentList.Add("-Darmlayer.transport=system");
+                psi.ArgumentList.Add("-Darmlayer.qemuSystem=" + sysQemu);
+                psi.ArgumentList.Add("-Darmlayer.kernel=" + sysKernel);
+                psi.ArgumentList.Add("-Darmlayer.initrd=" + sysInitrd);
+                psi.ArgumentList.Add("-Darmlayer.console=" + Path.Combine(Path.GetTempPath(), "arm_console.log"));
+                // qemu-system 的依赖 DLL 在随包 QemuGuest\ 里（与 x86_64 那个共用一套）
+                var dllDir = "";
+                foreach (var root in Candidates())
+                {
+                    var qg = Path.Combine(root, "QemuGuest");
+                    if (Directory.Exists(qg)) { dllDir = qg; break; }
+                    var qg2 = Path.Combine(root, "CatClawVideo.Maui", "QemuGuest");
+                    if (Directory.Exists(qg2)) { dllDir = qg2; break; }
+                }
+                if (dllDir.Length > 0 && Directory.Exists(dllDir))
+                    psi.ArgumentList.Add("-Darmlayer.qemuDllDir=" + dllDir);
+                else
+                    log?.Invoke("[arm] ⚠ 没找到 QemuGuest 目录，qemu-system 可能因缺 DLL 起不来");
+                log?.Invoke("[arm] 走 system 传输（qemu-system-aarch64，免 WSL）");
+            }
+            else
+            {
+                log?.Invoke($"[arm] system 传输缺件（qemu={File.Exists(sysQemu)} kernel={File.Exists(sysKernel)} " +
+                            $"initrd={File.Exists(sysInitrd)}），退回 user 传输（需 WSL）");
+            }
             psi.ArgumentList.Add("-Darmlayer.qemu=" + ArmRuntime("qemu-aarch64-static",
                 Environment.GetEnvironmentVariable("CATCLAW_ARM_QEMU"),
                 "/mnt/d/Code/CatClawVideo/JavaBridge/qemu-src/art/qemu-aarch64-static"));
@@ -143,17 +228,27 @@ public static class LocalArmBridge
             //   （实测：22:42 那次就是这样，日志里一行是"A task was canceled"）。
             //   桥是长生命周期资源：这次没等到就让它继续起，下一次调用自然命中。
             var deadline = Environment.TickCount64 + 90_000;
+            var cancelLogged = false;
             while (Environment.TickCount64 < deadline)
             {
                 if (await PingAsync(port, CancellationToken.None).ConfigureAwait(false))
                 {
                     log?.Invoke($"[arm] 本地爬虫桥就绪：127.0.0.1:{port}");
+                    _ready = true;
                     return true;
                 }
-                if (proc.HasExited) { log?.Invoke($"[arm] 桥进程退出，code={proc.ExitCode}"); return false; }
+                if (proc.HasExited) { log?.Invoke($"[arm] 桥进程退出，code={proc.ExitCode}"); _ready = false; return false; }
                 try { await Task.Delay(500).ConfigureAwait(false); }
                 catch { break; }
-                if (ct.IsCancellationRequested) { log?.Invoke("[arm] 调用方已取消等待，桥继续在后台启动"); return false; }
+                // ★ 2026-11-13：调用方取消时**不再提前返回 false**。
+                //   上一轮实测：首页首站 25s 预算先到，TryStart 返回 false ⇒ EnsureReady
+                //   判定轻量层不可用 ⇒ 拉起 Android 模拟器；而本地桥 1 秒后其实就绪了，
+                //   结果两套后端同时跑。桥是长生命周期资源 —— 等它起好，本次超时由上层预算处理。
+                if (ct.IsCancellationRequested && !cancelLogged)
+                {
+                    cancelLogged = true;
+                    log?.Invoke("[arm] 调用方已取消等待，桥继续启动到就绪（不再回落模拟器）");
+                }
             }
             log?.Invoke("[arm] 等待本地桥超时");
             return false;
@@ -172,6 +267,7 @@ public static class LocalArmBridge
         {
             try { if (_proc is { HasExited: false }) _proc.Kill(entireProcessTree: true); } catch { }
             _proc = null;
+            _ready = false;
         }
     }
 
@@ -222,6 +318,36 @@ public static class LocalArmBridge
         }
         catch { return false; }
     }
+
+    /// <summary>
+    /// 取随包 ARM 运行时的 **Windows 路径**（system 传输专用，2026-11-13）。
+    ///
+    /// <p>与 <see cref="ArmRuntime"/> 的区别有两条，都是实测踩出来的：</p>
+    /// <ol>
+    ///   <li>文件在 <c>JavaBridge\armlayer\runtime\</c> 下，不是 <c>armlayer\</c> 下
+    ///       —— 少写一层就是 "system 传输缺件(qemu=False kernel=False initrd=False)"，
+    ///       然后静默退回 user 传输去拉模拟器。</li>
+    ///   <li>**绝不能转成 WSL 路径**：qemu-system-aarch64.exe 是 Windows 原生程序，
+    ///       给它 <c>/mnt/d/...</c> 它找不到文件。</li>
+    /// </ol>
+    /// </summary>
+    private static string ArmRuntimeWin(string name, string? env, string fallbackDev) =>
+        ResolveRuntimeFile(name, env) ?? fallbackDev;
+
+    /// <summary>环境变量优先，其次随包 `JavaBridge/armlayer/runtime/`；都没有返回 null。</summary>
+    private static string? ResolveRuntimeFile(string name, string? env)
+    {
+        if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+        foreach (var root in Candidates())
+        {
+            var p = Path.Combine(root, "JavaBridge", "armlayer", "runtime", name);
+            if (File.Exists(p) || Directory.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    /// <summary>给别的模块复用：找随包的 JavaBridge 目录（注入门面类要用）。</summary>
+    public static string? FindJavaBridgeDirForTools() => FindJavaBridgeDir();
 
     /// <summary>给别的模块复用（dex→class 转换要用同一个 JRE）。</summary>
     public static string? FindJavaForTools() => Environment.GetEnvironmentVariable("CATCLAW_ARM_JAVA") ?? FindJava();

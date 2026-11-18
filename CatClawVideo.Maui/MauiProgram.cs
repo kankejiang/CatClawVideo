@@ -195,13 +195,23 @@ public static class MauiProgram
             .For(CatClawVideo.Core.AppPaths.LocalSub("spider-kv"));
         // m3u8 去广告：默认关（与 TVBox HawkConfig.M3U8_PURIFY 一致），设置页可开
         CatClawVideo.Core.Services.M3u8Purifier.Enabled = Preferences.Default.Get("m3u8_purify", false);
-        // 轻量 ARM 层（实验性）：设置页开关的结果落到这里，决定是否跳过模拟器。
-        // 只有用户真正拨过开关才用偏好覆盖；没拨过时保持 null，
-        // 这样环境变量 CATCLAW_ARM_BRIDGE=1 仍然有效（排障/脚本化需要）。
-        CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled =
-            Preferences.Default.ContainsKey("use_local_arm_bridge")
-                ? Preferences.Default.Get("use_local_arm_bridge", false)
-                : (bool?)null;
+        // 轻量 ARM 层（QEMU 软模拟）：设置页开关的结果落到这里，决定是否跳过模拟器。
+        // 优先级：用户拨过的偏好 > 环境变量 > 随包运行时（system 传输三件 + JRE）齐备时默认开。
+        // 默认开只在「免 WSL 的 qemu-system-aarch64 + mini guest」齐备时生效，
+        // 缺件的机器保持关闭（行为与以前一致，回落模拟器）。
+        var armPrefExists = Preferences.Default.ContainsKey("use_local_arm_bridge");
+        var armEnv = Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE");
+        CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled = armPrefExists
+            ? Preferences.Default.Get("use_local_arm_bridge", false)
+            : string.IsNullOrEmpty(armEnv)
+                ? (CatClawVideo.Core.Providers.LocalArmBridge.CanDefaultToSystemTransport ? true : (bool?)null)
+                : null;   // 环境变量存在 ⇒ 由 Enabled 自己判定（CATCLAW_ARM_BRIDGE=0 可显式关）
+        // 诊断：轻量层到底有没有被打开（开关/环境变量/最终判定各是什么），
+        // 之前「打开了仍走模拟器」只能靠猜，这里一次说清。
+        DiagLog.Write($"[arm] 开关 pref={armPrefExists}/{Preferences.Default.Get("use_local_arm_bridge", false)} " +
+                      $"env={armEnv ?? "<null>"} systemReady={CatClawVideo.Core.Providers.LocalArmBridge.SystemTransportReady} " +
+                      $"force={CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled} " +
+                      $"enabled={CatClawVideo.Core.Providers.LocalArmBridge.Enabled}");
         CatClawVideo.Maui.Services.HistoryCap.Load();   // 播放历史条数上限（Data 层不读 Preferences，靠这里回填）
         // DoH：Core 不碰 Preferences，所以这里回填选择并在变化时存回去
         CatClawVideo.Core.Services.Doh.Selector = CatClawVideo.Maui.Services.DohPrefs.Load();

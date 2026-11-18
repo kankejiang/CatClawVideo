@@ -267,6 +267,9 @@ public partial class HomePage : ContentView, ITabView, IRemoteKeyHandler
     /// </summary>
     private static string EnvBlocker(IReadOnlyList<Services.EnvCheckItem> items)
     {
+        // QEMU 软模拟启用时，Android 运行环境/系统镜像/桥 APK 都不再是前置条件
+        // （jar 爬虫跑在本机 JRE + qemu-system-aarch64 里，不拉 Android 模拟器）。
+        if (CatClawVideo.Core.Providers.LocalArmBridge.Enabled) return "";
         foreach (var it in items)
         {
             var blocked = it.Title switch

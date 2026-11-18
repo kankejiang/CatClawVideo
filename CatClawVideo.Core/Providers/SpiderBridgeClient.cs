@@ -692,6 +692,14 @@ public static class SpiderBridgeClient
         }
     }
 
+    /// <summary>关闭轻量 ARM 层时调用：就绪标记与连接一起归零，下一次请求才会重新走模拟器路径。</summary>
+    public static void ResetLocalBackend()
+    {
+        _ready = false;
+        try { Forget(); } catch { }
+        LocalArmBridge.Stop();
+    }
+
     /// <summary>确保「模拟器在跑 + bridge 服务在跑 + adb forward 就位」。幂等、失败返回 false。</summary>
     public static async Task<bool> EnsureReadyAsync(CancellationToken ct = default)
     {
@@ -707,9 +715,15 @@ public static class SpiderBridgeClient
                 Report(1.0, "轻量 ARM 层就绪");
                 return true;
             }
-            Log?.Invoke("[arm] 本地 ARM 层不可用，回落到模拟器方案");
-            LocalArmBridge.FellBackToEmulator = true;
-            Report(0.05, "正在准备 Android 运行环境…");
+            // ★ 2026-11-13：QEMU 软模拟已启用时**不再静默回落模拟器**。
+            //   用户要的就是「不拉 Android 模拟器」；回落会让两套后端同时起，
+            //   还会把真实缺件（qemu/内核/initrd/JRE）掩盖成「能用只是慢」。
+            //   失败原因 TryStartAsync 已逐条写日志；要切回模拟器请在设置里关闭「轻量 ARM 层」。
+            if (LocalArmBridge.IsStarting)
+                Log?.Invoke("[arm] 本地 ARM 层仍在启动中，本次先跳过（不回落模拟器）");
+            else
+                Log?.Invoke("[arm] 本地 ARM 层不可用（不再回落模拟器；可在设置里关闭「轻量 ARM 层」切回模拟器）");
+            return false;
         }
         await ReadyGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -1444,7 +1458,8 @@ public static class SpiderBridgeClient
             if (!Connect()) return false;
             var jar = (site.Jar ?? "").Split(";md5;")[0];
             if (string.IsNullOrWhiteSpace(jar)) return false;
-            if (LocalArmBridge.Enabled) jar = await EnsureClassJarAsync(jar, ct).ConfigureAwait(false);
+            if (LocalArmBridge.Enabled)
+                jar = InjectShimClasses(await EnsureClassJarAsync(jar, ct).ConfigureAwait(false));
             var lr = await RpcAsync(new JsonObject
             {
                 ["id"] = Interlocked.Increment(ref _nextId),
@@ -1462,8 +1477,7 @@ public static class SpiderBridgeClient
                 // JavaBridge/armlayer/为什么详情拿不到.md）。给一句能指导用户的话，
                 // 而不是让日志里只剩一行看不懂的异常。
                 if (err.Contains("ext", StringComparison.OrdinalIgnoreCase)
-                    && LocalArmBridge.Enabled
-                    && !LocalArmBridge.FellBackToEmulator)
+                    && LocalArmBridge.Enabled)
                 {
                     Log?.Invoke($"[bridge] {site.Name} 使用加密 ext，轻量 ARM 层暂不支持；"
                         + "在设置里关闭「轻量 ARM 层」后走模拟器即可正常加载");
@@ -1505,6 +1519,11 @@ public static class SpiderBridgeClient
             {
                 var jar = (site.Jar ?? "").Split(";md5;")[0];
                 if (string.IsNullOrWhiteSpace(jar)) { Log?.Invoke($"[bridge] {site.Key} 无 jar 地址"); return null; }
+                // ★ 2026-11-13：首次直接调用（预热还没跑到这个站）也必须走
+                //   「dex→class 转换 + 注入 FishNative/ArmLayer 门面」；
+                //   否则桌面 JRE 读不了 dex / 壳加载不到我们的转发层，轻量层等于死代码。
+                if (LocalArmBridge.Enabled)
+                    jar = InjectShimClasses(await EnsureClassJarAsync(jar, ct).ConfigureAwait(false));
                 await LoadGate.WaitAsync(ct).ConfigureAwait(false);
                 JsonNode? lr;
                 try
@@ -1593,6 +1612,11 @@ public static class SpiderBridgeClient
     {
         try
         {
+            Log?.Invoke($"[bridge] EnsureClassJar 入口 jar={jarPath}");
+            // ★ 2026-11-13：宿主下发的 jar 是 **HTTP 地址**（ArtJarServer 供 guest 用），
+            //   不是本地文件。原来这里直接 File.Exists 就返回，导致后面一路把它当路径用，
+            //   报 "文件名、目录名或卷标语法不正确"，而真正的动作一次都没做。
+            jarPath = await LocalizeJarAsync(jarPath, ct).ConfigureAwait(false);
             if (!File.Exists(jarPath)) return jarPath;
             if (!HasEntry(jarPath, ".dex") || HasEntry(jarPath, ".class")) return jarPath;
 
@@ -1642,6 +1666,138 @@ public static class SpiderBridgeClient
             return jarPath;
         }
     }
+
+    /// <summary>
+    /// 把 armlayer 的门面类（FishNative / ArmLayer）注入到转换后的 class jar 里（2026-11-13）。
+    ///
+    /// <p>壳里原本的 <c>FishNative</c> 会 <c>System.load()</c> 那个 ARM so，桌面 JVM 做不到；
+    /// 我们的门面把它换成了"转发给 ARM 宿主"的实现。**不注进去，轻量层就是死代码** ——
+    /// 实测：装的是原始 jar，日志里只有 "[arm] 走 system 传输" 却从来没人调过它。</p>
+    ///
+    /// <p>shim 的 .class 随包放在 <c>JavaBridge\armlayer\shim\</c>；缺件就原样返回。</p>
+    /// </summary>
+    private static string InjectShimClasses(string jar)
+    {
+        try
+        {
+            Log?.Invoke($"[bridge] InjectShim 入口 jar={jar}");
+            var jb = LocalArmBridge.FindJavaBridgeDirForTools();
+            if (jb is null) return jar;
+            var shimDir = Path.Combine(jb, "armlayer", "shim", "com", "github", "catvod", "utils");
+            if (!Directory.Exists(shimDir)) return jar;
+            var classes = new[] { "FishNative.class", "ArmLayer.class" }
+                .Select(n => Path.Combine(shimDir, n))
+                .Where(File.Exists).ToArray();
+            if (classes.Length == 0) return jar;
+
+            var outJar = Path.Combine(AppPaths.DataRoot, "jars-shim", Path.GetFileName(jar));
+            Directory.CreateDirectory(Path.GetDirectoryName(outJar)!);
+            if (File.Exists(outJar))
+            {
+                var fi = new FileInfo(outJar);
+                var sj = new FileInfo(jar);
+                if (fi.LastWriteTimeUtc >= sj.LastWriteTimeUtc && fi.Length > 0) return outJar;
+            }
+            using (var zout = new System.IO.Compression.ZipArchive(
+                       File.Create(outJar), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                // ① 转换后的 class
+                using (var zin = System.IO.Compression.ZipFile.OpenRead(jar))
+                {
+                    foreach (var e in zin.Entries)
+                    {
+                        var target = zout.CreateEntry(e.FullName);
+                        using var es = e.Open();
+                        using var ts = target.Open();
+                        es.CopyTo(ts);
+                    }
+                }
+                // ② 门面类
+                foreach (var c in classes)
+                {
+                    var entry = zout.CreateEntry("com/github/catvod/utils/" + Path.GetFileName(c));
+                    using (var ts = entry.Open())
+                    using (var fs = File.OpenRead(c)) { fs.CopyTo(ts); }
+                }
+                // ③ ★ assets/ 必须从**原始 jar** 补回来（2026-11-13）：
+                //   dex2jar 只输出 .class，FishGuard-v7/v8.so 与 FishGuard.md5 全被丢掉；
+                //   壳的 FishSoLoader 去 assets/ 找 so，找不到就打
+                //   "missing md5 meta: arm64-v8a" 然后**根本不加载 native**，
+                //   于是我们的 FishNative 门面永远不会被调用（qemu 进程起不来）。
+                // 找原始 jar：先看本会话记录，再扫 jars-http 目录（缓存命中时记录是空的）
+                var srcJar = File.Exists(_lastHttpJar ?? "") ? _lastHttpJar! : null;
+                if (srcJar is null)
+                {
+                    var httpDir = Path.Combine(AppPaths.DataRoot, "jars-http");
+                    if (Directory.Exists(httpDir))
+                        srcJar = Directory.GetFiles(httpDir, "*.jar").FirstOrDefault();
+                }
+                if (srcJar != null)
+                {
+                    var have = new HashSet<string>(StringComparer.Ordinal);
+                    using (var zr = System.IO.Compression.ZipFile.OpenRead(srcJar))
+                    {
+                        foreach (var e in zr.Entries)
+                        {
+                            if (!e.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (have.Contains(e.FullName)) continue;
+                            have.Add(e.FullName);
+                            var target = zout.CreateEntry(e.FullName);
+                            using var es = e.Open();
+                            using var ts = target.Open();
+                            es.CopyTo(ts);
+                        }
+                    }
+                    if (have.Count > 0) Log?.Invoke($"[bridge] 已补回 assets/ {have.Count} 条（含 FishGuard so/md5）");
+                }
+            }
+            Log?.Invoke($"[bridge] 已注入 ARM 门面类 → {Path.GetFileName(outJar)}");
+            return outJar;
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("[bridge] 注入门面类失败：" + ex.Message);
+            return jar;
+        }
+    }
+
+    /// <summary>把 jar 的 HTTP 地址下到本地（缓存），返回本地路径；非 URL 原样返回。</summary>
+    private static async Task<string> LocalizeJarAsync(string jar, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(jar)) return jar;
+        if (!jar.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            && !jar.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return jar;
+        try
+        {
+            // 宿主在**同一台机器**上：10.0.2.2 是"宿主的 127.0.0.1"（guest 视角）
+            var url = jar.Replace("://10.0.2.2:", "://127.0.0.1:").Replace("://localhost:", "://127.0.0.1:");
+            var dir = Path.Combine(AppPaths.DataRoot, "jars-http");
+            Directory.CreateDirectory(dir);
+            var name = Path.GetFileName(new Uri(url).AbsolutePath);
+            if (string.IsNullOrEmpty(name)) name = "spider.jar";
+            if (!name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) name += ".jar";
+            var outFile = Path.Combine(dir, name);
+            if (File.Exists(outFile) && new FileInfo(outFile).Length > 0) { _lastHttpJar = outFile; return outFile; }
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            var tmp = outFile + ".part";
+            using (var fs = File.Create(tmp))
+                await resp.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
+            File.Move(tmp, outFile, true);
+            Log?.Invoke($"[bridge] jar 下载完成 {name}（{new FileInfo(outFile).Length / 1024 / 1024} MB）");
+            _lastHttpJar = outFile;   // 转换后 assets/ 会丢，注入时要从这份原始 jar 取回
+            return outFile;
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("[bridge] jar 下载失败：" + ex.Message);
+            return jar;
+        }
+    }
+
+    /// <summary>最近一次下载的原始 jar（dex2jar 会丢掉 assets/，注入时要回去取）。</summary>
+    private static string? _lastHttpJar;
 
     private static bool HasEntry(string jar, string suffix)
     {

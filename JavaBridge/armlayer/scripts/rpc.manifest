@@ -1,0 +1,27 @@
+# 常驻 RPC 桥的 initramfs 清单（Windows 构建位可用；不依赖软链/设备节点能力）
+# 用法：
+#   python JavaBridge/armlayer/scripts/pack_initrd.py --manifest JavaBridge/armlayer/scripts/rpc.manifest \
+#          -o arm_rpc.cpio.gz --require usr/guest/jnihost_arm64
+dir bin
+dir dev
+dir lib
+dir system
+dir system/bin
+dir system/lib64
+dir tmp
+dir usr
+dir usr/guest
+file init JavaBridge/armlayer/scripts/guest_rpc.sh 755
+file bin/busybox .zwork/armmini/fs/busybox 755
+link bin/sh /bin/busybox
+file lib/ld-musl-aarch64.so.1 .zwork/armmini/fs/ld-musl-aarch64.so.1 755
+link lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1
+dev dev/console 5 1 644
+file system/bin/linker64 JavaBridge/armlayer/runtime/sysroot/system/bin/linker64 755
+file system/lib64/libc++.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc++.so 644
+file system/lib64/libc.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc.so 644
+file system/lib64/libdl.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libdl.so 644
+file system/lib64/liblog.so JavaBridge/armlayer/runtime/sysroot/system/lib64/liblog.so 644
+file system/lib64/libm.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libm.so 644
+file usr/guest/jnihost_arm64 JavaBridge/armlayer/runtime/jnihost_arm64 755
+file usr/guest/FishGuard-v8.so .zwork/armmini/FishGuard-v8.so 644

@@ -336,6 +336,17 @@
 		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 		<!-- JRE：轻量层要用本机 JRE 跑 jar，没有它整条路起不来（已退役过，2026-11-11 重新随包） -->
+		<!-- armlayer 门面类（FishNative/ArmLayer）：注入到转换后的 jar，替换壳自己的同名类。
+		     不注进去，轻量层就是死代码（实测：日志有"走 system 传输"却从没人调它）。 -->
+		<!-- dex2jar：把"dex 装在 jar 里"的爬虫 jar 转成纯 class jar（轻量层必需） -->
+		<Content Include="..\JavaBridge\vendor\dex2jar\**\*">
+		  <Link>JavaBridge\vendor\dex2jar\%(RecursiveDir)%(Filename)%(Extension)</Link>
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<Content Include="..\JavaBridge\armlayer\shim\**\*">
+		  <Link>JavaBridge\armlayer\shim\%(RecursiveDir)%(Filename)%(Extension)</Link>
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
 		<Content Include="..\JavaBridge\jre\**\*">
 		  <Link>JavaBridge\jre\%(RecursiveDir)%(Filename)%(Extension)</Link>
 		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -380,6 +391,18 @@
   <ItemGroup>
     <Content Remove="QemuGuest\**" />
     <None Remove="QemuGuest\**" />
+  </ItemGroup>
+
+  <!-- ★ QEMU 软模拟（2026-11-13）：轻量 ARM 层用 **qemu-system-aarch64.exe**（TCG，
+       不需要 WSL/模拟器）。它来自官方 Windows 构建，自身不是静态单体 —— 实测不带 DLL 时
+       退出码 0xC0000135（STATUS_DLL_NOT_FOUND），串口一个字节都没有。
+       因此只把 QemuGuest\ 的共享 DLL 随包（与 x86 引擎同一套，约 120MB），
+       x86guest 根镜像/内核仍然不随包。运行时由 LocalArmBridge 把该目录塞进 qemu 的 PATH。 -->
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <Content Include="QemuGuest\*.dll">
+      <Link>QemuGuest\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>

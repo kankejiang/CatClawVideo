@@ -29,6 +29,23 @@ public final class FishNative {
     /** 非 WSL 环境（Linux 直接跑）时置 false。 */
     public static volatile boolean useWsl = true;
 
+    /**
+     * 传输方式（2026-11-13 新增）：
+     *   "user"   —— 旧路：qemu-user 单进程，stdin/stdout 就是协议通道（要 WSL）
+     *   "system" —— Windows 原生 qemu-system-aarch64.exe + mini guest，
+     *               RPC 走第二块 pl011 串口（QEMU 侧 -serial tcp:...,server=on）。
+     *               这条路不需要 WSL：qemu-system 在 Windows 上是原生支持的。
+     */
+    public static volatile String transport = "user";
+    public static volatile String qemuSystemPath;
+    public static volatile String kernelPath;
+    public static volatile String initrdPath;
+    /** 宿主要不要自己起 QEMU（已在对端跑就置 false，直接连端口）。 */
+    public static volatile boolean spawnQemu = true;
+
+    private static Process qemuProc;
+    private static java.net.Socket rpcSock;
+
     /** 与原生 System.load 同语义：登记 so 路径（真正启动推迟到第一次调用）。 */
     public static synchronized void load(String path) {
         soPath = path;
@@ -48,6 +65,10 @@ public final class FishNative {
 
     private static synchronized void ensure() {
         if (started) return;
+        if ("system".equalsIgnoreCase(transport)) {
+            ensureSystem();
+            return;
+        }
         try {
             java.util.List<String> cmd = new java.util.ArrayList<>();
             String logPath = System.getProperty("armlayer.log", "");
@@ -128,10 +149,21 @@ public final class FishNative {
     }
 
     static {
+        transport = System.getProperty("armlayer.transport", "user");
         if (qemuPath == null) qemuPath = System.getProperty("armlayer.qemu", "qemu-aarch64-static");
         if (sysrootPath == null) sysrootPath = System.getProperty("armlayer.sysroot", "/opt/catclaw/sysroot");
         if (soPath == null) soPath = System.getProperty("armlayer.so");
         useWsl = !"false".equalsIgnoreCase(System.getProperty("armlayer.wsl", "true"));
+        // system 传输（Windows 原生、免 WSL）：三件套由宿主指定，缺一件就不许走这条路
+        qemuSystemPath = System.getProperty("armlayer.qemuSystem", qemuSystemPath);
+        kernelPath = System.getProperty("armlayer.kernel", kernelPath);
+        initrdPath = System.getProperty("armlayer.initrd", initrdPath);
+        spawnQemu = !"false".equalsIgnoreCase(System.getProperty("armlayer.spawnQemu", "true"));
+        if ("system".equalsIgnoreCase(transport)
+                && (qemuSystemPath == null || kernelPath == null || initrdPath == null)) {
+            System.err.println("[armlayer] ⚠ system 传输缺件（qemuSystem/kernel/initrd），退回 user 传输");
+            transport = "user";
+        }
     }
 
     private static synchronized String call(String method, String sig, String... hexArgs) {
@@ -170,6 +202,136 @@ public final class FishNative {
         } catch (Exception e) {
             throw new IllegalStateException("armlayer 调用失败 " + method + ": " + e, e);
         }
+    }
+
+    /**
+     * system 传输：起 qemu-system-aarch64.exe 跑 mini guest，通过第二块串口说协议。
+     *
+     * 协议字节流与 qemu-user 那条完全一样（jnihost 的 stdin/stdout 挂在 ttyAMA1 上），
+     * 所以 call() 不用改 —— 只是 in/out 从 Process 管道换成 Socket 流。
+     *
+     * 两条实测约束：
+     *   1) 不能用 -nographic：它会把显式 -serial 当成第一块，内核日志全跑进 RPC socket；
+     *   2) server=on 表示 QEMU 监听、我们连过去；wait=off 表示没客户端也照常开机，
+     *      早于连接写出的行会丢，所以必须先连再等。
+     */
+    private static void ensureSystem() {
+        if (started) return;
+        try {
+            int port = pickFreePort();
+            String ps = System.getProperty("armlayer.rpcPort", "");
+            if (!ps.isEmpty()) port = Integer.parseInt(ps.trim());
+
+            if (spawnQemu) {
+                java.util.List<String> cmd = new java.util.ArrayList<>();
+                cmd.add(qemuSystemPath);
+                // ★ -nic none 是**必须**的：-machine virt 默认会建一块 virtio-net，
+                //   它要 share/efi-virtio.rom；随包 QemuGuest\share 只有 x86 那套，
+                //   缺它 QEMU 直接 "failed to find romfile" 退出（rc=1，串口一个字节都没有）。
+                //   我们本来也不用网卡（RPC 走第二块串口），所以显式关掉。
+                java.util.Collections.addAll(cmd, "-machine", "virt", "-cpu", "max",
+                        "-m", "512", "-smp", "2", "-no-reboot", "-display", "none", "-nic", "none");
+                String conLog = System.getProperty("armlayer.console", "");
+                cmd.add("-chardev");
+                cmd.add("file,id=cons,path=" + (conLog.isEmpty() ? "arm_console.log" : conLog));
+                cmd.add("-serial");
+                cmd.add("chardev:cons");
+                cmd.add("-chardev");
+                cmd.add("socket,id=rpc,host=127.0.0.1,port=" + port + ",server=on,wait=off");
+                cmd.add("-serial");
+                cmd.add("chardev:rpc");
+                cmd.add("-kernel");
+                cmd.add(kernelPath);
+                cmd.add("-initrd");
+                cmd.add(initrdPath);
+                cmd.add("-append");
+                cmd.add("console=ttyAMA0 rdinit=/init panic=-1");
+
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                // ★ qemu-system-aarch64.exe 的依赖 DLL 不在它自己目录里（随包放在 QemuGuest\），
+                //   缺 DLL 的退出码是 **-1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)**，
+                //   而 QEMU 在 stderr 上一个字都不打 —— 不把目录塞进 PATH 就只能看到"退出 rc=-1073741515"。
+                String dllDir = System.getProperty("armlayer.qemuDllDir", "");
+                if (!dllDir.isEmpty()) {
+                    String oldPath = pb.environment().get("PATH");
+                    pb.environment().put("PATH", dllDir + java.io.File.pathSeparator
+                            + (oldPath == null ? "" : oldPath));
+                }
+                System.err.println("[armlayer] 启动 " + String.join(" ", cmd));
+                qemuProc = pb.start();
+            }
+
+            long deadline = System.currentTimeMillis() + 60_000;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    rpcSock = new java.net.Socket("127.0.0.1", port);
+                    rpcSock.setTcpNoDelay(true);
+                    break;
+                } catch (java.io.IOException e) {
+                    if (qemuProc != null && !qemuProc.isAlive())
+                        throw new IllegalStateException("qemu 已退出 rc=" + qemuProc.exitValue());
+                    Thread.sleep(150);
+                }
+            }
+            if (rpcSock == null) throw new IllegalStateException("连不上串口端口 " + port);
+            System.err.println("[armlayer] 串口已连上 :" + port);
+
+            in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(rpcSock.getInputStream(), "UTF-8"));
+            out = new java.io.OutputStreamWriter(rpcSock.getOutputStream(), "UTF-8");
+
+            long end = System.currentTimeMillis() + 120_000;
+            String ready = null;
+            while (System.currentTimeMillis() < end) {
+                ready = in.readLine();
+                if (ready == null) break;
+                ready = ready.replace("\r", "").trim();
+                if (ready.isEmpty()) continue;
+                if (ready.startsWith("CB ")) {
+                    System.err.println("[armlayer] 处理回调: " + ready);
+                    ArmLayer.handleCb(ready, out);
+                    continue;
+                }
+                if (ready.startsWith("READY")) break;
+                System.err.println("[armlayer] 启动期其它行: " + ready);
+            }
+            System.err.println("[armlayer] READY 行 = " + ready);
+            if (ready == null || !ready.startsWith("READY"))
+                throw new IllegalStateException("armlayer 没就绪: " + ready);
+            started = true;
+        } catch (Throwable e) {
+            System.err.println("[armlayer] system 传输启动异常: " + e);
+            shutdown();
+            throw new IllegalStateException("armlayer 启动失败: " + e, e);
+        }
+    }
+
+    /** 挑一个空闲端口给串口 socket 用（固定口会被上一次残留的 QEMU 占死）。 */
+    private static int pickFreePort() {
+        for (int port = 27411; port <= 27460; port++) {
+            try (java.net.ServerSocket s = new java.net.ServerSocket(port, 1,
+                    java.net.InetAddress.getByName("127.0.0.1"))) {
+                return port;
+            } catch (java.io.IOException ignored) {
+                // 被占用，试下一个
+            }
+        }
+        return 27411;
+    }
+
+    /** 停掉 qemu 与 socket（宿主退出/切换时调，避免留下孤儿进程）。
+     *  ⚠ 不能叫 stop()：壳自己声明了一个 native stop()（见本文件靠后），重名即编译不过。 */
+    public static synchronized void shutdown() {
+        started = false;
+        try { if (out != null) out.flush(); } catch (Throwable ignored) { }
+        try { if (rpcSock != null) rpcSock.close(); } catch (Throwable ignored) { }
+        rpcSock = null;
+        try { if (qemuProc != null) qemuProc.destroyForcibly(); } catch (Throwable ignored) { }
+        qemuProc = null;
+        in = null;
+        out = null;
     }
 
     /** 原 jar 里的同名方法（load 内部校验 so 只读）；壳会反射调用，缺了就是 NPE */
