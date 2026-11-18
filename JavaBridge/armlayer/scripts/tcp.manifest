@@ -1,0 +1,35 @@
+# TCP 传输（virtio-net + slirp）的 initramfs 清单 —— 第 2.6 步定案的传输。
+# 产出 cpio 6,433,500B；guest 主动回连宿主 10.0.2.2:27420（端口在 guest_tcp.sh 里）。
+# ⚠ 与 arm.manifest 同样的归属问题：busybox/musl/四个 .ko/FishGuard-v8.so 目前指向实验暂存位
+#   .zwork/armmini/，随包前必须换成包内归属；FishGuard-v8.so 生产上应由宿主经 PUTSO 投递，
+#   **不该**烤进 initrd（本清单已刻意不含它）。
+dir bin
+dir dev
+dir lib
+dir system
+dir system/bin
+dir system/lib64
+dir tmp
+dir usr
+dir usr/guest
+file init .zwork/armmini/guest_tcp.sh 755
+file bin/busybox .zwork/armmini/fs/busybox 755
+link bin/sh /bin/busybox
+file lib/ld-musl-aarch64.so.1 .zwork/armmini/fs/ld-musl-aarch64.so.1 755
+link lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1
+dev dev/console 5 1 644
+file system/bin/linker64 JavaBridge/armlayer/runtime/sysroot/system/bin/linker64 755
+file system/lib64/libc++.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc++.so 644
+file system/lib64/libc.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libc.so 644
+file system/lib64/libdl.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libdl.so 644
+file system/lib64/liblog.so JavaBridge/armlayer/runtime/sysroot/system/lib64/liblog.so 644
+file system/lib64/libm.so JavaBridge/armlayer/runtime/sysroot/system/lib64/libm.so 644
+file usr/guest/jnihost_arm64 JavaBridge/armlayer/runtime/jnihost_arm64 755
+file usr/guest/probe.sh JavaBridge/armlayer/scripts/probe.sh 755
+file usr/guest/fixed.txt .zwork/armmini/fixed.txt 644
+dir lib/modules
+file lib/modules/virtio_mmio.ko .zwork/armmini/fs/mod/virtio_mmio.ko 644
+file lib/modules/virtio_net.ko .zwork/armmini/fs/mod/virtio_net.ko 644
+file usr/guest/rpc_tcp.sh .zwork/armmini/rpc_tcp.sh 755
+file lib/modules/failover.ko .zwork/armmini/fs/mod/failover.ko 644
+file lib/modules/net_failover.ko .zwork/armmini/fs/mod/net_failover.ko 644
