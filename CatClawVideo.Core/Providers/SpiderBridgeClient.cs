@@ -1632,6 +1632,28 @@ public static class SpiderBridgeClient
             var outJar = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(jarPath)}-{st.Length}-{st.LastWriteTimeUtc.Ticks:x}.jar");
             if (File.Exists(outJar) && new FileInfo(outJar).Length > 0) return outJar;
 
+            // 先把 classes.dex 解出来（见下面 dexPath 的注释：直接传 .jar 会丢中文/通配符类名的类）
+            var dexDir = Path.Combine(dir, "dex");
+            Directory.CreateDirectory(dexDir);
+            var dexPath = Path.Combine(dexDir, Path.GetFileNameWithoutExtension(jarPath) + ".dex");
+            try
+            {
+                using var zin = System.IO.Compression.ZipFile.OpenRead(jarPath);
+                var dexEntry = zin.Entries.FirstOrDefault(en =>
+                    en.FullName.Equals("classes.dex", StringComparison.OrdinalIgnoreCase))
+                    ?? zin.Entries.FirstOrDefault(en =>
+                        en.FullName.EndsWith(".dex", StringComparison.OrdinalIgnoreCase));
+                if (dexEntry is null) { Log?.Invoke("[bridge] jar 里没找到 .dex"); return jarPath; }
+                using (var es = dexEntry.Open())
+                using (var fs2 = File.Create(dexPath)) es.CopyTo(fs2);
+                Log?.Invoke($"[bridge] 已解出 {dexEntry.FullName}（{new FileInfo(dexPath).Length / 1024 / 1024} MB）");
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("[bridge] 解 dex 失败：" + ex.Message);
+                return jarPath;
+            }
+
             Log?.Invoke($"[bridge] jar 是 dex 载荷，转成 class jar（{Path.GetFileName(jarPath)}，首次约 1 分钟）…");
             var psi = new ProcessStartInfo(java)
             {
@@ -1644,7 +1666,13 @@ public static class SpiderBridgeClient
             psi.ArgumentList.Add("-f");
             psi.ArgumentList.Add("-o");
             psi.ArgumentList.Add(outJar);
-            psi.ArgumentList.Add(jarPath);
+            // ★★ 2026-11-20 根因修复：**必须把 classes.dex 单独解出来再喂给 dex2jar**。
+            //   直接传 .jar 时，dex2jar 走的是"遍历 jar 条目"那条路，会把**名字含非 BMP 字符的类**
+            //   （moyu.fucking.* 那 103 个，类名是 ۣۤ۟ۨ 之类的 UTF-8 通配符）静默丢掉。
+            //   实测对比：传 .jar → 1700 条、moyu=0；传解出来的 classes.dex → 1710 条、moyu=103。
+            //   少掉的正是壳的 VM，于是 FishCrypto.g() 里所有 moyu...n(...) 调用都 NoClassDefFoundError
+            //   被 catch 掉 → 恒定返回 "{}" → 37 个加密 ext 站点全部装不上。
+            psi.ArgumentList.Add(dexPath);
             using var proc = Process.Start(psi);
             if (proc is null) return jarPath;
             proc.OutputDataReceived += (_, __) => { };
@@ -1678,6 +1706,20 @@ public static class SpiderBridgeClient
     /// </summary>
     private static string InjectShimClasses(string jar)
     {
+        // ⚠ 必须串行：首页探测会并发十几路 load，全都走这里；
+        //   实测并发写同一 outJar 会抛 "Access to the path '...jars-shim' is denied"
+        //   （目录刚被别的线程建/删），于是注入静默失败 → 壳还在用原 FishNative → UnsatisfiedLinkError。
+        lock (ShimLock)
+        {
+            return InjectShimClassesCore(jar);
+        }
+    }
+
+    private static readonly object ShimLock = new();
+    private static int _shimSeq;
+
+    private static string InjectShimClassesCore(string jar)
+    {
         try
         {
             Log?.Invoke($"[bridge] InjectShim 入口 jar={jar}");
@@ -1690,22 +1732,64 @@ public static class SpiderBridgeClient
                 .Where(File.Exists).ToArray();
             if (classes.Length == 0) return jar;
 
-            var outJar = Path.Combine(AppPaths.DataRoot, "jars-shim", Path.GetFileName(jar));
+            // ★★ 2026-11-20：**绝不覆盖已有 jar**。
+            //   桥 JVM 用 URLClassLoader 打开过这个 jar 之后，Windows 上它就处于"只读共享"状态，
+            //   再 File.Create / File.Move 覆盖会得到 "Access to the path is denied"，
+            //   于是留下带重复条目的半成品（实测 3070 + 19007 两条 FishNative.class），
+            //   JVM 读到前一条 ⇒ 永远 UnsatisfiedLinkError。
+            //   改成**内容寻址**：文件名带上"源 jar 指纹 + 门面类指纹 + 逻辑版本"，只创建、不覆盖。
+            var shimTag = string.Concat(classes.Select(c =>
+            {
+                var fi0 = new FileInfo(c);
+                return fi0.Length.ToString("x") + fi0.LastWriteTimeUtc.Ticks.ToString("x");
+            }));
+            // 文件名再拼上**进程内唯一序号**：多进程（App 与本机测试）同时跑时，
+            // 单靠内容哈希仍会撞同一个文件，先创建者持有句柄、后来者 Access denied。
+            var outName = Path.GetFileNameWithoutExtension(jar) + "-shim"
+                        + Math.Abs(shimTag.GetHashCode()).ToString("x8")
+                        + "-" + Interlocked.Increment(ref _shimSeq).ToString("x4")
+                        + "-" + Environment.ProcessId.ToString("x")
+                        + ".jar";
+            var outJar = Path.Combine(AppPaths.DataRoot, "jars-shim", outName);
             Directory.CreateDirectory(Path.GetDirectoryName(outJar)!);
             if (File.Exists(outJar))
             {
-                var fi = new FileInfo(outJar);
-                var sj = new FileInfo(jar);
-                if (fi.LastWriteTimeUtc >= sj.LastWriteTimeUtc && fi.Length > 0) return outJar;
+                // 文件名已经编码了内容，存在即正确；只需确认它完整（防上一次写到一半崩溃）
+                if (ZipLooksComplete(outJar) && !HasDuplicateShimEntry(outJar)) return outJar;
+                // 损坏的缓存删不掉（可能被占用）也没关系：换个名字重建
+                try { File.Delete(outJar); } catch { }
+                outJar = Path.Combine(Path.GetDirectoryName(outJar)!,
+                    Path.GetFileNameWithoutExtension(outJar) + "-r" + Environment.TickCount64.ToString("x") + ".jar");
+                Log?.Invoke("[bridge] jars-shim 缓存不完整，改用新文件重建");
             }
+            // ⚠ 临时文件必须放**别的目录**：jars-shim\ 里有别的进程持有的 jar，
+            //   在该目录创建新文件会被拒（实测 "Access to the path '...part' is denied"，
+            //   即使目录本身可写、也没有同名文件）。先在同一磁盘的临时目录造好，再复制过去。
+            // ⚠ 临时目录的选择有讲究：本机（以及部分受限环境）对 %APPDATA% 下**新建子目录**
+            //   是拒的（实测 UnauthorizedAccessException，连 %TEMP% 也一样），
+            //   所以优先用"源 jar 所在盘"的临时目录，退回系统临时目录。
+            var tmpDir = Path.Combine(Path.GetDirectoryName(jar)!, ".tmp");
+            try { Directory.CreateDirectory(tmpDir); }
+            catch { tmpDir = Path.GetTempPath(); }
+            Directory.CreateDirectory(tmpDir);
+            var tmpJar = Path.Combine(tmpDir, Path.GetFileName(outJar) + ".part");
+            try { File.Delete(tmpJar); } catch { }
             using (var zout = new System.IO.Compression.ZipArchive(
-                       File.Create(outJar), System.IO.Compression.ZipArchiveMode.Create))
+                       File.Create(tmpJar), System.IO.Compression.ZipArchiveMode.Create))
             {
                 // ① 转换后的 class
+                //   ⚠ 必须**跳过稍后要覆盖的条目**（门面类 / assets）：ZipArchive 允许重名，
+                //   但重名会让 JVM 读到先写入的旧 FishNative（真壳那份 = 一调就 UnsatisfiedLinkError），
+                //   而且这里一旦抛异常会留下**半截 outJar 且被永久缓存**（实测 2 字节的 FishNative.class）。
+                var overrideNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var c0 in classes)
+                    overrideNames.Add("com/github/catvod/utils/" + Path.GetFileName(c0));
                 using (var zin = System.IO.Compression.ZipFile.OpenRead(jar))
                 {
                     foreach (var e in zin.Entries)
                     {
+                        if (overrideNames.Contains(e.FullName)) continue;
+                        if (e.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)) continue;
                         var target = zout.CreateEntry(e.FullName);
                         using var es = e.Open();
                         using var ts = target.Open();
@@ -1750,6 +1834,14 @@ public static class SpiderBridgeClient
                     }
                     if (have.Count > 0) Log?.Invoke($"[bridge] 已补回 assets/ {have.Count} 条（含 FishGuard so/md5）");
                 }
+            }
+            File.Copy(tmpJar, outJar, true);
+            try { File.Delete(tmpJar); } catch { }
+            if (!ZipLooksComplete(outJar) || HasDuplicateShimEntry(outJar))
+            {
+                Log?.Invoke("[bridge] ⚠ 注入后的 jar 仍不完整");
+                try { File.Delete(outJar); } catch { }
+                return jar;
             }
             Log?.Invoke($"[bridge] 已注入 ARM 门面类 → {Path.GetFileName(outJar)}");
             return outJar;
@@ -1798,6 +1890,40 @@ public static class SpiderBridgeClient
 
     /// <summary>最近一次下载的原始 jar（dex2jar 会丢掉 assets/，注入时要回去取）。</summary>
     private static string? _lastHttpJar;
+
+    /// <summary>jar 是否可完整读出（用来识别"写到一半被打断"的缓存）。</summary>
+    /// <summary>门面类是否在 jar 里出现了多次（重复条目会让 JVM 读到错的那份）。</summary>
+    private static bool HasDuplicateShimEntry(string jar)
+    {
+        try
+        {
+            using var z = System.IO.Compression.ZipFile.OpenRead(jar);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in z.Entries)
+            {
+                if (!e.FullName.Contains("catvod/utils/")) continue;
+                if (!seen.Add(e.FullName)) return true;
+            }
+            return false;
+        }
+        catch { return true; }
+    }
+
+    private static bool ZipLooksComplete(string jar)
+    {
+        try
+        {
+            using var z = System.IO.Compression.ZipFile.OpenRead(jar);
+            foreach (var e in z.Entries)
+            {
+                using var s = e.Open();
+                var buf = new byte[8192];
+                while (s.Read(buf, 0, buf.Length) > 0) { }
+            }
+            return z.Entries.Count > 100;
+        }
+        catch { return false; }
+    }
 
     private static bool HasEntry(string jar, string suffix)
     {

@@ -180,6 +180,13 @@ public final class FishNative {
             }
         }
         ensure();
+        // 2026-11-20 诊断：把每次 native 调用打到 stderr，用来回答
+        // "g() 到底走不走 native"（不走 ⇒ 解密逻辑在 VM 里，走了 ⇒ 问题在 so）。
+        if ("1".equals(System.getProperty("armlayer.calllog"))) {
+            StringBuilder lg = new StringBuilder("[native] CALL ").append(method);
+            for (String s0 : hexArgs) lg.append(' ').append(s0 == null ? "" : (s0.length() > 40 ? s0.substring(0, 40) + "…" : s0));
+            System.err.println(lg);
+        }
         try {
             StringBuilder sb = new StringBuilder("CALL ").append(method);
             for (String a : hexArgs) sb.append(' ').append(a == null ? "" : a);

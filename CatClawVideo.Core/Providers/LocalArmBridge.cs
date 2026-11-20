@@ -154,7 +154,11 @@ public static class LocalArmBridge
             };
             psi.ArgumentList.Add("-Dcatclaw.build=" + BuildToken(jar));
             psi.ArgumentList.Add("-Dcatclaw.loadlog=1");
-            psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1");
+            // 2026-11-20：FishCrypto.a 是加密 ext 的总开关。新包里它在 <clinit> 被写成常量 false
+            //   （iconst_0 → putstatic a），真实赋值藏在 VM 状态机里；不置真则 g() 恒定返回 "{}"，
+            //   37 个加密 ext 站点全部装不上（实测：置真后 g() 会真正去调 native 做解密）。
+            psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1," +
+                                 "com.github.catvod.spider.FishCrypto#a=1");
             // 2026-11-20：补 FishCrypto#i —— 它是**加密 ext 的总闸**。反编译 InitOrigin.l()：
             //   FishCrypto.i(1, <运行时拼出的字符串>) ; ifne 143  (true=就绪  false=打 boot guard pending)
             //   不加这条，g() 恒定返回 {}，37 个加密 ext 站点全部装不上。

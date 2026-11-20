@@ -32,6 +32,9 @@ public class SleepPatchingLoader extends URLClassLoader {
                 try (InputStream in = jar.getInputStream(entry)) {
                     raw = in.readAllBytes();
                 }
+                if ("1".equals(System.getProperty("catclaw.loadlog2"))) {
+                    System.err.println("[cls] findClass " + name);
+                }
                 byte[] patched = SleepPatcher.patch(raw);
                 // 把壳的"就绪判定"钉成常量（排障开关，-Dcatclaw.gates=）
                 if (GatePatcher.enabled() && GatePatcher.wants(name)) patched = GatePatcher.patch(patched);
@@ -40,6 +43,8 @@ public class SleepPatchingLoader extends URLClassLoader {
                 // 排障插桩（默认关闭，-Dcatclaw.trace.prefix=xxx 打开）
                 if (TracePatcher.enabled() && name.startsWith(System.getProperty("catclaw.trace.prefix", "\u0000")))
                     patched = TracePatcher.patch(patched);
+                // VM 分派追踪（-Dcatclaw.vmtrace=1）：给 moyu.fucking.* 的 n(...) 加包装
+                if (VmTracer.wants(name)) patched = VmTracer.patch(patched, name);
                 return defineClass(name, patched, 0, patched.length);
             } catch (IOException ignored) {
                 // 换下一个 URL 再找
