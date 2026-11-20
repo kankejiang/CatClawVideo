@@ -5379,3 +5379,59 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 | 让 `g()` 返回明文 | ❌ **仍未做到** |
 
 **诚实结论**：37 个加密 ext 站点仍然不可用。`i` 是真实的一环，但不是最后一环。
+
+## 一百三十五、加密 ext 的完整链路已摸清（2026-11-20）
+
+### 一句话结论
+
+**`g()` 的解密必须经过 native（`FishNative.checkAlive()` 等）；而这批 native 要等
+`InitOrigin.h(soPath)` 成功加载 `.so` 之后才存在。** 卡点在 `soPath` 为空。
+
+### 决定性证据（纯 JVM 最小复现，无桥无插桩）
+
+    a = true                        // 手工置真 FishCrypto.a
+    b = [empty so path]             // ★ 壳自己记的失败原因
+    g() 抛: UnsatisfiedLinkError: 'void com.github.catvod.utils.FishNative.checkAlive()'
+       at FishNative.checkAlive(Native Method)     ← 真实的 native 入口
+       at np.protect.????.n(Unknown Source)        ← VM 分派
+
+**所以之前的"g() 一次 native 都不调"是错的** —— 那是因为 `a=false` 时它连分支都进不去；
+置真之后它立刻去调 native 了。
+
+### `InitOrigin.h(String soPath)` 的完整逻辑（反编译）
+
+    33: aload_0                                  // soPath
+    34: ifnull  91                               // null → 失败分支
+    37: soPath.isEmpty()
+    43: ifeq    49                               // 非空 → 真正加载
+    46: goto    91                               // 空 → 失败分支
+    49: ldc_w #268 ; putstatic FishCrypto.b        // b = 常量（失败时的说明文字）
+    55: aload_0
+    56: FishNative.loadAndRegister(soPath)        // ★ 真加载
+    59: iconst_1 ; putstatic FishCrypto.a          // ★ a = true
+    ...
+    91: b = <拼出的失败文案>
+        → onSoLoadFailed(msg)
+
+**实测 `b=[empty so path]` 且 `a=true`** —— 说明 `loadAndRegister` 被调用过，
+但我们的 shim 里 `ensureSystem()` **一次都没被调用**（日志里没有任何 `[armlayer]` 行），
+说明 `loadAndRegister` 的入参就是空串。
+
+### 本轮修掉的真 bug（都已提交）
+
+| # | Bug | 症状 | 修法 |
+| --- | --- | --- | --- |
+| 1 | `FishCrypto.a` 在新包 `<clinit>` 被硬编码为 `false`（`iconst_0`→`putstatic`） | `g()` 恒定 `{}` | `-Dcatclaw.setfields=...FishCrypto#a=1` |
+| 2 | 真正的守卫是 `FishCrypto.i(I,String)`（`InitOrigin.l()` 里判定） | `boot guard pending` | gate 列表补 `FishCrypto#i` |
+| 3 | `InjectShimClasses` 并发写 + 覆盖 JVM 已占用的 jar | jar 里出现**两条** `FishNative.class`（3070 真壳 + 19007 门面），JVM 读前者 → `UnsatisfiedLinkError` | 内容寻址文件名 + 永不覆盖 + 查重判据 |
+| 4 | dex2jar 直接吃 `.jar` 会丢类名含非 BMP 字符的类 | 旧包 moyu 类全丢 | 先解出 `classes.dex` 再转 |
+
+### 现在的真实状态
+
+    a=1 + gates 全开 → InitOrigin 不再 pending
+    → g() 进入真实分支 → 调 FishNative.checkAlive()
+    → 但 soPath 为空 ⇒ .so 没加载 ⇒ UnsatisfiedLinkError ⇒ 加密 ext 仍失败
+    → 错误表现从 'requires only php and site' 变成 'JSONException'（说明确实走得更远了）
+
+**37 个加密 ext 站点仍不可用。** 下一步要解决的是「谁给 `InitOrigin.h` 传 soPath」——
+需要找 `onSoLoadFailed` 的上游调用者（不在 jar 内，可能是反射或壳的另一个入口）。

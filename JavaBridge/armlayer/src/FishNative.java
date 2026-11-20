@@ -48,10 +48,12 @@ public final class FishNative {
 
     /** 与原生 System.load 同语义：登记 so 路径（真正启动推迟到第一次调用）。 */
     public static synchronized void load(String path) {
+        System.err.println("[armlayer] ★ load 被调用 path=[" + path + "]");
         soPath = path;
     }
 
     public static synchronized void loadAndRegister(String path) {
+        System.err.println("[armlayer] ★ loadAndRegister 被调用 path=[" + path + "]");
         soPath = path;
         // ★ 绝不能抛：壳的 InitOrigin.h 是
         //     FishNative.loadAndRegister(path); FishCrypto.a = true;
@@ -223,6 +225,9 @@ public final class FishNative {
      *      早于连接写出的行会丢，所以必须先连再等。
      */
     private static void ensureSystem() {
+        System.err.println("[armlayer] ★★ ensureSystem 进入 started=" + started
+            + " qemuSystem=" + qemuSystemPath + " kernel=" + kernelPath + " initrd=" + initrdPath);
+        System.err.flush();
         if (started) return;
         try {
             int port = pickFreePort();
