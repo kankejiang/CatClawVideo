@@ -1362,10 +1362,50 @@ public class Server {
             //   永远执行不到 —— 实测标记行一条都没打出来。
             try {
                 Class<?> fnEarly = Class.forName("com.github.catvod.utils.FishNative", true, loader);
-                fnEarly.getMethod("loadAndRegister", String.class).invoke(null, "");
-                System.err.println("[srv] ★ 已在 init 之前主动调用 FishNative.loadAndRegister");
+                // ① 先让门面把 so 从 assets 提取出来（返回真实路径）
+                Object soPath = null;
+                try {
+                    java.lang.reflect.Method rp = fnEarly.getDeclaredMethod("resolveSoPath");
+                    rp.setAccessible(true);
+                    soPath = rp.invoke(null);
+                } catch (Throwable ignored) { }
+                String soReal = soPath == null ? "" : String.valueOf(soPath);
+                System.err.println("[srv] ★ 提取到的 so 路径 = [" + soReal + "]");
+                // ② 交给壳自己的 InitOrigin.h(path)：**只有 path 非空**它才会
+                //    FishNative.loadAndRegister(path) + FishCrypto.a = true。
+                //    壳内部调用时传的是空串（b="empty so path"），所以 a 永远是 false，
+                //    而 FishCrypto.g() 在 a==false 时直接返回 "{}" —— 这就是加密 ext 全废的根因。
+                int hOk = 0;
+                for (String cn : new String[]{
+                        "com.github.catvod.spider.InitOrigin",
+                        "com.github.catvod.spider.merge.InitOrigin"}) {
+                    try {
+                        Class<?> io = Class.forName(cn, true, loader);
+                        java.lang.reflect.Method h = io.getDeclaredMethod("h", String.class);
+                        h.setAccessible(true);
+                        h.invoke(null, soReal.isEmpty() ? "" : soReal);
+                        hOk++;
+                        System.err.println("[srv] ★ 已调用 " + cn + ".h(soPath)");
+                    } catch (Throwable t) {
+                        System.err.println("[srv] " + cn + ".h 失败: " + t);
+                    }
+                }
+                // ③ 兜底：h() 不可用时直接 loadAndRegister
+                if (hOk == 0) {
+                    fnEarly.getMethod("loadAndRegister", String.class).invoke(null, "");
+                    System.err.println("[srv] ★ 已在 init 之前主动调用 FishNative.loadAndRegister（兜底）");
+                }
+                // ④ 报告 FishCrypto.a 的实际值（决定性判据）
+                try {
+                    Class<?> fc0 = Class.forName("com.github.catvod.spider.FishCrypto", true, loader);
+                    java.lang.reflect.Field fa = fc0.getDeclaredField("a");
+                    fa.setAccessible(true);
+                    java.lang.reflect.Field fb = fc0.getDeclaredField("b");
+                    fb.setAccessible(true);
+                    System.err.println("[srv] ★★ FishCrypto.a=" + fa.get(null) + "  b=[" + fb.get(null) + "]");
+                } catch (Throwable ignored) { }
             } catch (Throwable t) {
-                System.err.println("[srv] ★ 主动调 loadAndRegister 失败: " + t);
+                System.err.println("[srv] ★ 主动引导 ARM 层失败: " + t);
             }
 
             // ⚠⚠ 必须在**实例化之前**注入 TVBox 公共类的 Context/Application。

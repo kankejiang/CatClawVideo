@@ -5485,3 +5485,63 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
     （即使我们把 a 置真、b 清空、ARM 层跑起来，VM 内部状态仍不满足）
 
 **结论：还差「让壳自己认为 so 加载成功」这一步。** 需要让 InitOrigin.h() 收到非空 soPath。
+
+## 一百三十七、把 so 路径补上之后：a=true、b=空、44 native 就绪（第 3 轮）
+
+### 突破：调用壳自己的 `InitOrigin.h(真实soPath)`
+
+上一轮的结论是「壳从不调 loadAndRegister，soPath 恒为空」。这一轮找到了根因和修法：
+
+**`InitOrigin.l()` 的真实逻辑（反编译）**：
+
+    24: getstatic FishCrypto.a
+    29: ifne 35          // a==false → 直接到 294 返回，什么都不做
+    32: goto 294
+    35: FishNative.nKilled()      // 需要 native！
+    38: ifeq 52
+    52: FishCrypto.i(1, <拼的字符串>)   // 守卫
+    70: ifne 143         // true → 就绪
+
+而 `a` 只由 `InitOrigin.h(soPath)` 在**成功分支**（path 非空）里置 true。
+壳内部调用传的是空串 ⇒ `a` 永远 false ⇒ `l()` 空转，`FishCrypto.g()` 在 a==false 时直接返回 `{}`。
+
+**修法：桥在 `spider.init()` 之前自己调 `InitOrigin.h(真实 so 路径)`**：
+
+    ① 门面 resolveSoPath() 从 assets 提取 FishGuard-v8.so → 临时文件
+    ② 把这个真实路径交给 InitOrigin.h()（而不是空串）
+    ③ 兜底：h() 不可用时直接 loadAndRegister
+
+### 实测：条件全部满足
+
+    resolveSoPath -> [C:\...\Temp\fishguard-1593040676.so]
+    [armlayer] loadAndRegister 被调用 path=[C:\...\fishguard-...so]   ← 不再是空串
+    [armlayer] ★★ ensureSystem 进入 started=false
+    [armlayer] qemu-system-aarch64 启动 → 串口已连上 :27411
+    [armlayer] READY 行 = READY methods=44                            ← 44 native
+    a=true  b=[]                                                       ← ★ 壳认为 so 加载成功！
+
+**这是三步里最大的进展：`a` 真的变成 true 了，`b` 也变成空串。**
+
+### 但 g() 仍返回 {}
+
+追踪 `g()` 里的 VM 分派：
+
+    g() 第一个分派: n(46732, null, [ext]) -> **false**   （存入局部变量 4）
+    但局部变量 4 在后面 142/281/405/1380 处被重新赋值，所以不是终局
+    最终返回值来自**局部变量 5** = n(83484, null, [short[], 191, 字段^58, 3075]) 的结果
+    单独试 id=83484 → 无返回值（需要前置的 VM 状态）
+
+### 排除掉的错误假设（记下来免得重犯）
+
+| 假设 | 实测 |
+| --- | --- |
+| zip 里 `L.class`/`l.class` 大小写冲突会让 JVM 丢类 | **不成立**：JVM 的 ZipFile.getEntry 按名字精确匹配，`forName` 两个都能加载 |
+| 解压到文件系统会丢类 | 成立但**与我们无关**：jar 一直由 JVM 直接读，从不解压 |
+| `merge/u/L.class` 只有 2 字节 | **是我 PowerShell 提取代码的测量 bug**，实际 1252 B |
+
+### 现在的状态
+
+    a=true  b=空  ARM 44 native 就绪  ← 壳的就绪标志已满足
+    g() 仍返回 {}                     ← 卡在 VM 内部状态（n(83484) 那一步）
+
+**37 个加密 ext 站点仍不可用，但前置条件全部打通了。** 下一步要解决 `n(83484)` 需要的前置状态。
