@@ -247,6 +247,7 @@ public final class FishNative {
             for (String s0 : hexArgs) lg.append(' ').append(s0 == null ? "" : (s0.length() > 40 ? s0.substring(0, 40) + "…" : s0));
             System.err.println(lg);
         }
+        String value = null;
         try {
             StringBuilder sb = new StringBuilder("CALL ").append(method);
             for (String a : hexArgs) sb.append(' ').append(a == null ? "" : a);
@@ -263,9 +264,14 @@ public final class FishNative {
                 }
                 if (line.equals("BEGIN")) continue;
                 if (line.equals("END")) break;
-                return line;
+                // ★★ 2026-11-21 修：**不能在这里 return** —— 会跳过后面的 END，
+                //   END 留在缓冲区里，下一次调用就先读到它，后半段被当返回值 ⇒ **协议错位**。
+                //   实测症状极具误导性：连调 spVer() 得到 20261109/0/20261109/0…（交替对错），
+                //   defCfg() 永远 null —— 看起来像"so 没初始化"，其实是响应串位。
+                if (value == null) value = line;
+                continue;
             }
-            return "";
+            return value == null ? "" : value;
         } catch (Exception e) {
             throw new IllegalStateException("armlayer 调用失败 " + method + ": " + e, e);
         }

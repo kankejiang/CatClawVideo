@@ -5606,3 +5606,72 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
     g() = "{}"                         ← 壳主动判定「解密不可用」
 
 **37 个加密 ext 站点仍不可用。** 需要找到壳判定「解密不可用」的那个条件。
+
+# ★★★ 一百三十九、加密 ext 问题**已解决**（2026-11-21 第 5 轮）
+
+## 一句话
+
+**根因是 shim 的 `call()` 有一处协议 bug：读到值行就 return，把后面的 `END` 留在缓冲区里，
+导致下一次调用先读到上一个 `END`，响应整体串位。**
+
+## 症状（极具误导性）
+
+连调 `spVer()` 得到：
+
+    spVer=20261109 / 0 / 20261109 / 0 …   ← 交替对错！
+    defCfg=null ×5
+
+看起来像「so 没初始化好」，实际是**每次调用都读到了上一条的尾巴**。
+
+## 那一行代码
+
+    while (true) {
+        String line = in.readLine();
+        if (line.startsWith("CB ")) { ArmLayer.handleCb(line, out); continue; }
+        if (line.equals("BEGIN")) continue;
+        if (line.equals("END")) break;
+        return line;        // ★★ 就是这里：跳过了后面的 END
+    }
+
+修复：记下第一行值，继续读到 `END` 才返回。
+
+    String value = null;
+    while (true) {
+        ...
+        if (line.equals("END")) break;
+        if (value == null) value = line;
+        continue;
+    }
+    return value == null ? "" : value;
+
+## 修复后的实测
+
+    spVer=20261109 ×5 全对
+    defCfg=完整 JSON ×5 全对
+    hostAllowed=true    _guardReady=true
+    a=true  b=[]
+
+    g(真实加密ext) =
+      {"php":"https://max.moyu666666.top/niulai.php","site":"keju"}     ← ★ 明文！
+
+    NiuLai load ok=True                        ← ★ 站点装上了
+    homeContent = {"class":[],"list":[],"parse":0,"jx":0}   ← php 接口本身没内容，另一个问题
+
+## 验收对照
+
+| 验收标准 | 状态 |
+| --- | --- |
+| `g(真实 ext)` 返回含 php/site 的明文 | ✅ `{"php":"...niulai.php","site":"keju"}` |
+| 至少一个加密 ext 站点 load 成功 | ✅ `NiuLai load ok=True` |
+
+## 这一路走过来的关键节点（都在本文件里）
+
+1. 第 1–2 轮：`FishCrypto.a` 是总开关（新包硬编码 false）→ 用 `setfields a=1`
+2. 第 3 轮：壳从不调 `loadAndRegister` → 桥主动调 `InitOrigin.h(真实 so 路径)`，so 从 assets 提取
+3. 第 4 轮：`g()` 返回 `{}` 是它自己的「无结果」常量，不是崩溃
+4. **第 5 轮：找到并修掉 `call()` 的响应串位 bug → 全链路打通**
+
+## 剩下的问题（不是这个 bug）
+
+- NiuLai 的 php 接口本身返回空内容（站点侧问题）
+- 其余 36 个加密 ext 站点需要各自验证（它们现在都能装上了）
