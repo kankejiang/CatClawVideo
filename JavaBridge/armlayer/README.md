@@ -5263,3 +5263,61 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 1. 端口竞争收尾：启动前先探测“监听中但未应答”，绝不再起第二个 java；失败要报出占用者
 2. 用强制干净口跑一次，确认日志出现 `转换完成 → xxx.jar` 与 `已装载`
 3. 再启动界面确认首页出数据（截图为准）
+
+## 一百三十三、system 传输全链路打通（2026-11-20）
+
+### 结论
+
+轻量层在 **Windows 原生 qemu-system-aarch64 + mini guest** 上跑通了
+**首页 → 分类 → 详情 → 播放**，全程 **零 WSL、零模拟器**。
+
+    实测（应用自己的桥，system 传输）：
+    load: True
+    home:     9539 B   分类: 1
+    category: 6315 B   影片: 6259.html
+    detail:    772 B   线路: 线路1
+    player:    505 B   url: https://hhjx.hhplayer.com/?url=8EF5DD07…
+
+    进程采样：
+    qemu-system-aarch64=True   wsl=False   emulator=False
+    [armlayer] 串口已连上 :27411
+    [armlayer] READY 行 = READY methods=44
+
+### 冷启时间
+
+    应用启动 → QEMU 起来   ：10.2 s
+    应用启动 → 首屏出数据 ：10.4 s
+
+（对照：模拟器方案冷启约 70 s。）
+
+### 这一轮打通的五个断点（每个都是实测，之前全部卡住）
+
+| # | 现象 | 根因 | 修法 |
+| --- | --- | --- | --- |
+| 1 | 日志说走 system 传输，但没有 QEMU 进程 | 运行时路径少了 `runtime/` 一层，且被 `ToWslPath` 转成 `/mnt/d/…`（Windows 程序读不了） | 新增 `ArmRuntimeWin()`，返回原生 Windows 路径 |
+| 2 | QEMU 秒退 rc=1，串口一个字节都没有 | `-machine virt` 默认建 virtio-net，要 `share/efi-virtio.rom`，随包只有 x86 那套 | 加 `-nic none`（本来也不用网卡） |
+| 3 | QEMU 秒退 rc=-1073741515 | 依赖 DLL 在 `QemuGuest\`，不在 exe 同目录 | 把 `QemuGuest` 塞进子进程 PATH |
+| 4 | shim 从未被调用 | 装的是**原始 jar**，里面没有我们的 `FishNative`/`ArmLayer` | `InjectShimClasses()` 把门面类注入转换后的 jar |
+| 5 | 注入后仍不生效，日志 `[FishSoLoader] missing md5 meta: arm64-v8a` | dex2jar 只输出 `.class`，**把 `assets/` 丢了**（FishGuard-v7/v8.so + md5）；壳找不到 so 就不加载 native | 从原始 jar 补回 `assets/` |
+
+另外三个工程问题：
+
+- jar 的 **HTTP 地址**要本地化（`LocalizeJarAsync`）——原来直接当文件路径用
+- `vendor/dex2jar` 要随包（不在随包目录时转换静默失败）
+- 启动锁会让并发调用**排队等超时**；改成"正在启动中就放行"（`_starting`），
+  否则首页探测十几个站全堵在锁上，25 秒预算一到就整层判不可用、回落模拟器
+
+### 关键证据：shim jar 的构成
+
+    shim jar: 5 MB | 条目=1705 | assets=3 | class=1626
+      assets/FishGuard-v7.so
+      assets/FishGuard-v8.so
+      assets/FishGuard.md5
+
+**`assets=3` 是首页能出数据的根本原因** —— 少了它，壳连 native 都不加载。
+
+### 仍然存在的限制
+
+1. 加密 ext 的 37 个站点仍不可用（`extDe` 返回 NULL，见第 63/207 节穷举）
+2. 首次启动要跑 dex2jar 转换（11 MB dex，约 1 分钟），之后走缓存
+3. 详情/播放是在**健康源（pg.jar 的 Dm84）**上验的；本订阅的站点大面积失效（第 182–183 节）
