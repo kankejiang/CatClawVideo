@@ -5321,3 +5321,61 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 1. 加密 ext 的 37 个站点仍不可用（`extDe` 返回 NULL，见第 63/207 节穷举）
 2. 首次启动要跑 dex2jar 转换（11 MB dex，约 1 分钟），之后走缓存
 3. 详情/播放是在**健康源（pg.jar 的 Dm84）**上验的；本订阅的站点大面积失效（第 182–183 节）
+
+## 一百三十四、加密 ext：找到了总闸 `FishCrypto.i`，但还不够（2026-11-20）
+
+### 新发现：`InitOrigin.l()` 里的守卫判定
+
+反编译 `com.github.catvod.spider.InitOrigin.l()`（它才是打 "boot guard pending" 的地方）：
+
+    52: iconst_1
+    53: getstatic  short[]              // 壳的字符串常量表
+    56: sipush 702 ; bipush 8 ; sipush 618
+    64: invokestatic merge/b0/…:([SIII)Ljava/lang/String;   // 运行时拼出一个字符串
+    67: invokestatic FishCrypto.i:(ILjava/lang/String;)Z     // ★ 守卫判定
+    70: ifne 143      // true → 直接跳去就绪分支
+    73: getstatic j:Z … SpiderDebug.log(…)  // false → 打 "boot guard pending"
+
+**我们原来的 gate 列表里没有 `i`** —— 补上之后：
+
+    [gates] 钉住判定 com.github.catvod.spider.FishCrypto.i(ILjava/lang/String;)Z → 常量返回
+    （"boot guard pending" 日志消失）
+
+这说明 `i` 确实是这道闸，而且 `GatePatcher` 对两参方法也能正确钉住。
+
+### 但加密 ext 仍然装不上
+
+    补 i 之后：load NiuLai → IOException: NiuLai ext requires only php and site
+    FishCrypto.g(真密文) → {}
+    FishNative.extDe(真密文) → null
+
+反编译 `NiuLai.init` 看清了它的判据：
+
+    35: FishCrypto.g(ext)                          // ① 先解密
+    45: if (!TextUtils.isEmpty(g)) ext = g.trim()   // ② 非空才采用
+    57: JSONObject o = r(ext)                      // ③ 解析
+    63: o.getString(<拼出的 "php">)                // ④
+    84: o.getString(<拼出的 "site">)               // ⑤
+
+所以 "requires only php and site" = **`g()` 返回空，它退回拿密文当 JSON 解析**，
+自然没有 php/site 两个键。**卡点就在 `g()` 本身**。
+
+### `g()` 的结构（已摸清但不划算继续硬啃）
+
+- 136 个立即数的状态机，**方法体内零字符串常量**（全部由 VM 运行时拼出）
+- 开头 `n(80169, null, [ext]) → Boolean` 存局部变量 4（第一道分支）
+- 接着 `n(71502, null, [short[], 191, 字段^562, 956]) → String` 存局部变量 5（解密结果）
+- 之后按状态机走 2000+ 字节码
+
+静态还原这张 VM 字符串表要逐条还原 101 个类 × 三段分派 —— 研究级工作量。
+
+### 本轮实际交付
+
+| 项 | 状态 |
+| --- | --- |
+| 找到并钉住真正的守卫 `FishCrypto.i` | ✅（`boot guard pending` 消失） |
+| 摸清 `NiuLai` 的 ext 判据（g 为空就退回密文） | ✅ |
+| 摸清 `g()` 的入口结构（两个 VM 分派点） | ✅ |
+| 让 `g()` 返回明文 | ❌ **仍未做到** |
+
+**诚实结论**：37 个加密 ext 站点仍然不可用。`i` 是真实的一环，但不是最后一环。
