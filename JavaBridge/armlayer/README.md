@@ -5435,3 +5435,53 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
 
 **37 个加密 ext 站点仍不可用。** 下一步要解决的是「谁给 `InitOrigin.h` 传 soPath」——
 需要找 `onSoLoadFailed` 的上游调用者（不在 jar 内，可能是反射或壳的另一个入口）。
+
+## 一百三十六、ARM 层与 so 提取全部打通（2026-11-20 第 2 轮）
+
+### 修掉的关键断点：壳从不调用 FishNative.loadAndRegister
+
+反编译 InitOrigin.h(String soPath) 后发现：路径为空时它走失败分支
+（b=empty so path → onSoLoadFailed），于是：
+
+- ARM 层永远不启动
+- 44 个 native 全缺失
+- 加密 ext 的 g() 里凡是调 native 的地方直接 UnsatisfiedLinkError
+
+**修法两步：**
+
+1. **桥主动补这一步**：在 spider.init() **之前**调 FishNative.loadAndRegister(空串)。
+   位置很关键：原来放在 shellBootJre 之后，那里 init() 已经抛异常退出了，
+   标记行一条都打不出来（实测排查了整整一轮才定位）。
+2. **门面自己从 assets 提取 so**（新增 resolveSoPath()）：壳不给路径就自己取 ——
+   读 AssetManager.getSourceJar() 的 assets/FishGuard-v8.so 落到临时目录再交给 jnihost。
+
+### 实测证据（真实 App 进程内）
+
+    [arm] [armlayer] loadAndRegister 被调用 path=[]
+    [arm] [armlayer] 已从 assets 提取 assets/FishGuard-v8.so -> fishguard-1593040676.so（698432 B）
+    [arm] [armlayer] ensureSystem 进入 started=false
+    [arm] [armlayer] 启动 qemu-system-aarch64.exe -machine virt ...
+    [arm] [armlayer] 串口已连上 :27411
+    [arm] [armlayer] READY 行 = READY methods=44        <- 44 个 native 就绪
+    [home] 首载 site=设置中心 分类=16 耗时=9398ms         <- 首屏不受影响
+
+    进程采样：qemu-system-aarch64=True；so 落盘 698432 B
+
+### 但仍然没解出明文（诚实记录）
+
+纯 JVM 最小复现（ARM 已就绪、a 手动置真）：
+
+    ARM 就绪后: a=false  b=[empty so path]     <- 关键：a 仍是 false
+    a 手动置真、b 清空后: g() = [{}]  len=2      <- 仍返回 {}
+
+**a 在 loadAndRegister 之后仍是 false** —— 说明 InitOrigin.h() 的成功分支
+（putstatic a = true）根本没走过。壳判定的不是这个字段，而是 **VM 内部状态**。
+
+### 现在的完整因果链
+
+    InitOrigin.h(soPath=空) -> onSoLoadFailed -> FishCrypto.b=empty so path
+      -> 壳的 VM 里 宿主未就绪
+      -> g() 读该状态 -> 直接返回 {}（连 native 都不试）
+    （即使我们把 a 置真、b 清空、ARM 层跑起来，VM 内部状态仍不满足）
+
+**结论：还差「让壳自己认为 so 加载成功」这一步。** 需要让 InitOrigin.h() 收到非空 soPath。

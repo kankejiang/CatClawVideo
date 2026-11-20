@@ -1354,6 +1354,20 @@ public class Server {
             // 先于实例化把壳的静态标志位钉住（壳在 <clinit>/构造里就会读它们）
             applyFieldOverrides(loader);
 
+            // ★★ 2026-11-20：**必须在 spider.init() 之前**把 ARM native 准备好。
+            //   壳自己从不调用 FishNative.loadAndRegister（实测 InitOrigin.h 走 path 为空的失败分支，
+            //   b="empty so path"），于是 native 全缺失；而加密 ext 站的 init() 里就会调
+            //   FishCrypto.g() → native → UnsatisfiedLinkError。
+            //   注意：这段原来放在 shellBootJre 之后（L1429），那时 init() 已经抛异常退出了，
+            //   永远执行不到 —— 实测标记行一条都没打出来。
+            try {
+                Class<?> fnEarly = Class.forName("com.github.catvod.utils.FishNative", true, loader);
+                fnEarly.getMethod("loadAndRegister", String.class).invoke(null, "");
+                System.err.println("[srv] ★ 已在 init 之前主动调用 FishNative.loadAndRegister");
+            } catch (Throwable t) {
+                System.err.println("[srv] ★ 主动调 loadAndRegister 失败: " + t);
+            }
+
             // ⚠⚠ 必须在**实例化之前**注入 TVBox 公共类的 Context/Application。
             //   实测 2026-09-16：csp_S_zpsGuard（JPan/ZPan 等一批站点）的构造函数与 init(ext)
             //   里就会调 InitOrigin.context().getSharedPreferences(...)；晚注入（原来放在本方法末尾）
@@ -1426,7 +1440,9 @@ public class Server {
             // ★ 复刻真机的引导：Init.init(Context) / replaceCloudDiskNames / startGoProxy(Context)
             //   真机 Platforms/Android/DexSpiderRuntime ③ 里对这个壳（无 DexNative 的保护壳）
             //   调的就是这几个；桌面 JRE 路径以前从来没走过，所以壳一直处于 boot guard pending。
+            System.err.println("[srv] ★ 即将 shellBootJre");
             shellBootJre(loader, appContext, realJar);
+            System.err.println("[srv] ★ shellBootJre 返回，准备 loadAndRegister");
             staticCalls(loader);
             classInfo(loader);
             staticCall1(loader);

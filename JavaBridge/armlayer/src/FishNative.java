@@ -65,8 +65,66 @@ public final class FishNative {
         }
     }
 
+    /**
+     * 2026-11-20：壳传给 loadAndRegister 的 so 路径**可能是空的** ——
+     * 实测新包走的是 InitOrigin.h() 的失败分支（b="empty so path"），
+     * 于是 jnihost 收到空路径、根本没有 so 可 dlopen，所有 native 都不存在，
+     * 加密 ext 的 g() 恒定失败（UnsatisfiedLinkError: FishNative.checkAlive）。
+     *
+     * p>壳自己会从 assets/ 读 FishGuard.md5 + FishGuard-v8.so（真机上 assets 来自 APK）。
+     * 我们已经有 {@code android.content.res.AssetManager.setSourceJar(当前订阅 jar)}，
+     * 所以这里**自己把 so 取出来落到磁盘**再交给 jnihost，不依赖壳是否传了路径。</p>
+     */
+    private static String resolveSoPath() {
+        if (soPath != null && !soPath.trim().isEmpty()) return soPath;
+        // 已经提过一次就直接复用
+        String cached = System.getProperty("armlayer.soResolved", "");
+        if (!cached.isEmpty() && new java.io.File(cached).isFile()) return cached;
+        try {
+            String jar = android.content.res.AssetManager.getSourceJar();
+            if (jar == null || !new java.io.File(jar).isFile()) {
+                System.err.println("[armlayer] ⚠ 无法取得 so：asset 源为空");
+                return null;
+            }
+            java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar);
+            try {
+                // 和壳一样：先读 md5 清单，再按 ABI 取 so
+                String soEntry = null;
+                for (String cand : new String[]{
+                        "assets/FishGuard-v8.so", "assets/FishGuard-v7.so"}) {
+                    if (z.getEntry(cand) != null) { soEntry = cand; break; }
+                }
+                if (soEntry == null) {
+                    System.err.println("[armlayer] ⚠ jar 里没有 FishGuard so：" + jar);
+                    return null;
+                }
+                java.io.File out = new java.io.File(System.getProperty("java.io.tmpdir"),
+                        "fishguard-" + Math.abs((jar + soEntry).hashCode()) + ".so");
+                if (!out.isFile() || out.length() == 0) {
+                    java.io.InputStream in = z.getInputStream(z.getEntry(soEntry));
+                    try (java.io.OutputStream os = new java.io.FileOutputStream(out)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                    }
+                    in.close();
+                    System.err.println("[armlayer] 已从 assets 提取 " + soEntry
+                            + " → " + out.getAbsolutePath() + "（" + out.length() + " B）");
+                }
+                System.setProperty("armlayer.soResolved", out.getAbsolutePath());
+                return out.getAbsolutePath();
+            } finally { z.close(); }
+        } catch (Throwable t) {
+            System.err.println("[armlayer] 提取 so 失败: " + t);
+            return null;
+        }
+    }
+
     private static synchronized void ensure() {
         if (started) return;
+        // 壳没给 so 路径时自己去 assets 里取（见 resolveSoPath 的注释）
+        String resolved = resolveSoPath();
+        if (resolved != null) soPath = resolved;
         if ("system".equalsIgnoreCase(transport)) {
             ensureSystem();
             return;
