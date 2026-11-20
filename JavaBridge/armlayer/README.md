@@ -5545,3 +5545,64 @@ detailContent 那个 bug（第 178 轮）不是孤例：**同一个 NormalizeArg
     g() 仍返回 {}                     ← 卡在 VM 内部状态（n(83484) 那一步）
 
 **37 个加密 ext 站点仍不可用，但前置条件全部打通了。** 下一步要解决 `n(83484)` 需要的前置状态。
+
+## 一百三十八、`g()` 的结构已完全摸清（第 4 轮）
+
+### 关键结论：`{}` 是**正常的返回值**，不是异常
+
+    纯 JVM（ARM 就绪、a=true、b=空）调 g(真实ext)：
+    g() = [{}]        ← 无异常、无堆栈，正常返回
+
+所以「g 返回 {}」= 壳**主动判定解密失败**并返回空对象，不是崩溃。
+
+### `g()` 的完整调用结构（反编译 + 手工复现验证）
+
+    offset   12-32 : n(46732, null, [ext])              -> Boolean（入参初判）
+    offset   34-89 : n(83484, null, [short[], 191, f^58, 3075]) -> String 槽5
+    offset  196-210: n(62247, ext, [])                  -> String（实测：**原样返回**）
+    offset  211-272: n(48433, <上一步>, [ n(92229, null, [short[],193,1,925]) ])
+    offset  330-405: n(48433, <…>, [ n(73612, null, [short[],194,0,1676]) ]) -> Boolean
+    offset 1950-1979: 返回值 = 槽5；若走到这里 g 就返回 "{}"
+
+### 手工复现的关键实测值
+
+    n(89766)                     -> short[587]      ← 字符串表
+    n(83484, [short,191,2,3075]) -> **"{}"**        ← 槽5 就是这个字面量！
+    decode(92229, 193, 1, 925)   -> **"{"**         ← 期望的 JSON 前缀
+    decode(73612, 194, 0, 1676)  -> ""
+    n(62247, ext, [])            -> ext 原样（不做变换）
+    n(48433, ext, [])            -> null
+    n(48433, ext, ["{"])        -> **false**       ← 校验 ext 是否解出以 { 开头
+
+**槽 5 = `"{}"` 是壳的「空结果」常量。** 也就是说 `g()` 的返回值本身就是 `{}` 这个字符串，
+它在这里代表「解密不可用」——这与 NiuLai 的行为完全吻合：
+
+    NiuLai.init:  ext = g(ext)            // 得到 "{}"
+                  if (!isEmpty(ext)) ext = ext.trim()   // "{}" 非空，采用
+                  JSONObject o = r(ext)   // 解析 "{}" → 空对象
+                  o.getString("php")      // 没有 php 键 → 抛异常
+                  → "NiuLai ext requires only php and site"
+
+### 手工调内部 id 会 NPE（说明它们需要前置状态）
+
+    NullPointerException: Cannot invoke "java.lang.reflect.Method.invoke(Object,Object[])"
+                          because "<parameter1>" is null
+       at np.protect.???????????????.????????????????(Unknown Source)
+
+**壳的 VM 在反射分派时拿到 null 的 Method** —— 这是 VM 的方法表项未填，
+而不是我们的 FishNative 缺方法（原版 44 个 native，shim 已全部转发 61 个）。
+
+### 已排除的假设（这轮又排掉三条）
+
+| 假设 | 实测 |
+| --- | --- |
+| `-javaagent` 能观察类加载 | **不可用**：`FATAL ERROR in native method: processing of -javaagent failed`（精简 JRE 与完整 JDK 都一样） |
+| `VmTracer` 插桩能追踪 VM 分派 | **不生效**：`np/protect` 类不经 `SleepPatchingLoader`，且 COMPUTE_FRAMES 后仍无输出 |
+| `g()` 返回 `{}` 是异常 | **不是**：无堆栈、正常返回 |
+
+### 现在的状态
+
+    a=true  b=空  ARM 44 native 就绪   ← 前置条件全满足
+    g() = "{}"                         ← 壳主动判定「解密不可用」
+
+**37 个加密 ext 站点仍不可用。** 需要找到壳判定「解密不可用」的那个条件。
