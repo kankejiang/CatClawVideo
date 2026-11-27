@@ -4,6 +4,7 @@ import com.catclaw.video.data.danmaku.DanmakuSource
 import com.catclaw.video.data.provider.SpiderJsonParser
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.TvBoxConfigParser
+import com.catclaw.video.ui.components.parseCoverSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -339,5 +340,31 @@ class ParserTest {
         val sites = (TvBoxConfigParser.parse(json, "x", "http://x/") as TvBoxConfigParser.LoadResult.Sites).sites
         assertTrue(sites[0].declaredSearch)
         assertFalse("searchable=0 的站点不参与跨源搜索", sites[1].declaredSearch)
+    }
+
+    // ── 封面防盗链（TVBox 的 `vod_pic@Referer=…@User-Agent=…` 约定） ──
+
+    @Test
+    fun `cover spec splits tvbox header suffix`() {
+        // 豆瓣图床真实返回：整串直接当 URL 会 418，必须拆成 Referer/UA 两个请求头
+        val raw = "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg" +
+            "@Referer=https://api.douban.com/" +
+            "@User-Agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36"
+        val spec = parseCoverSpec(raw)
+        assertNotNull(spec)
+        assertEquals(
+            "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg",
+            spec!!.url,
+        )
+        assertEquals("https://api.douban.com/", spec.headers["Referer"])
+        assertTrue(spec.headers.getValue("User-Agent").startsWith("Mozilla/5.0"))
+    }
+
+    @Test
+    fun `cover spec keeps plain and protocol relative urls`() {
+        assertEquals("https://a.com/b.jpg", parseCoverSpec("https://a.com/b.jpg")!!.url)
+        assertEquals("https://cdn.com/x.jpg", parseCoverSpec("//cdn.com/x.jpg")!!.url)
+        assertTrue(parseCoverSpec("https://a.com/b.jpg@2x.jpg")!!.headers.isEmpty())
+        assertNull(parseCoverSpec("   "))
     }
 }

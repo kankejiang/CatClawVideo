@@ -320,14 +320,21 @@ fun CoverImage(
     onLoadedChange: (Boolean) -> Unit = {},
 ) {
     val colors = CatClaw.colors
-    val normalized = remember(url) { normalizeCover(url) }
+    val spec = remember(url) { parseCoverSpec(url) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val request = remember(normalized) {
-        normalized?.let {
+    val request = remember(spec) {
+        spec?.let {
             coil.request.ImageRequest.Builder(context)
-                .data(it)
-                // 部分图床按 UA 拒绝空 UA 的请求（返回 403，卡片就是一块黑）
-                .setHeader("User-Agent", COVER_USER_AGENT)
+                .data(it.url)
+                .apply {
+                    var hasUserAgent = false
+                    it.headers.forEach { (key, value) ->
+                        setHeader(key, value)
+                        if (key.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+                    }
+                    // 没声明 UA 时才补浏览器 UA：图床按 UA 拒绝空 UA 的请求
+                    if (!hasUserAgent) setHeader("User-Agent", COVER_USER_AGENT)
+                }
                 .crossfade(160)
                 .build()
         }
@@ -351,7 +358,13 @@ fun CoverImage(
                 // 加载失败/未完成时保持占位图，并让调用方据此决定是否叠加压暗层
                 onLoading = { onLoadedChange(false) },
                 onSuccess = { onLoadedChange(true) },
-                onError = { onLoadedChange(false) },
+                onError = { result ->
+                    android.util.Log.w(
+                        "CatClawCover",
+                        "封面加载失败：${result.result.throwable.message} :: ${spec?.url}",
+                    )
+                    onLoadedChange(false)
+                },
             )
         }
     }
@@ -360,14 +373,36 @@ fun CoverImage(
 private const val COVER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
-/** 补全协议相对的封面地址（`//cdn/x.jpg` → `https://cdn/x.jpg`）。 */
-internal fun normalizeCover(url: String?): String? {
-    val value = url?.trim().orEmpty()
-    return when {
-        value.isEmpty() -> null
-        value.startsWith("//") -> "https:$value"
-        else -> value
+/**
+ * 封面地址 + 请求头。
+ *
+ * <p>TVBox 的爬虫会在 `vod_pic` 后面追加 `@Referer=…@User-Agent=…`，用来过图床防盗链
+ * （豆瓣图床无 Referer 直接 418）。宿主侧必须把它拆成真正的 HTTP 头，否则整串会被当成
+ * URL 路径 —— 表现就是「所有封面都加载失败」。</p>
+ */
+internal data class CoverSpec(val url: String, val headers: Map<String, String>)
+
+/** 只把已知的 `@Key=` 当分隔符，避免误伤 URL 里合法的 `@`。 */
+private val COVER_HEADER_MARKER =
+    Regex("@(?i)(Referer|User-Agent|Cookie|Origin|Accept)=")
+
+internal fun parseCoverSpec(raw: String?): CoverSpec? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    val normalized = if (value.startsWith("//")) "https:$value" else value
+    val marker = COVER_HEADER_MARKER.find(normalized)
+        ?: return CoverSpec(normalized, emptyMap())
+
+    val url = normalized.substring(0, marker.range.first)
+    val headers = LinkedHashMap<String, String>()
+    for (part in normalized.substring(marker.range.first + 1).split("@")) {
+        val idx = part.indexOf('=')
+        if (idx <= 0) continue
+        val key = part.substring(0, idx).trim()
+        val v = part.substring(idx + 1).trim()
+        if (key.isNotEmpty() && v.isNotEmpty()) headers[key] = v
     }
+    return CoverSpec(url, headers)
 }
 
 /** 通用面板容器：surface + 1dp 发丝边 + 14dp 圆角。 */

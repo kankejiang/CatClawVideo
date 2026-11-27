@@ -83,6 +83,20 @@ qd-tjwq-person.tjtele.com           xfyvideochandi2.online
 另外补上了 `playerContent` 返回值规范化（对齐 `normalizePlayerResult`）：
 `url` 可能是 JSON 数组、可能带 `video://`（需嗅探）/`proxy://`（本地代理）前缀。
 
+### 封面地址的 header 后缀（`vod_pic`）
+
+TVBox 的爬虫会把请求头直接粘在封面地址后面：
+
+```
+https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg
+  @Referer=https://api.douban.com/
+  @User-Agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) …Chrome/122.0.0.0 Safari/537.36
+```
+
+宿主必须把 `@Key=Value` 拆成真正的 HTTP 头（`CoverImage` 里的 `parseCoverSpec`）。
+整串当 URL 去请求，豆瓣图床会返回 **418**，表现为整墙封面全是占位图。
+只识别 `Referer/User-Agent/Cookie/Origin/Accept` 五种标记，避免误伤 URL 里合法的 `@`。
+
 ## 与 MAUI 版的关系
 
 不是「翻译代码」，而是**按原版踩过的坑重写**。已移植并在注释中保留原本因果的部分：

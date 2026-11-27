@@ -10,7 +10,7 @@ import android.content.Context
  * `com.github.tvbox.osc.base.App.getInstance()` 取 Application 单例，
  * 再拿 `getCurrentActivity()` 弹网盘配置对话框。这里把真实 Application 交过去。</p>
  */
-class CatClawApp : Application() {
+class CatClawApp : Application(), coil.ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
@@ -23,6 +23,19 @@ class CatClawApp : Application() {
         // 前台 Activity 访问器：加固包的网盘对话框需要 Activity token
         currentActivityProvider = { CurrentActivityHolder.get() }
     }
+
+    /**
+     * Coil 全局配置。
+     *
+     * <p>debug 包打开 [coil.util.DebugLogger]：封面加载失败时能直接从
+     * `adb logcat -s coil` 看到 URL、HTTP 码与异常，而不是只能看到一块占位图。</p>
+     */
+    override fun newImageLoader(): coil.ImageLoader =
+        coil.ImageLoader.Builder(this)
+            .apply {
+                if (BuildConfig.DEBUG) logger(coil.util.DebugLogger())
+            }
+            .build()
 
     /** 由 MainActivity 在 onResume/onPause 维护。 */
     var currentActivityProvider: (() -> android.app.Activity?)? = null
