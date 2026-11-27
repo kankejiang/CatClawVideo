@@ -126,6 +126,19 @@ public partial class HomeViewModel : ObservableObject
     /// <summary>虚拟「主页」分类 Id（chips 第一个固定项；选中它显示推荐行）。</summary>
     public const string HomeCategoryId = "__home__";
 
+    /// <summary>
+    /// 工具 / 配置站：首页默认选站时跳过 —— 它们的 homeContent 返回的是功能入口
+    /// （「AI模型与更新」「恢复默认」「文件浏览」…），不是影片。
+    /// 站点列表里仍可见、可手动切换，只影响「首页默认先试哪个」。
+    /// </summary>
+    private static bool IsToolSite(VodSiteInfo s)
+    {
+        string[] words = ["设置", "配置", "控制台", "工具", "文件"];
+        if (words.Any(w => s.Name.Contains(w, StringComparison.Ordinal))) return true;
+        return s.Api.Equals("csp_FishConfig", StringComparison.OrdinalIgnoreCase)
+            || s.Api.Equals("csp_Local", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>是否处于主页模式（选中虚拟主页分类 → 推荐网格；其余分类 → 源分类网格）。</summary>
     public bool IsHomeMode => SelectedCategoryId == HomeCategoryId;
 
@@ -184,6 +197,44 @@ public partial class HomeViewModel : ObservableObject
                 default:   // SiteRecommend（TVBox 默认）：homeContent.list
                     var rec = await _provider.GetHomeRecommendAsync(CurrentSite).ConfigureAwait(true);
                     AppendCards(rec);
+                    // 2026-11-27：不少站（尤其中转 / 网盘站）的 homeContent 只给分类、list 是空的
+                    //（实测「视界中心」= csp_FishConfig：16 分类 / 0 推荐）→ 首页整块空白，
+                    // 用户第一反应是「源坏了」。推荐为空时回落到该站**第一个分类的第一页**：
+                    // 内容仍然来自当前站点，只是换成列表数据，保证主页有东西可点。
+                    if (HomeRecItems.Count == 0)
+                    {
+                        // 跳过工具类分类：这类站的 chip 往往是「控制台 / 系统设置 / 硬件配置 /
+                        // Web台 / UC网盘…」，把它们当推荐位等于把设置项当影片展示
+                        //（实测「设置中心」第一个分类是「控制台」）。
+                        string[] skipWords = ["控制台", "设置", "配置", "文件", "硬件", "系统",
+                                              "Web", "网盘", "云盘", "盘搜", "关于", "购物", "工具"];
+                        var firstCat = Categories.Skip(1)
+                            .FirstOrDefault(c => !skipWords.Any(k =>
+                                c.Name.Contains(k, StringComparison.OrdinalIgnoreCase)));
+                        if (firstCat is not null)
+                        {
+                            var items = await _provider.GetItemsAsync(CurrentSite, firstCat, 1, FilterArg)
+                                                      .ConfigureAwait(true);
+                            AppendCards(items);
+                            if (HomeRecItems.Count > 0)
+                            {
+                                HomeRecTitle = $"{Services.HomeRecPrefs.Label(mode)} · {firstCat.Name}";
+                                DiagLog.Write($"[home-rec] {CurrentSite.Name} 推荐为空 → 回落分类「{firstCat.Name}」 {HomeRecItems.Count} 部");
+                            }
+                        }
+
+                        // 最后兜底：豆瓣热播。任何站点都能点开（走跨源搜索），
+                        // 至少不让主页停在「暂无内容」。
+                        if (HomeRecItems.Count == 0)
+                        {
+                            FillDoubanCards(await DoubanService.GetHotAsync(HomeRecTake).ConfigureAwait(true));
+                            if (HomeRecItems.Count > 0)
+                            {
+                                HomeRecTitle = $"{Services.HomeRecPrefs.Label(mode)} · 豆瓣热播";
+                                DiagLog.Write($"[home-rec] {CurrentSite.Name} 无可用分类 → 回落豆瓣热播 {HomeRecItems.Count} 部");
+                            }
+                        }
+                    }
                     break;
             }
         }
@@ -300,6 +351,13 @@ public partial class HomeViewModel : ObservableObject
             IsHomeLoading = false;
             return;
         }
+
+        // 2026-11-27：工具 / 配置站（「设置中心」「文件浏览」这类）不参与**首页默认选站**。
+        // 它们的 homeContent 只有功能入口（实测「智能海报墙」分类里是「AI模型与更新」「恢复默认」），
+        // 拿来当首页就是一片设置项。它们仍留在站点列表里，用户手动切过去照样能用。
+        // 过滤后为空（整份订阅只有工具站）则退回全量，避免「无源可用」。
+        var contentSites = sites.Where(s => !IsToolSite(s)).ToList();
+        if (contentSites.Count > 0) sites = contentSites;
 
         // 用户首选站点优先（数据源弹窗选择后记忆）；拉取失败回退自动探测
         var preferredKey = Preferences.Default.Get(PreferredSiteKey, string.Empty);
