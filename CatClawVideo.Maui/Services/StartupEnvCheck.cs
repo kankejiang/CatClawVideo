@@ -48,18 +48,25 @@ public static class StartupEnvCheck
 #if WINDOWS
         var baseDir = AppContext.BaseDirectory;
 
-        // ① Android 运行环境：随包优先，其次本机已装的 SDK（开发机）
-        var sdkRoot = ProbeRuntime(items, baseDir);
+        // 2026-11-27：轻量 ARM 层是 Windows 端**唯一**的爬虫后端 —— Android 模拟器相关的四项
+        // （运行环境 / WHPX 硬件加速 / 系统镜像 / 桥 APK）不再是前置条件，也不该再出现在自检里：
+        // 否则首页会一直提示「去装 Android 运行环境」，而设置页已经不提供那个入口了。
+        var armOnly = CatClawVideo.Core.Providers.LocalArmBridge.Enabled;
+        if (!armOnly)
+        {
+            // ① Android 运行环境：随包优先，其次本机已装的 SDK（开发机）
+            var sdkRoot = ProbeRuntime(items, baseDir);
 
-        // ② 硬件加速：x86_64 客机在 Windows 上走 WHPX。直接问模拟器自己最准
-        //    （emulator -accel-check），比查注册表/可选功能少一堆误判。
-        items.Add(ProbeAccel(sdkRoot));
+            // ② 硬件加速：x86_64 客机在 Windows 上走 WHPX。直接问模拟器自己最准
+            //    （emulator -accel-check），比查注册表/可选功能少一堆误判。
+            items.Add(ProbeAccel(sdkRoot));
 
-        // ③ 系统镜像：版本/ABI + 「镜像与 AVB 参数成对」校验
-        items.Add(ProbeImage(sdkRoot, baseDir));
+            // ③ 系统镜像：版本/ABI + 「镜像与 AVB 参数成对」校验
+            items.Add(ProbeImage(sdkRoot, baseDir));
 
-        // ④ 桥程序（arm64-only APK，装进模拟器里跑 jar 爬虫与 Guard 解密）
-        items.Add(ProbeBridgeApk(baseDir));
+            // ④ 桥程序（arm64-only APK，装进模拟器里跑 jar 爬虫与 Guard 解密）
+            items.Add(ProbeBridgeApk(baseDir));
+        }
 
         // ⑤ 磁盘剩余空间
         try
@@ -70,8 +77,7 @@ public static class StartupEnvCheck
             items.Add(free >= DiskWarnBytes
                 ? new EnvCheckItem("磁盘空间", EnvCheckLevel.Ok, $"{gb:0.#} GB 可用")
                 : new EnvCheckItem("磁盘空间", EnvCheckLevel.Warn, $"{gb:0.#} GB 可用",
-                    "建议 ≥ 5 GB：模拟器首次冷启要在数据目录展开约 3.2GB（ram.img/userdata），" +
-                    "流缓存默认上限另有 10GB（设置页可调小）",
+                    "建议 ≥ 5 GB：流缓存默认上限 10GB（设置页可调小），解压/下载大件也落在这块盘",
                     [new EnvAction("open-datadir", "打开数据目录")]));
         }
         catch { }
@@ -84,7 +90,7 @@ public static class StartupEnvCheck
             items.Add(total >= (long)MemoryWarnBytes
                 ? new EnvCheckItem("内存", EnvCheckLevel.Ok, $"{gb:0.#} GB")
                 : new EnvCheckItem("内存", EnvCheckLevel.Warn, $"{gb:0.#} GB",
-                    "建议 ≥ 4 GB：模拟器默认占 3GB，余量不足时宿主频繁换页、播放卡顿"));
+                    "建议 ≥ 4 GB：宿主自身、播放缓存与 QEMU 软模拟同时跑，余量不足时频繁换页、播放卡顿"));
         }
         catch { }
 

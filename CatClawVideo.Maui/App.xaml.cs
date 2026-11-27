@@ -169,24 +169,6 @@ public partial class App : Application
         // MAUI 内容根默认按"有标题栏"预留 ~32px 占位 → 设不可见 TitleBar 让内容延伸进标题栏区域
         window.TitleBar = new Microsoft.Maui.Controls.TitleBar { IsVisible = false };
 
-        // 关程序时把「我们自己拉起的模拟器」一并关掉（否则 3~4GB 的 qemu 会一直挂在后台，
-        // 下次再开还会因为端口/AVD 锁被占而连不上）。只回收本应用专用端口上的那个，
-        // 不碰用户自己在 Android Studio 里开的模拟器。
-        window.Destroying += (_, _) =>
-        {
-            // ★ 模拟器常驻（2026-10-18 用户要求）：打开后退出**不关**模拟器，
-            //   下次启动直接复用（启动路径本来就有 EmulatorRunning 复用判断），
-            //   省掉每次约 1 分钟的冷启动 —— 代价是常驻约 2.5GB 内存。
-            if (Services.EmulatorPrefs.KeepAlive)
-            {
-                Services.BtFileLog.Write("[桥] 模拟器常驻已开启 → 退出时不关闭模拟器（下次启动直接复用）");
-            }
-            else
-            {
-                try { CatClawVideo.Core.Providers.SpiderBridgeClient.ShutdownEmulator(); } catch { }
-            }
-        };
-
         window.HandlerChanged += (_, _) =>
         {
             if (window.Handler?.PlatformView is Microsoft.UI.Xaml.Window nativeWindow)

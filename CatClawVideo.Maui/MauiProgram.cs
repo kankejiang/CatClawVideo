@@ -195,22 +195,14 @@ public static class MauiProgram
             .For(CatClawVideo.Core.AppPaths.LocalSub("spider-kv"));
         // m3u8 去广告：默认关（与 TVBox HawkConfig.M3U8_PURIFY 一致），设置页可开
         CatClawVideo.Core.Services.M3u8Purifier.Enabled = Preferences.Default.Get("m3u8_purify", false);
-        // 轻量 ARM 层（QEMU 软模拟）：设置页开关的结果落到这里，决定是否跳过模拟器。
-        // 优先级：用户拨过的偏好 > 环境变量 > 随包运行时（system 传输三件 + JRE）齐备时默认开。
-        // 默认开只在「免 WSL 的 qemu-system-aarch64 + mini guest」齐备时生效，
-        // 缺件的机器保持关闭（行为与以前一致，回落模拟器）。
-        var armPrefExists = Preferences.Default.ContainsKey("use_local_arm_bridge");
-        var armEnv = Environment.GetEnvironmentVariable("CATCLAW_ARM_BRIDGE");
-        CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled = armPrefExists
-            ? Preferences.Default.Get("use_local_arm_bridge", false)
-            : string.IsNullOrEmpty(armEnv)
-                ? (CatClawVideo.Core.Providers.LocalArmBridge.CanDefaultToSystemTransport ? true : (bool?)null)
-                : null;   // 环境变量存在 ⇒ 由 Enabled 自己判定（CATCLAW_ARM_BRIDGE=0 可显式关）
-        // 诊断：轻量层到底有没有被打开（开关/环境变量/最终判定各是什么），
-        // 之前「打开了仍走模拟器」只能靠猜，这里一次说清。
-        DiagLog.Write($"[arm] 开关 pref={armPrefExists}/{Preferences.Default.Get("use_local_arm_bridge", false)} " +
-                      $"env={armEnv ?? "<null>"} systemReady={CatClawVideo.Core.Providers.LocalArmBridge.SystemTransportReady} " +
-                      $"force={CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled} " +
+        // 轻量 ARM 层（QEMU 软模拟）：2026-11-27 起是 Windows 端**唯一**的爬虫后端。
+        // 模拟器方案已整体移除（设置页不再有 Android 虚拟机 / 模拟器常驻 / 显示模拟器画面三项），
+        // 因此这里不再读界面开关：固定启用，缺件时由 LocalArmBridge.TryStartAsync 自己报
+        // 「[arm] 找不到 xx」，不会再回落模拟器（那条路已无 UI 入口，也没有退出回收逻辑）。
+        CatClawVideo.Core.Providers.LocalArmBridge.ForceEnabled = true;
+        // 诊断：运行时是否齐备（缺件时 [arm] 日志会给出具体缺哪一件）
+        DiagLog.Write($"[arm] 固定启用（唯一后端） systemReady={CatClawVideo.Core.Providers.LocalArmBridge.SystemTransportReady} " +
+                      $"runtimeReady={CatClawVideo.Core.Providers.LocalArmBridge.RuntimeReady} " +
                       $"enabled={CatClawVideo.Core.Providers.LocalArmBridge.Enabled}");
         CatClawVideo.Maui.Services.HistoryCap.Load();   // 播放历史条数上限（Data 层不读 Preferences，靠这里回填）
         // DoH：Core 不碰 Preferences，所以这里回填选择并在变化时存回去
@@ -301,9 +293,6 @@ public static class MauiProgram
         // 模拟器的那一刻按当时的运行环境判定（见 SpiderBridgeClient.ResolveAvd）。
         CatClawVideo.Core.Providers.SpiderBridgeClient.Avd ??=
             Environment.GetEnvironmentVariable("CATCLAW_ANDROID_AVD");
-        // 「显示模拟器画面」偏好（设置页可切）：true 时启动模拟器不加 -no-window，弹出 Android 窗口
-        CatClawVideo.Core.Providers.SpiderBridgeClient.ShowEmulatorWindow =
-            Preferences.Default.Get("emu_show_window", false);
 
         var bridgeDir = CatClawVideo.Core.Providers.JavaSpiderRuntime.FindBridgeDir();
         CatClawVideo.Core.Interfaces.ISpiderRuntime jarRuntime = bridgeDir != null
@@ -338,7 +327,48 @@ public static class MauiProgram
                     await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 }
 
-                // ① 先试外置 Android 桥。EnsureReadyAsync 自带「没设备就按 CATCLAW_ANDROID_AVD
+                // ① 轻量 ARM 层（2026-11-27 起 Windows 端唯一后端）：只等它，**不试外置桥**。
+                //    外置桥那条路会在「桥不可用」时 adb 拉起 Android 模拟器（下面 ①' / ②），
+                //    与「模拟器方案整体移除」的决策直接冲突，所以这里必须先行短路。
+                //    首次调用会触发 QEMU 冷启（几十秒），期间并发调用可能返回 false（IsStarting），
+                //    故重试到 90 秒；仍不就绪就明确报不可用，不做任何模拟器兜底。
+                if (CatClawVideo.Core.Providers.LocalArmBridge.Enabled)
+                {
+                    // ⚠ 只等**爬虫桥**：轻量层的 bridge.jar 没有 `thunder` op
+                    //   （实测 `unknown op: thunder`），把 bridgeThunder 放进循环条件会永远判失败，
+                    //   还会每 3 秒刷一条「桥不可达」。迅雷单独试一次即可（见下）。
+                    var spiderReady = false;
+                    for (var i = 0; i < 30; i++)
+                    {
+                        if (await CatClawVideo.Core.Providers.SpiderBridgeClient.EnsureReadyAsync().ConfigureAwait(false))
+                        {
+                            spiderReady = true;
+                            break;
+                        }
+                        await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                    }
+                    if (!spiderReady)
+                    {
+                        BtFileLog.Write("[arm] 轻量 ARM 层 90 秒内未就绪 → jar / 网盘源暂不可用（不再拉起 Android 模拟器）");
+                        CatClawVideo.Core.Providers.SpiderBridgeClient.ReportStage(
+                            0.45, "轻量 ARM 层未就绪：jar / 网盘源暂不可用（日志搜 [arm] 看缺哪一件）");
+                        return;
+                    }
+
+                    CatClawVideo.Core.Models.SiteRegistry.JarSpiderAvailable = true;
+                    BtFileLog.Write("[arm] 轻量 ARM 层就绪（本机 JRE + QEMU 软模拟）→ jar / 网盘源可用");
+
+                    // 迅雷引擎只在 Android 桥 APK 里实现；轻量层没有这个 op。
+                    // 只试一次（不重试、不刷屏），失败时磁力自动走网盘云播 / 内置 BT。
+                    if (await bridgeThunder.EnsureReadyAsync().ConfigureAwait(false))
+                        BtFileLog.Write("[arm] 迅雷桥就绪");
+                    else
+                        BtFileLog.Write("[arm] 迅雷桥不可用（轻量层不含迅雷引擎）→ 磁力回落网盘云播 / 内置 BT");
+                    return;
+                }
+
+                // ①' 以下仅用于「轻量层被环境变量显式关闭」的调试场景（界面已无开关）：
+                //    先试外置 Android 桥。EnsureReadyAsync 自带「没设备就按 CATCLAW_ANDROID_AVD
                 //    （默认 catclaw_gapi36）拉起模拟器 → 起桥服务 → adb forward/reverse」。
                 if (await CatClawVideo.Core.Providers.SpiderBridgeClient.EnsureReadyAsync().ConfigureAwait(false)
                     && await bridgeThunder.EnsureReadyAsync().ConfigureAwait(false))
