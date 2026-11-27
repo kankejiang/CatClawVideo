@@ -9,6 +9,11 @@ import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.model.VodSite
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -91,27 +96,46 @@ class VodRepository(context: Context) {
 
     /**
      * 跨源聚合搜索：并发打所有可搜站点，按标题相似度粗排。
-     * 原版同样把「同名命中」放在前面，这里保持。
+     *
+     * <p>原来写作 `chunk.map { search(...) }`，看着是分批并发、实际是顺序执行：
+     * 一个卡住的 jar 站点（默认 20s 超时）会把整次搜索拖到几分钟。现在用
+     * [Semaphore] 限流并发，并通过 [onPartial] 把每个站点的结果**边搜边回调**，
+     * 用户不必等全部站点结束才看到内容。</p>
+     *
+     * @param concurrency 同时在跑的站点数（默认 5：够快，又不至于被判定成扫描）
+     * @param onPartial 单个站点出结果时回调（在 IO 线程，UI 侧需自行切主线程）
      */
     suspend fun searchAll(
         sites: List<VodSite>,
         keyword: String,
         limitPerSite: Int = 20,
+        concurrency: Int = 5,
+        onPartial: (suspend (List<VodItem>) -> Unit)? = null,
     ): List<VodItem> = withContext(Dispatchers.IO) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return@withContext emptyList()
         val usable = sites.filter { it.playable && it.declaredSearch }
         if (usable.isEmpty()) return@withContext emptyList()
-        val results = mutableListOf<VodItem>()
-        // 并发但限流，避免一次打几十个站点被判定为攻击
-        val chunks = usable.chunked(6)
-        for (chunk in chunks) {
-            val part = chunk.map { site ->
-                runCatching { search(site, keyword).take(limitPerSite) }.getOrDefault(emptyList())
-            }
-            part.forEach { results.addAll(it) }
+
+        val gate = Semaphore(concurrency.coerceAtLeast(1))
+        val collected = java.util.Collections.synchronizedList(mutableListOf<VodItem>())
+        coroutineScope {
+            usable.map { site ->
+                async {
+                    gate.withPermit {
+                        val part = runCatching { search(site, kw).take(limitPerSite) }
+                            .getOrDefault(emptyList())
+                        if (part.isNotEmpty()) {
+                            collected.addAll(part)
+                            onPartial?.invoke(part)
+                        }
+                        part
+                    }
+                }
+            }.awaitAll()
         }
         // 标题完全一致的排前面（用户搜「片名」时最可能是要这个）
-        val kw = keyword.trim()
-        results.sortedByDescending { it.title.trim() == kw }
+        collected.toList().sortedByDescending { it.title.trim() == kw }
     }
 
     suspend fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =

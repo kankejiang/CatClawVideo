@@ -172,8 +172,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
     }
 
     /** 打开详情页时恢复续看位置。 */
-    fun findHistory(sourceKey: String, itemId: String): HistoryRow? {
-        readableDatabase.query(
+    fun findHistory(sourceKey: String, itemId: String): HistoryRow? {        readableDatabase.query(
             "play_history",
             arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at"),
             "source_key = ? AND item_id = ?", arrayOf(sourceKey, itemId),
@@ -191,6 +190,20 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                 updatedAt = c.getLong(7),
             )
         }
+    }
+
+    /** 删除单条观看记录（「我的」页行内操作）。 */
+    fun deleteHistory(sourceKey: String, itemId: String) {
+        writableDatabase.delete(
+            "play_history",
+            "source_key = ? AND item_id = ?",
+            arrayOf(sourceKey, itemId),
+        )
+    }
+
+    /** 清空全部观看记录（确认弹窗之后调用，调用方负责二次确认）。 */
+    fun clearHistory() {
+        writableDatabase.delete("play_history", null, null)
     }
 
     // ── 收藏 ────────────────────────────────────────────────────

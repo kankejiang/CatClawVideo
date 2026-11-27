@@ -1,6 +1,9 @@
 package com.catclaw.video.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,20 +11,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SubtitlesOff
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,11 +39,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -56,25 +61,23 @@ import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.provider.PlayUrlSniffer
+import com.catclaw.video.ui.components.EpisodePickerSheet
+import com.catclaw.video.ui.theme.CatClaw
+import com.catclaw.video.ui.theme.Radius
+import com.catclaw.video.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 播放页（移植自 MAUI 版 `VideoPlayerViewHandler` + Media3 集成，并补上自动换线）。
+ * 播放页。
  *
- * <p>原版真机实测踩过的坑，这里逐条实现：</p>
- *
- * <ol>
- *   <li><b>双 UA 会导致 CDN 400</b>：header 里已有 `User-Agent` 时，绝不能再用
- *       `setUserAgent()` 设一次——会被拼成 `"UA1, UA2"`，夸克 CDN 直接回 400。</li>
- *   <li><b>HLS 必须显式指定 MIME</b>：爬虫给的地址常是 `/proxy?do=m3u8&url=…`，
- *       后缀藏在 query 里，按 URI 路径后缀推不出 HLS → `UnrecognizedInputFormatException`。</li>
- *   <li><b>地址可能是网页而不是流</b>：实测 `.../share/xxx` 返回 `text/html`，
- *       直接交给播放器就是 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED`。
- *       这类地址要先嗅探出真直链。</li>
- *   <li><b>坏线路要自动跳到下一条</b>：原版看门狗与换线逻辑的核心诉求，
- *       这里简化为「本条线路解析/播放失败 → 同影片下一条线路同名剧集」。</li>
- * </ol>
+ * <p>业务逻辑（解析 / 嗅探 / 自动换线）沿用原实现，改动集中在：</p>
+ * <ul>
+ *   <li><b>续播</b>：`initialPositionMs` 只在首帧 seek 一次，之后换集不会跳回起点；</li>
+ *   <li><b>选集</b>：右上角/右下角都能打开选集弹层（线路 + 剧集同屏）；</li>
+ *   <li><b>叠层</b>：顶栏用渐变遮罩压住画面，不再是一整条黑底横条；</li>
+ *   <li><b>弹幕</b>：位置按帧插值（原来是每 5s 跳一次），暂停时停止推进。</li>
+ * </ul>
  */
 @Composable
 fun PlayerScreen(
@@ -88,36 +91,62 @@ fun PlayerScreen(
 ) {
     val scope = rememberCoroutineScope()
 
-    var sourceIndex by remember { mutableIntStateOf(initialSourceIndex) }
-    /** 当前剧集索引（「下一集」会推进它）。 */
-    var episodeIndex by remember { mutableIntStateOf(initialEpisodeIndex) }
+    var sourceIndex by remember { mutableIntStateOf(initialSourceIndex.coerceAtLeast(0)) }
+    var episodeIndex by remember { mutableIntStateOf(initialEpisodeIndex.coerceAtLeast(0)) }
+    /** 换线（手动或自动）时递增，用来重新触发解析；换集靠 episodeIndex 自身变化。 */
+    var lineEpoch by remember { mutableIntStateOf(0) }
+
     var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
     var resolving by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
-    var positionMs by remember { mutableLongStateOf(initialPositionMs) }
+    var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var triedSourceIndexes by remember { mutableStateOf(setOf(initialSourceIndex)) }
     var statusText by remember { mutableStateOf("") }
-    var danmakuCues by remember { mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList()) }
+    var danmakuCues by remember {
+        mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList())
+    }
     var danmakuOn by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
+    var showEpisodePicker by remember { mutableStateOf(false) }
+    /** 只消费一次的续播起点。 */
+    var pendingSeekMs by remember { mutableLongStateOf(initialPositionMs) }
 
     val currentSource = sourceList.getOrNull(sourceIndex)
     val episode: VodEpisode? = currentSource?.episodes?.getOrNull(episodeIndex)
         ?: currentSource?.episodes?.firstOrNull()
 
-    /** 从未尝试过的下一条线路（自动换线用）。 */
+    // onDispose 只会捕获首次组合时的局部变量；集名/线路名必须用 rememberUpdatedState
+    // 才能在退出时写入正确的那一集（否则永远记成第一集）。
+    val latestEpisodeName = androidx.compose.runtime.rememberUpdatedState(episode?.name)
+    val latestSourceName = androidx.compose.runtime.rememberUpdatedState(currentSource?.name)
+
+    fun saveProgress() {
+        val p = player ?: return
+        val pos = p.currentPosition.coerceAtLeast(0)
+        if (pos < 3_000) return
+        runCatching {
+            container.db.upsertHistory(
+                item,
+                latestSourceName.value,
+                latestEpisodeName.value,
+                pos,
+                p.duration.coerceAtLeast(0),
+            )
+        }
+    }
+
     fun nextUntried(from: Int): Int? =
         sourceList.indices.firstOrNull { idx -> idx != from && idx !in triedSourceIndexes }
 
-    /** 解析地址（含网页嗅探），失败则换下一条线路重试。 */
-    suspend fun resolveAndPrepare(autoSwitch: Boolean): Boolean {
+    suspend fun resolveAndPrepare(autoSwitch: Boolean, resetTried: Boolean = true): Boolean {
         resolving = true
         error = null
         statusText = ""
-        // 每次重新解析都从「当前线路」重新计数，否则手动重试会立刻误判「都试过了」
-        triedSourceIndexes = setOf(sourceIndex)
+        player?.pause()
+        if (resetTried) triedSourceIndexes = setOf(sourceIndex)
         val site = container.sites.value.firstOrNull { it.key == item.sourceKey }
         if (site == null) {
             error = "找不到该条目所属的站点"
@@ -132,7 +161,7 @@ fun PlayerScreen(
             try {
                 var req = container.repo.resolvePlayUrl(site, item, ep)
 
-                // ③ 网页型地址先嗅探真直链
+                // 网页型地址先嗅探真直链（/share/xxx 返回 text/html 时直接给 ExoPlayer 必挂）
                 if (req.url.isNotBlank() && PlayUrlSniffer.looksLikeWebPage(req.url)) {
                     statusText = "正在从播放页嗅探直链…"
                     val sniffed = PlayUrlSniffer.sniff(req.url)
@@ -151,7 +180,6 @@ fun PlayerScreen(
                 return true
             } catch (t: Throwable) {
                 val msg = t.message ?: t.javaClass.simpleName
-                // ④ 自动换下一条线路
                 val next = nextUntried(idx)
                 if (autoSwitch && next != null) {
                     statusText = "线路「${src.name}」不可用（$msg），正在换线…"
@@ -170,8 +198,7 @@ fun PlayerScreen(
         return false
     }
 
-    // 首次解析
-    LaunchedEffect(item.sourceKey, item.id, episodeIndex) {
+    LaunchedEffect(item.id, episodeIndex, lineEpoch) {
         resolveAndPrepare(autoSwitch = true)
     }
 
@@ -186,9 +213,7 @@ fun PlayerScreen(
                 )
             }.getOrDefault(emptyList())
         }
-        if (danmakuCues.isNotEmpty()) {
-            statusText = "弹幕 ${danmakuCues.size} 条"
-        }
+        if (danmakuCues.isNotEmpty()) statusText = "弹幕 ${danmakuCues.size} 条"
     }
 
     // 建/重建 player
@@ -199,11 +224,18 @@ fun PlayerScreen(
         player = p
         playerView?.player = p
         p.playWhenReady = true
-        p.seekTo(initialPositionMs)
+        if (pendingSeekMs > 0) {
+            p.seekTo(pendingSeekMs)
+            pendingSeekMs = 0L
+        }
 
         p.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
             override fun onPlayerError(e: PlaybackException) {
-                // 播放期失败同样尝试换线（起播阶段失败最有价值；已播很久多半是网络抖动）
+                // 起播阶段失败最有价值；已播超过 15s 多半是网络抖动，不再连环换线
                 val playedLong = p.currentPosition > 15_000
                 val next = nextUntried(sourceIndex)
                 if (!playedLong && next != null) {
@@ -212,7 +244,8 @@ fun PlayerScreen(
                         sourceIndex = next
                         triedSourceIndexes = triedSourceIndexes + next
                         delay(500)
-                        resolveAndPrepare(autoSwitch = true)
+                        // 不重置已试列表：否则会绕回刚失败的线路
+                        resolveAndPrepare(autoSwitch = true, resetTried = false)
                     }
                 } else {
                     error = "播放失败：${e.errorCodeName} ${e.message ?: ""}".trim()
@@ -227,8 +260,9 @@ fun PlayerScreen(
             }
         })
 
+        // 进度轮询：500ms 足够驱动弹幕与进度文本，又不至于耗电
         while (true) {
-            delay(5000)
+            delay(500)
             if (p.playbackState != Player.STATE_IDLE) {
                 positionMs = p.currentPosition.coerceAtLeast(0)
                 if (durationMs <= 0) durationMs = p.duration.coerceAtLeast(0)
@@ -238,19 +272,8 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            val p = player ?: return@onDispose
-            val pos = p.currentPosition.coerceAtLeast(0)
-            val dur = p.duration.coerceAtLeast(0)
-            if (pos > 3000) {
-                container.db.upsertHistory(
-                    item,
-                    sourceList.getOrNull(sourceIndex)?.name,
-                    episode?.name,
-                    pos,
-                    dur,
-                )
-            }
-            p.release()
+            saveProgress()
+            player?.release()
             player = null
         }
     }
@@ -262,85 +285,107 @@ fun PlayerScreen(
                 PlayerView(ctx).apply {
                     useController = true
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    keepScreenOn = true
                     playerView = this
                     player?.let { this.player = it }
                 }
             },
         )
 
-        // 弹幕层：盖在视频上方、控制条下方
         DanmakuLayer(
             positionMs = positionMs,
             cues = danmakuCues,
             enabled = danmakuOn,
+            playing = playing,
             modifier = Modifier.fillMaxSize(),
         )
 
-        Row(
+        // 顶部渐变叠层
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent),
+                    )
+                )
                 .statusBarsPadding()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = Space.xs, vertical = Space.xs),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${item.title} · ${episode?.name.orEmpty()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White,
-                    maxLines = 1,
-                )
-                Text(
-                    text = buildString {
-                        append(currentSource?.name.orEmpty())
-                        if (durationMs > 0) {
-                            append(" · ").append(fmt(positionMs)).append(" / ").append(fmt(durationMs))
-                        }
-                        if (statusText.isNotEmpty()) append(" · ").append(statusText)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.7f),
-                    maxLines = 2,
-                )
-            }
-            // 弹幕开关（有弹幕时才显示）
-            if (danmakuCues.isNotEmpty()) {
-                IconButton(onClick = { danmakuOn = !danmakuOn }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
                     Icon(
-                        imageVector = if (danmakuOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
-                        contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
-                        tint = if (danmakuOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = Color.White,
                     )
                 }
-            }
-            // 手动换到下一条线路（跳过当前）
-            if (sourceList.size > 1) {
-                IconButton(onClick = {
-                    val next = sourceList.indices.firstOrNull { it != sourceIndex }
-                    if (next != null) {
-                        sourceIndex = next
-                        triedSourceIndexes = setOf(next)
-                        scope.launch { resolveAndPrepare(autoSwitch = true) }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = buildString {
+                            episode?.name?.takeIf { it.isNotBlank() }?.let { append(it) }
+                            currentSource?.name?.takeIf { it.isNotBlank() }?.let {
+                                if (isNotEmpty()) append(" · ")
+                                append(it)
+                            }
+                            if (durationMs > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append(formatTime(positionMs)).append(" / ").append(formatTime(durationMs))
+                            }
+                            if (statusText.isNotEmpty()) append(" · ").append(statusText)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 2,
+                    )
+                }
+                if (danmakuCues.isNotEmpty()) {
+                    IconButton(onClick = { danmakuOn = !danmakuOn }) {
+                        Icon(
+                            imageVector = if (danmakuOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
+                            contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                            tint = if (danmakuOn) CatClaw.colors.brand else Color.White.copy(alpha = 0.6f),
+                        )
                     }
-                }) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = "换线", tint = Color.White)
+                }
+                IconButton(onClick = { showEpisodePicker = true }) {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = "选集", tint = Color.White)
                 }
             }
-            // 下一集
-            val hasNext = (episodeIndex + 1) < (currentSource?.episodes?.size ?: 0)
-            if (hasNext) {
-                IconButton(onClick = {
-                    episodeIndex += 1
-                    playRequest = null
-                    triedSourceIndexes = setOf(sourceIndex)
-                    scope.launch { resolveAndPrepare(autoSwitch = true) }
-                }) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "下一集", tint = Color.White)
-                }
+        }
+
+        // 右下角选集入口：单手握持时比顶栏更好点
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = Space.lg, bottom = 96.dp)
+                .clip(RoundedCornerShape(Radius.pill))
+                .background(Color.Black.copy(alpha = 0.5f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Radius.pill))
+                .clickable { showEpisodePicker = true }
+                .padding(horizontal = Space.md, vertical = Space.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.VideoLibrary,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "选集 ${episodeIndex + 1}/${currentSource?.episodes?.size ?: 0}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
             }
         }
 
@@ -349,8 +394,12 @@ fun PlayerScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = Color.White)
                     if (statusText.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(statusText, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(Space.md))
+                        Text(
+                            text = statusText,
+                            color = Color.White.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
@@ -358,51 +407,103 @@ fun PlayerScreen(
 
         error?.let { msg ->
             Box(
-                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CatClaw.colors.scrim.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(Space.xl),
                 ) {
-                    Text("无法播放", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Spacer(Modifier.height(8.dp))
                     Text(
-                        msg,
+                        text = "无法播放",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = msg,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.8f),
                     )
                     if (sourceList.size > 1) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(Space.sm))
                         Text(
-                            "已试过 ${triedSourceIndexes.size}/${sourceList.size} 条线路",
+                            text = "已试过 ${triedSourceIndexes.size}/${sourceList.size} 条线路",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.6f),
                         )
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Row {
-                        OutlinedButton(onClick = {
-                            scope.launch { resolveAndPrepare(autoSwitch = true) }
-                        }) { Text("重试", color = Color.White) }
-                        Spacer(Modifier.width(12.dp))
-                        OutlinedButton(onClick = onBack) { Text("返回换线", color = Color.White) }
+                    Spacer(Modifier.height(Space.lg))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                scope.launch { resolveAndPrepare(autoSwitch = true) }
+                            },
+                            shape = RoundedCornerShape(Radius.md),
+                        ) {
+                            Text("重试", style = MaterialTheme.typography.labelLarge)
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onBack,
+                            shape = RoundedCornerShape(Radius.md),
+                        ) {
+                            Text("返回", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (sourceList.size > 1) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    val next = sourceList.indices.firstOrNull { it != sourceIndex }
+                                    if (next != null) {
+                                        saveProgress()
+                                        pendingSeekMs = 0L
+                                        sourceIndex = next
+                                        lineEpoch++
+                                    }
+                                },
+                                shape = RoundedCornerShape(Radius.md),
+                            ) {
+                                Text("换线", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showEpisodePicker) {
+        EpisodePickerSheet(
+            sources = sourceList,
+            sourceIndex = sourceIndex,
+            episodeIndex = episodeIndex,
+            onPick = { newSource, newEpisode ->
+                showEpisodePicker = false
+                if (newSource != sourceIndex || newEpisode != episodeIndex) {
+                    saveProgress()
+                    pendingSeekMs = 0L
+                    val lineChanged = newSource != sourceIndex
+                    sourceIndex = newSource
+                    episodeIndex = newEpisode
+                    if (lineChanged) lineEpoch++
+                }
+            },
+            onDismiss = { showEpisodePicker = false },
+        )
     }
 }
 
 /**
  * 构造 ExoPlayer。
  *
- * <p>坑 ①（双 UA）与坑 ②（HLS MIME）在这里处理。</p>
+ * <p>两个历史坑都在这里处理：header 已有 UA 时不再补默认 UA（否则 "UA1, UA2"
+ * 会让 CDN 返回 400）；HLS 按「内容」而非路径后缀判定（`/proxy?do=m3u8&url=`
+ * 的后缀在 query 里，DefaultMediaSourceFactory 推不出来）。</p>
  */
 private fun buildPlayer(req: PlayRequest): ExoPlayer {
     val appContext = com.catclaw.video.CatClawApp.context()
 
-    // ① 请求头原样透传；只在没有 UA 时补默认 UA（否则 "UA1, UA2" 致 CDN 400）
     val headers = LinkedHashMap(req.headers)
     val hasUa = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
     if (!hasUa) {
@@ -416,15 +517,13 @@ private fun buildPlayer(req: PlayRequest): ExoPlayer {
     val httpFactory = DefaultHttpDataSource.Factory()
         .setDefaultRequestProperties(headers)
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15000)
-        .setReadTimeoutMs(20000)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(20_000)
 
     val player = ExoPlayer.Builder(appContext)
         .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
         .build()
 
-    // ② 按「内容」而非「路径后缀」判 HLS：爬虫地址常是 /proxy?do=m3u8&url=…，
-    //    DefaultMediaSourceFactory 推不出类型，必须显式给 HlsMediaSource。
     val mediaSource: MediaSource = if (inferIsHls(req.url)) {
         HlsMediaSource.Factory(httpFactory).createMediaSource(MediaItem.fromUri(req.url))
     } else {
@@ -441,8 +540,8 @@ private fun inferIsHls(url: String): Boolean {
     return lower.contains("m3u8") || lower.contains("application/vnd.apple.mpegurl")
 }
 
-private fun fmt(ms: Long): String {
-    val total = ms / 1000
+private fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
     val h = total / 3600
     val m = (total % 3600) / 60
     val s = total % 60

@@ -1,9 +1,12 @@
 package com.catclaw.video.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,126 +19,200 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodItem
-import com.catclaw.video.ui.theme.CatClawSurface
+import com.catclaw.video.ui.components.CatClawConfirmDialog
+import com.catclaw.video.ui.components.CatClawScreen
+import com.catclaw.video.ui.components.CatClawSegmentedTabs
+import com.catclaw.video.ui.components.CatClawTopBar
+import com.catclaw.video.ui.components.EmptyState
+import com.catclaw.video.ui.components.GhostButton
+import com.catclaw.video.ui.components.ListSkeleton
+import com.catclaw.video.ui.components.LocalSnackbar
+import com.catclaw.video.ui.components.PosterThumb
+import com.catclaw.video.ui.theme.CatClaw
+import com.catclaw.video.ui.theme.CatClawShape
+import com.catclaw.video.ui.theme.Radius
+import com.catclaw.video.ui.theme.Space
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 「我的」页：继续观看 / 收藏 两个 tab。
+ * 「我的」：继续观看 + 收藏。
  *
- * <p>对应 MAUI 版的 HistoryPage + FavoritesPage。原版把两者分成两页，
- * 这里合成一个双 tab 页 —— 影视壳里这两者观看路径几乎一样（都是点进去继续播）。</p>
+ * <p>两件事在影视壳里观看路径几乎一样（点进去继续播），所以合成一个双标签页；
+ * 标签用分段控件而不是 TabRow —— 只有两项时 TabRow 的等分横条显得空。</p>
+ *
+ * <p>删除策略：单条删除即时生效 + Snackbar 提示（可重新收藏/重看），
+ * 清空全部走确认弹窗 —— 这是唯一不可逆的批量操作。</p>
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     container: AppContainer,
-    onBack: () -> Unit,
+    bottomBar: @Composable () -> Unit,
     onOpenItem: (VodItem) -> Unit,
+    onGoHome: () -> Unit,
 ) {
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+
     var tab by remember { mutableIntStateOf(0) }
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
 
-    // 每次进入都重读：播放完一集返回时要看到进度更新
-    LaunchedEffect(Unit) {
-        history = runCatching { container.db.listHistory(200) }.getOrDefault(emptyList())
-        favorites = runCatching { container.db.listFavorites() }.getOrDefault(emptyList())
+    suspend fun reload() {
+        withContext(Dispatchers.IO) {
+            runCatching { container.db.listHistory(200) }.getOrDefault(emptyList())
+        }.let { history = it }
+        withContext(Dispatchers.IO) {
+            runCatching { container.db.listFavorites() }.getOrDefault(emptyList())
+        }.let { favorites = it }
+        loaded = true
     }
 
-    Scaffold(
+    var tick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    LaunchedEffect(tick) { reload() }
+
+    CatClawScreen(
         topBar = {
-            TopAppBar(
-                title = { Text("我的") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            CatClawTopBar(
+                title = "我的",
+                subtitle = "共 ${history.size} 条观看记录 · ${favorites.size} 个收藏",
+                actions = {
+                    if (tab == 0 && history.isNotEmpty()) {
+                        GhostButton(text = "清空", onClick = { confirmClear = true })
                     }
                 },
             )
-        }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = tab) {
-                Tab(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    text = { Text("继续观看 (${history.size})") },
-                )
-                Tab(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
-                    text = { Text("收藏 (${favorites.size})") },
-                )
-            }
+        },
+        bottomBar = bottomBar,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            CatClawSegmentedTabs(
+                tabs = listOf("继续观看 (${history.size})", "收藏 (${favorites.size})"),
+                selectedIndex = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = Space.screenH),
+            )
+            Spacer(Modifier.height(Space.sm))
 
             val rows = if (tab == 0) history else favorites
-            if (rows.isEmpty()) {
-                // 用 weight(1f) 占满剩余空间；CenterMessage 内部是 fillMaxSize，
-                // 直接放在 Column 里会和 TabRow 抢空间导致文字重叠。
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (tab == 0) "还没有观看记录" else "还没有收藏",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    )
+            when {
+                !loaded -> {
+                    ListSkeleton(rows = 6, modifier = Modifier.padding(Space.screenH))
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(rows, key = { "${it.sourceKey}#${it.itemId}" }) { row ->
-                        LibraryRow(
-                            row = row,
-                            showProgress = tab == 0,
-                            onClick = {
-                                onOpenItem(
-                                    VodItem(
-                                        id = row.itemId,
-                                        sourceKey = row.sourceKey,
-                                        title = row.title,
-                                        cover = row.cover,
-                                    )
-                                )
-                            },
+                rows.isEmpty() -> {
+                    if (tab == 0) {
+                        EmptyState(
+                            icon = Icons.Default.History,
+                            title = "还没有观看记录",
+                            description = "看过的影片会出现在这里，方便接着看",
+                            actionText = "去找片",
+                            onAction = onGoHome,
                         )
+                    } else {
+                        EmptyState(
+                            icon = Icons.Default.FavoriteBorder,
+                            title = "还没有收藏",
+                            description = "在详情页点收藏，之后可以在这里找到",
+                            actionText = "去找片",
+                            onAction = onGoHome,
+                        )
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = Space.screenH,
+                            end = Space.screenH,
+                            top = Space.xs,
+                            bottom = Space.xl,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(Space.sm),
+                    ) {
+                        items(rows, key = { "${it.sourceKey}#${it.itemId}" }) { row ->
+                            LibraryRow(
+                                row = row,
+                                showProgress = tab == 0,
+                                onClick = {
+                                    onOpenItem(
+                                        VodItem(
+                                            id = row.itemId,
+                                            sourceKey = row.sourceKey,
+                                            title = row.title,
+                                            cover = row.cover,
+                                        )
+                                    )
+                                },
+                                onRemove = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            if (tab == 0) {
+                                                container.db.deleteHistory(row.sourceKey, row.itemId)
+                                            } else {
+                                                container.db.removeFavorite(row.sourceKey, row.itemId)
+                                            }
+                                        }
+                                        reload()
+                                        snackbar.show(if (tab == 0) "已删除这条观看记录" else "已取消收藏")
+                                    }
+                                },
+                                removeIcon = if (tab == 0) Icons.Default.DeleteOutline else Icons.Default.Favorite,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (confirmClear) {
+        CatClawConfirmDialog(
+            title = "清空观看记录？",
+            message = "共 ${history.size} 条记录会被删除，此操作不可撤销。收藏不受影响。",
+            confirmText = "清空",
+            destructive = true,
+            onConfirm = {
+                confirmClear = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { container.db.clearHistory() } }
+                    reload()
+                    snackbar.show("观看记录已清空")
+                }
+            },
+            onDismiss = { confirmClear = false },
+        )
     }
 }
 
@@ -144,60 +221,72 @@ private fun LibraryRow(
     row: VideoDatabase.HistoryRow,
     showProgress: Boolean,
     onClick: () -> Unit,
+    onRemove: () -> Unit,
+    removeIcon: androidx.compose.ui.graphics.vector.ImageVector,
 ) {
+    val colors = CatClaw.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickableNoRipple(onClick)
-            .padding(4.dp),
+            .clip(CatClawShape.card)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, CatClawShape.card)
+            .clickable(onClick = onClick)
+            .padding(Space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AsyncImage(
-            model = row.cover,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(width = 64.dp, height = 96.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(CatClawSurface),
-        )
-        Spacer(Modifier.width(10.dp))
+        PosterThumb(cover = row.cover, width = 56.dp)
+        Spacer(Modifier.width(Space.md))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                row.title,
+                text = row.title,
                 style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            row.episodeName?.let {
+            if (!row.episodeName.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "看到 ${it}",
+                    text = "看到 ${row.episodeName}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    color = colors.textTertiary,
+                    maxLines = 1,
                 )
             }
             if (showProgress && row.durationMs > 0) {
                 Spacer(Modifier.height(6.dp))
-                val frac = (row.positionMs.toFloat() / row.durationMs).coerceIn(0f, 1f)
+                val fraction = (row.positionMs.toFloat() / row.durationMs).coerceIn(0f, 1f)
                 LinearProgressIndicator(
-                    progress = { frac },
-                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(Radius.pill)),
+                    color = colors.brand,
+                    trackColor = colors.surfaceElevated,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    "${fmtMs(row.positionMs)} / ${fmtMs(row.durationMs)}",
+                    text = "${formatDuration(row.positionMs)} / ${formatDuration(row.durationMs)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    color = colors.textTertiary,
                 )
             }
+        }
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = removeIcon,
+                contentDescription = if (showProgress) "删除记录" else "取消收藏",
+                tint = if (showProgress) colors.textTertiary else colors.favorite,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
 
-private fun fmtMs(ms: Long): String {
-    val total = ms / 1000
+private fun formatDuration(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
     val h = total / 3600
     val m = (total % 3600) / 60
     val s = total % 60

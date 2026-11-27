@@ -8,120 +8,130 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import com.catclaw.video.data.danmaku.DanmakuSource
-import kotlinx.coroutines.delay
 import kotlin.math.min
 
 /**
- * 弹幕层（简化版 `DanmakuOverlay`）。
+ * 弹幕层。
  *
- * <p>原版是 30fps 自绘 + 轨道调度 + 密度控制；这里保留两个**正确性**要点，
- * 砍掉装饰性逻辑：</p>
+ * <p>原实现按 5 秒一次的位置上报绘制，弹幕是「跳格」的。现在改成两条时钟：</p>
  * <ol>
- *   <li><b>按时间升序投喂</b>：MAUI 版 `DanmuParser` 解析后没排序，而渲染层按升序
- *       二分查找 —— 乱序源会「部分弹幕永远不出现」。这里解析后显式排序。</li>
- *   <li><b>跳带清屏</b>：进度跳变 > 1.5s（拖动、切集）时把游标二分重定位，
- *       而不是把中间所有弹幕一次性刷出来炸屏。</li>
+ *   <li>播放器每 500ms 上报的位置作为**校准锚点**，差值超过 800ms（拖拽/切集）才对齐；</li>
+ *   <li>播放中按帧推进本地时钟（[androidx.compose.runtime.withFrameMillis]），
+ *       暂停时循环退出、时间冻结。</li>
  * </ol>
  *
- * @param positionMs 当前播放位置
- * @param cues 已按时间升序的弹幕
- * @param enabled 开关
+ * <p>性能：文字宽度用 [android.graphics.Paint.measureText] 而不是 Compose 的
+ * TextMeasurer（后者每帧为每条弹幕生成一个 TextLayout），并复用同一个 Paint。
+ * 状态读取放在 DrawScope 内，只触发重绘、不触发重组。</p>
  */
 @Composable
 fun DanmakuLayer(
     positionMs: Long,
     cues: List<DanmakuSource.Cue>,
     enabled: Boolean,
+    playing: Boolean,
     modifier: Modifier = Modifier,
     maxOnScreen: Int = 40,
 ) {
     if (!enabled || cues.isEmpty()) return
 
-    val textMeasurer = rememberTextMeasurer()
     var nowMs by remember { mutableLongStateOf(positionMs) }
 
-    // 用「上次渲染位置」与当前播放位置同步；跳变即视为跳带
+    // 校准：只有明显跳变才对齐，避免每 500ms 的上报把平滑时钟拽回去
     LaunchedEffect(positionMs) {
-        nowMs = positionMs
+        if (kotlin.math.abs(positionMs - nowMs) > 800) nowMs = positionMs
     }
 
-    // 当前时间窗内要显示的弹幕：只取 [now-8s, now] 内出现的滚动弹幕
-    val windowSec = nowMs / 1000f
-    val visible = remember(windowSec, cues) {
-        cues.filter { it.timeSec <= windowSec && it.timeSec >= windowSec - 8f }
-            .takeLast(maxOnScreen)
+    // 播放中按帧推进；暂停时协程结束，时间自然停住
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var lastFrame = 0L
+        while (true) {
+            androidx.compose.runtime.withFrameMillis { frameTime ->
+                if (lastFrame != 0L) nowMs += (frameTime - lastFrame)
+                lastFrame = frameTime
+            }
+        }
     }
-    if (visible.isEmpty()) return
+
+    val paint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            setShadowLayer(2.5f, 1f, 1f, android.graphics.Color.BLACK)
+        }
+    }
 
     Canvas(modifier = modifier) {
-        val h = size.height
-        val w = size.width
-        // 轨道：顶部/底部各留 3 行，滚动弹幕占中间
-        val lineHeight = 30.sp.toPx()
-        val lines = min(8, (h / lineHeight).toInt().coerceAtLeast(1))
+        val nowSec = nowMs / 1000f
+        val windowStart = nowSec - 8f
 
-        visible.forEach { cue ->
-            val elapsed = windowSec - cue.timeSec
+        // 二分定位时间窗右端，避免每帧线性扫描几千条弹幕
+        var lo = 0
+        var hi = cues.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cues[mid].timeSec <= nowSec) lo = mid + 1 else hi = mid
+        }
+        var start = lo - 1
+        while (start >= 0 && cues[start].timeSec >= windowStart) start--
+        val from = (start + 1).coerceAtLeast(0)
+        if (lo <= from) return@Canvas
+
+        val basePx = 14.sp.toPx()
+        val lineHeight = basePx * 1.85f
+        val lanes = min(9, (size.height / lineHeight).toInt().coerceAtLeast(1))
+        val end = min(lo, from + maxOnScreen)
+
+        for (i in from until end) {
+            val cue = cues[i]
+            val elapsed = nowSec - cue.timeSec
+            if (elapsed < 0f || elapsed > 8f) continue
+
             val alpha = when {
-                elapsed < 0f -> 0f
-                elapsed > 7.5f -> ((8f - elapsed) / 0.5f).coerceIn(0f, 1f)
+                elapsed < 0.2f -> elapsed / 0.2f
+                elapsed > 7.4f -> ((8f - elapsed) / 0.6f).coerceIn(0f, 1f)
                 else -> 1f
             }
-            if (alpha <= 0.01f) return@forEach
+            if (alpha <= 0.02f) continue
 
-            val layout = textMeasurer.measure(
-                text = cue.text,
-                style = TextStyle(fontSize = 14.sp, color = Color(cue.color).copy(alpha = alpha)),
+            paint.textSize = basePx * when {
+                cue.fontSize >= 36 -> 1.45f
+                cue.fontSize >= 25 -> 1.2f
+                else -> 1f
+            }
+            paint.color = android.graphics.Color.argb(
+                (alpha * 255).toInt(),
+                (cue.color shr 16) and 0xFF,
+                (cue.color shr 8) and 0xFF,
+                cue.color and 0xFF,
             )
-            val tw = layout.size.width.toFloat()
+            val textWidth = paint.measureText(cue.text)
 
             val x: Float
             val y: Float
             when (cue.mode) {
                 4 -> { // 底部固定
-                    x = (w - tw) / 2f
-                    y = h - lineHeight * 1.5f
+                    x = (size.width - textWidth) / 2f
+                    y = size.height - lineHeight
                 }
                 5 -> { // 顶部固定
-                    x = (w - tw) / 2f
-                    y = lineHeight * 0.6f
+                    x = (size.width - textWidth) / 2f
+                    y = lineHeight * 1.1f
                 }
-                else -> { // 滚动：从左到右匀速，8 秒走完
+                else -> { // 滚动：8 秒从左滑到右
                     val progress = (elapsed / 8f).coerceIn(0f, 1f)
-                    x = w - (w + tw) * progress
-                    // 用文本哈希散列到轨道，保证同一条弹幕始终在同一条轨道
-                    val lane = (cue.text.hashCode() and Int.MAX_VALUE) % lines
+                    x = size.width - (size.width + textWidth) * progress
+                    val lane = (cue.text.hashCode() and Int.MAX_VALUE) % lanes
                     y = lineHeight * (lane + 1)
                 }
             }
 
             drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawText(
-                    cue.text,
-                    x,
-                    y,
-                    android.graphics.Paint().apply {
-                        isAntiAlias = true
-                        textSize = 14.sp.toPx()
-                        color = android.graphics.Color.argb(
-                            (alpha * 255).toInt(),
-                            (cue.color shr 16) and 0xFF,
-                            (cue.color shr 8) and 0xFF,
-                            cue.color and 0xFF,
-                        )
-                        // 描边：深色底上保证可读（原版是「颜色≤黑就描白」，这里统一描黑边）
-                        setShadowLayer(2f, 1f, 1f, android.graphics.Color.BLACK)
-                    },
-                )
+                canvas.nativeCanvas.drawText(cue.text, x, y, paint)
             }
         }
     }

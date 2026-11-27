@@ -79,7 +79,7 @@ class SpiderJarRuntime(private val context: Context) {
             // 表现为分类表为空或只有一级分类。
             spider.homeContent(true)
         } ?: return emptyList()
-        lastHomeJson = json
+        lastHome = HomeSnapshot(site.key, json)
         return SpiderJsonParser.parseCategories(json)
     }
 
@@ -90,15 +90,20 @@ class SpiderJarRuntime(private val context: Context) {
      * 这是唯一能展示内容的入口 —— TVBox 的「首页推荐」用的正是它。</p>
      */
     fun getHomeRecommend(site: VodSite): List<VodItem> {
-        val json = lastHomeJson ?: call(site, "homeContent") { it.homeContent(true) }
+        // 缓存必须带 siteKey：首页/详情会并发拉多个站点，只按「最近一次」取会把
+        // A 站的首页内容当成 B 站的展示出来。
+        val json = lastHome?.takeIf { it.siteKey == site.key }?.json
+            ?: call(site, "homeContent") { it.homeContent(true) }
             ?: return emptyList()
-        lastHomeJson = json
+        lastHome = HomeSnapshot(site.key, json)
         return SpiderJsonParser.parseItems(json, site.key, site.name)
     }
 
     /** 最近一次 homeContent 原始返回（首页推荐与分类共用同一次请求，避免重复打网络）。 */
+    private data class HomeSnapshot(val siteKey: String, val json: String)
+
     @Volatile
-    private var lastHomeJson: String? = null
+    private var lastHome: HomeSnapshot? = null
 
     fun getItems(
         site: VodSite,
@@ -147,10 +152,9 @@ class SpiderJarRuntime(private val context: Context) {
             spider.playerContent(flag, episode.url, vipParseFlags)
         }
         if (json.isNullOrBlank()) {
-            throw IllegalStateException(
-                "爬虫没有返回播放地址（playerContent 为空）" +
-                    "；lineFlag=$flag，vipFlags=${vipParseFlags.size} 个"
-            )
+            // 诊断信息进日志；抛给 UI 的文案只保留用户能理解的因果
+            log("[spider] ${site.name}.playerContent 为空（lineFlag=$flag, vipFlags=${vipParseFlags.size}）")
+            throw IllegalStateException("这条线路没有返回可播放地址，可能需要 VIP 或解析服务；换一条线路试试")
         }
         return SpiderJsonParser.parsePlayRequest(json, episode.name)
     }

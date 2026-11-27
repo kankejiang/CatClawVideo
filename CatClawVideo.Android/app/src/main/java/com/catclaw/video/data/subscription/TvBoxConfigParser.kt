@@ -180,11 +180,26 @@ object TvBoxConfigParser {
             val timeout = s.intOrNull("timeout")
 
             val spiderKind = classifySpiderKind(type, api, jar)
-            // 原版规则：MacCMS json（type=1）且 api 是 http 且不是 csp_ → 可播
-            val playable = spiderKind == SpiderKind.NONE &&
-                type == 1 &&
-                api.startsWith("http", ignoreCase = true) &&
-                !api.contains("csp_", ignoreCase = true)
+            // 「可用」= 宿主当前有对应实现：
+            //   · MacCMS（type 0/1 + http）走内置 HTTP 适配器（JSON/XML 双协议）
+            //   · csp_ + 有 jar 包 走 DexClassLoader 运行时
+            // JS 脚本源与缺包的 jar 才是真的不可用 —— 它们只解析出来占位，
+            // 不进首页站点列表、不参与搜索（否则用户点进去必然空列表）。
+            val jarPath = jar?.substringBefore(';')?.trim()
+            val supported = when {
+                spiderKind == SpiderKind.NONE &&
+                    (type == 0 || type == 1) &&
+                    api.startsWith("http", ignoreCase = true) -> true
+
+                spiderKind == SpiderKind.JAR &&
+                    api.startsWith("csp_", ignoreCase = true) &&
+                    !jarPath.isNullOrEmpty() -> true
+
+                else -> false
+            }
+            // TVBox 的约定是「默认都参与搜索，站点可用 searchable=0 关掉」，
+            // 这里保持一致；脚本源无论如何都不参与。
+            val searchable = if (!supported) false else readFlag(s, "searchable") ?: true
 
             out.add(
                 VodSite(
@@ -197,8 +212,8 @@ object TvBoxConfigParser {
                     jar = fixRelative(jar, baseUrl),
                     spiderKind = spiderKind,
                     timeoutSeconds = timeout,
-                    declaredSearch = playable,
-                    statusNote = if (playable) null else classifyNote(type, api, jar),
+                    declaredSearch = searchable,
+                    statusNote = if (supported) null else unsupportedNote(type, api, spiderKind, jarPath),
                 )
             )
         }
@@ -226,19 +241,18 @@ object TvBoxConfigParser {
         return SpiderKind.JAR
     }
 
-    private fun classifyNote(type: Int, api: String, spiderPkg: String?): String = when {
-        type == 3 && api.startsWith("csp_", ignoreCase = true) -> {
-            val pkgPath = spiderPkg?.substringBefore(';')?.substringBefore('?')
-            if (!pkgPath.isNullOrEmpty() && pkgPath.endsWith(".js", ignoreCase = true)) {
-                "JS 爬虫源 · 需 JS 引擎"
-            } else {
-                "jar 爬虫源 · 需 spider 运行时"
-            }
-        }
-        type == 3 && api.startsWith("http", ignoreCase = true) -> "脚本爬虫源 · 需 JS 引擎"
-        type == 3 -> "爬虫源 · 需 spider 运行时"
-        type == 0 -> "MacCMS xml · 地址不可用"
-        type == 1 -> "MacCMS json · 地址不可用"
+    /** 不可用原因：只说明「宿主缺什么」，不再把「需要运行时但已经具备」误标成不可播。 */
+    private fun unsupportedNote(
+        type: Int,
+        api: String,
+        kind: SpiderKind,
+        jarPath: String?,
+    ): String = when {
+        kind == SpiderKind.SCRIPT -> "JS 脚本源 · 需 JS 引擎（本版未接入）"
+        kind == SpiderKind.JAR && api.startsWith("csp_", ignoreCase = true) && jarPath.isNullOrEmpty() ->
+            "缺少 spider 包地址（订阅未声明 jar/spider）"
+        type == 3 -> "爬虫源类型不识别：${api.take(48)}"
+        type == 0 || type == 1 -> "接口地址不可用：${api.take(48)}"
         else -> "type $type · 暂不支持"
     }
 

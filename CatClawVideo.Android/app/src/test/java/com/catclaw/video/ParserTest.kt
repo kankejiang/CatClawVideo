@@ -5,6 +5,7 @@ import com.catclaw.video.data.provider.SpiderJsonParser
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -299,5 +300,44 @@ class ParserTest {
         assertEquals(2, srcs.size)
         assertTrue(srcs[0].episodes[0].url.contains("/share/"))
         assertTrue(srcs[1].episodes[0].url.contains(".m3u8"))
+    }
+
+    // ── 站点可用性判定（UI 的站点列表 / 搜索范围都依赖它） ──────────
+
+    @Test
+    fun `jar spider site with declared jar is playable`() {
+        // 之前的判定只认 MacCMS(type=1)，把 100+ 个 csp_ 站点全标成不可播，
+        // 导致首页站点列表与跨源搜索把它们整片过滤掉。
+        val json = """
+            {"spider":"http://x/spider.jar;md5;abc",
+             "sites":[
+               {"key":"j1","name":"Jar","type":3,"api":"csp_Wogg"},
+               {"key":"j2","name":"Js","type":3,"api":"csp_Foo","jar":"./foo.js"},
+               {"key":"s1","name":"Script","type":3,"api":"http://x/a.js"},
+               {"key":"x1","name":"Xml","type":0,"api":"http://x/api.php/provide/vod/"}
+             ]}
+        """.trimIndent()
+        val r = TvBoxConfigParser.parse(json, "x", "http://x/")
+        assertTrue(r is TvBoxConfigParser.LoadResult.Sites)
+        val sites = (r as TvBoxConfigParser.LoadResult.Sites).sites
+
+        assertTrue("有 jar 的 csp_ 站点应可用", sites[0].playable)
+        assertFalse("包是 .js 的 csp_ 站点应判为不可用", sites[1].playable)
+        assertNotNull("不可用站点必须给出原因", sites[1].statusNote)
+        assertFalse("http 脚本源需要 JS 引擎", sites[2].playable)
+        assertTrue("MacCMS XML(type=0) 由内置适配器支持", sites[3].playable)
+    }
+
+    @Test
+    fun `searchable flag is honored for supported sites`() {
+        val json = """
+            {"sites":[
+              {"key":"a","name":"A","type":1,"api":"http://a/api.php/provide/vod/"},
+              {"key":"b","name":"B","type":1,"api":"http://b/api.php/provide/vod/","searchable":0}
+            ]}
+        """.trimIndent()
+        val sites = (TvBoxConfigParser.parse(json, "x", "http://x/") as TvBoxConfigParser.LoadResult.Sites).sites
+        assertTrue(sites[0].declaredSearch)
+        assertFalse("searchable=0 的站点不参与跨源搜索", sites[1].declaredSearch)
     }
 }

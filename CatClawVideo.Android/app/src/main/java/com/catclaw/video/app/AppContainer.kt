@@ -77,6 +77,8 @@ class AppContainer(context: Context) {
     private fun restoreLastSubscription() {
         val saved = runCatching { db.listSubscriptions() }.getOrDefault(emptyList())
         val last = saved.lastOrNull() ?: return
+        // 先置 loading：首页首帧就不会先闪一下「还没有片源」再跳成骨架
+        _loading.value = true
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { loadSubscription(last.first) }
                 .onFailure { _error.value = "恢复上次订阅失败：${it.message}" }
@@ -194,6 +196,28 @@ class AppContainer(context: Context) {
 
     fun cachedPlaySources(key: String): List<com.catclaw.video.data.model.VodPlaySource>? =
         playSourceCache[key]
+
+    // ── 观看记录（UI 用挂起函数包裹，避免在主线程直接查库） ──────────
+
+    suspend fun recentHistory(limit: Int = 8): List<VideoDatabase.HistoryRow> =
+        withContext(Dispatchers.IO) {
+            runCatching { db.listHistory(limit) }.getOrDefault(emptyList())
+        }
+
+    /** 详情页「继续观看」：拿到该影片上次的集名与进度。 */
+    suspend fun resumeFor(item: com.catclaw.video.data.model.VodItem): VideoDatabase.HistoryRow? =
+        withContext(Dispatchers.IO) {
+            runCatching { db.findHistory(item.sourceKey, item.id) }.getOrNull()
+        }
+
+    /** 参与跨源搜索的站点数（UI 上先告诉用户搜索范围）。 */
+    val searchableSiteCount: Int
+        get() = _sites.value.count { it.playable && it.declaredSearch }
+
+    /** 最近一次成功加载的订阅地址（源配置页回填输入框用）。 */
+    suspend fun lastSubscriptionUrl(): String? = withContext(Dispatchers.IO) {
+        runCatching { db.listSubscriptions().lastOrNull()?.first }.getOrNull()
+    }
 
     fun clearError() {
         _error.value = null
