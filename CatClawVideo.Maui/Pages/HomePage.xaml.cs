@@ -1462,9 +1462,32 @@ public partial class HomePage : ContentView, ITabView, IRemoteKeyHandler
         OpenItem(item);
     }
 
+    /// <summary>
+    /// CollectionView 选中 → 观看页。
+    /// <para>Windows 上 item 容器会先吃掉指针事件：模板里的 TapGestureRecognizer 经常收不到 Tapped
+    /// （实测点海报只出现选中蓝框、页面不跳），所以补一条 SelectionChanged 通路。
+    /// <see cref="OpenItem"/> 内有 700ms 防抖，真实鼠标下两条路同时到达也只跳一次。</para>
+    /// </summary>
+    private void OnPosterSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        var sel = (sender as CollectionView)?.SelectedItem as VodItem;
+        DiagLog.Write($"[poster] SelectionChanged sender={sender?.GetType().Name} item={sel?.Title ?? "null"}");
+        if (sender is not CollectionView cv || cv.SelectedItem is not VodItem item) return;
+        cv.SelectedItem = null;        // 清掉选中，同一张卡下次点击才能再次触发
+        OpenItem(item);
+    }
+
+    /// <summary>OpenItem 防抖（Tap 与 SelectionChanged 可能同一手势触发两次）。</summary>
+    private DateTime _lastOpenAt;
+
     /// <summary>进入观看页（带源定位参数；type 必传——猫爪源等无 api 特征的源靠它路由）</summary>
     private void OpenItem(VodItem item)
     {
+        var now = DateTime.UtcNow;
+        if ((now - _lastOpenAt).TotalMilliseconds < 700) return;
+        _lastOpenAt = now;
+        DiagLog.Write($"[poster] OpenItem '{item.Title}' tag={item.Tag ?? "-"} action={(item.Action ?? "").Length}");
+
         // ⓪ 主页推荐行的特殊卡（TVBox 语义）：
         //    历史卡 → 直接回观看页续看（卡片上带着与 HistoryPage 同一套回跳参数）；
         //    豆瓣卡 → 跳搜索页跨源搜片名（豆瓣条目没有源，TVBox 是详情搜不到再快搜，我们一步到位）

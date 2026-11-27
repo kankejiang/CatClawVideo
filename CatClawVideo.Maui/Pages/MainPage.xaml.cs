@@ -1,4 +1,4 @@
-using CatClawVideo.Core.Interfaces;
+﻿using CatClawVideo.Core.Interfaces;
 using CatClawVideo.Maui.Services;
 using CatClawVideo.Maui.ViewModels;
 using AppTheme = CatClawVideo.Core.Interfaces.AppTheme;
@@ -72,6 +72,16 @@ public partial class MainPage : ContentPage, IRemoteKeyHandler
         Dispatcher.StartTimer(TimeSpan.FromMilliseconds(300),
             () => { (Application.Current as App)?.SyncTitleBarDrag(); return false; });
 #endif
+
+        // 局域网遥控的待播队列（对位 TVBox /action 的 push → 播放）：3s 轮一次，
+        // 电脑浏览器点「推到电视」后本机自动打开播放器。
+        // ⚠ 2026-11-27：这段原来被误写在 #if ANDROID 的 LogLayoutChain() 里 —— Windows 端
+        //   /rc/push 收了请求、队列也进了，但**没有任何人消费**（实测推送后不跳播放页）。
+        Dispatcher.StartTimer(TimeSpan.FromSeconds(3), () =>
+        {
+            _ = TakeRemotePushesAsync();
+            return true;   // 常驻：遥控器随时可能推
+        });
 #if ANDROID
         LogLayoutChain();
 #endif
@@ -636,14 +646,6 @@ public partial class MainPage : ContentPage, IRemoteKeyHandler
     /// bottom margin 抵消，让内容延伸到底部系统栏上沿——去除启动时的底部大片空白。</summary>
     private void LogLayoutChain()
     {
-        // 局域网遥控的待播队列（对位 TVBox /action 的 push → 播放）：3s 轮一次，
-        // 电脑浏览器点「推到电视」后本机自动打开播放器。
-        Dispatcher.StartTimer(TimeSpan.FromSeconds(3), () =>
-        {
-            _ = TakeRemotePushesAsync();
-            return true;   // 常驻：遥控器随时可能推
-        });
-
         Dispatcher.StartTimer(TimeSpan.FromMilliseconds(2500), () =>
         {
             var nav = (ContentHost.Parent is Grid g && g.Children.Count > 0 && g.Children[0] is VisualElement v)
@@ -689,6 +691,7 @@ public partial class MainPage : ContentPage, IRemoteKeyHandler
         if (_pushBusy) return;
         var pending = Core.Services.RemoteControlHub.TakePending();
         if (pending.Count == 0) return;
+        DiagLog.Write($"[遥控] 取到 {pending.Count} 条待播：{pending[^1]}");
         _pushBusy = true;
         try
         {
@@ -713,6 +716,7 @@ public partial class MainPage : ContentPage, IRemoteKeyHandler
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[遥控] 待播处理失败：{ex.Message}");
+            DiagLog.Write($"[遥控] 待播处理失败：{ex.GetType().Name}: {ex.Message}");
         }
         finally
         {

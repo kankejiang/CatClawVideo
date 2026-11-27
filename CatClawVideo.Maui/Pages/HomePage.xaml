@@ -120,6 +120,7 @@
                            TextColor="{DynamicResource TextPrimaryColor}" VerticalOptions="Center" />
                 </HorizontalStackLayout>
                 <CollectionView Grid.Row="1" x:Name="HomeGrid" SelectionMode="Single"
+                                SelectionChanged="OnPosterSelectionChanged"
                                 ItemsSource="{Binding HomeRecItems}"
                                 ItemsUpdatingScrollMode="KeepScrollOffset">
                     <CollectionView.ItemsLayout>
@@ -173,6 +174,7 @@
         <!-- 海报网格（真数据：当前源影片列表；列数与卡片高度由代码按可用空间自适应，
              保证卡片宽高比贴近海报 2:3 且一整行能完整显示） -->
         <CollectionView Grid.Row="2" x:Name="PosterGrid" SelectionMode="Single" ItemsSource="{Binding Items}"
+                        SelectionChanged="OnPosterSelectionChanged"
                         RemainingItemsThresholdReachedCommand="{Binding LoadMoreCommand}"
                         RemainingItemsThreshold="8"
                         ItemsUpdatingScrollMode="KeepScrollOffset">
