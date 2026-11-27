@@ -3,6 +3,7 @@ package com.catclaw.video
 import com.catclaw.video.data.danmaku.DanmakuSource
 import com.catclaw.video.data.provider.SpiderJsonParser
 import com.catclaw.video.data.subscription.SubscriptionDecoder
+import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.catclaw.video.ui.components.parseCoverSpec
 import org.junit.Assert.assertEquals
@@ -366,5 +367,24 @@ class ParserTest {
         assertEquals("https://cdn.com/x.jpg", parseCoverSpec("//cdn.com/x.jpg")!!.url)
         assertTrue(parseCoverSpec("https://a.com/b.jpg@2x.jpg")!!.headers.isEmpty())
         assertNull(parseCoverSpec("   "))
+    }
+
+    // ── 多仓线路标记（url#line=N） ──────────────────────────────
+
+    @Test
+    fun `subscription ref parses and rewrites line marker`() {
+        val parsed = SubscriptionRef.parse("http://a.com/sub.json#line=2")
+        assertEquals("http://a.com/sub.json", parsed.url)
+        assertEquals(2, parsed.lineIndex)
+
+        assertEquals(0, SubscriptionRef.parse("http://a.com/sub.json").lineIndex)
+        assertEquals(
+            "http://a.com/sub.json#line=2",
+            SubscriptionRef.withLine("http://a.com/sub.json#line=1", 2),
+        )
+        assertEquals(
+            "http://a.com/sub.json",
+            SubscriptionRef.withLine("http://a.com/sub.json#line=2", 0),
+        )
     }
 }

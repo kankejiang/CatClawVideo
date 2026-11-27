@@ -10,6 +10,7 @@ import com.catclaw.video.data.provider.MacCmsProvider
 import com.catclaw.video.data.provider.SpiderJarRuntime
 import com.catclaw.video.data.provider.VodRepository
 import com.catclaw.video.data.subscription.SubscriptionDecoder
+import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,20 @@ class AppContainer(context: Context) {
     @Volatile
     var danmakuTemplate: String? = null
 
+    /** 当前生效的订阅地址（含 `#line=N`），源配置页用来标记「使用中」。 */
+    private val _activeSubscriptionUrl = MutableStateFlow<String?>(null)
+    val activeSubscriptionUrl: StateFlow<String?> = _activeSubscriptionUrl.asStateFlow()
+
+    /**
+     * 已保存/加载过的订阅。
+     *
+     * <p>用 StateFlow 而不是「页面自己查一次库」：解析成功后要立刻反映到列表，
+     * 而 [loadSubscription] 还会顺带拉分类（站点慢时可能 20s），不能让保存状态跟着等。</p>
+     */
+    private val _savedSubscriptions = MutableStateFlow<List<VideoDatabase.SubscriptionRow>>(emptyList())
+    val savedSubscriptions: StateFlow<List<VideoDatabase.SubscriptionRow>> =
+        _savedSubscriptions.asStateFlow()
+
     /** 首页/搜索列表里回查条目（详情页路由只带 key+id）。 */
     private val itemIndex = mutableMapOf<String, VodItem>()
 
@@ -72,15 +87,20 @@ class AppContainer(context: Context) {
         // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
         // 少了这一步，重装/重启后首页永远是「还没有片源」。
         restoreLastSubscription()
+        // 订阅列表要能立刻显示，不必等恢复完成
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { refreshSavedSubscriptions() }
+        }
     }
 
     private fun restoreLastSubscription() {
-        val saved = runCatching { db.listSubscriptions() }.getOrDefault(emptyList())
-        val last = saved.lastOrNull() ?: return
+        // 列表按 added_at DESC，第一条就是最近加载的那条
+        val saved = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
+        val latest = saved.firstOrNull() ?: return
         // 先置 loading：首页首帧就不会先闪一下「还没有片源」再跳成骨架
         _loading.value = true
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            runCatching { loadSubscription(last.first) }
+            runCatching { loadSubscription(latest.url) }
                 .onFailure { _error.value = "恢复上次订阅失败：${it.message}" }
         }
     }
@@ -103,26 +123,38 @@ class AppContainer(context: Context) {
 
     /**
      * 加载一条订阅并解析成站点列表。支持多仓递归（`urls` → 选线 → 再加载）。
+     *
+     * @param lineIndex 多仓线路下标；传 -1 表示「用地址里 `#line=N` 声明的值」
      */
-    suspend fun loadSubscription(url: String, lineIndex: Int = 0): Result<List<VodSite>> =
+    suspend fun loadSubscription(rawUrl: String, lineIndex: Int = -1): Result<List<VodSite>> =
         withContext(Dispatchers.IO) {
             _loading.value = true
             _error.value = null
             try {
-                val result = loadSubscriptionInternal(url, lineIndex, depth = 0)
+                val ref = SubscriptionRef.parse(rawUrl)
+                val index = if (lineIndex >= 0) lineIndex else ref.lineIndex
+                val result = loadSubscriptionInternal(ref.url, index, depth = 0)
                 result.fold(
                     onSuccess = { sites ->
                         _sites.value = sites
-                        // 自动选中第一个可播站点并拉分类
+                        // 先落库并广播：站点分类可能很慢，保存状态不该跟着等
+                        val stored = SubscriptionRef.withLine(ref.url, index)
+                        db.addSubscription(
+                            stored,
+                            sites.firstOrNull()?.subscriptionName ?: ref.url,
+                        )
+                        _activeSubscriptionUrl.value = stored
+                        refreshSavedSubscriptions()
+                        // 再拉分类（首页依赖它出内容）
                         sites.firstOrNull { it.playable }?.let { selectSite(it) }
-                        db.addSubscription(url, sites.firstOrNull()?.subscriptionName ?: url)
                         Result.success(sites)
                     },
                     onFailure = { e ->
                         _error.value = e.message
                         Result.failure(e)
                     }
-                )            } finally {
+                )
+            } finally {
                 _loading.value = false
             }
         }
@@ -152,8 +184,8 @@ class AppContainer(context: Context) {
                 Result.success(parsed.sites)
             }
             is TvBoxConfigParser.LoadResult.Lines -> {
-                // 多仓：默认取选中的线路继续加载
-                loadSubscriptionInternal(parsed.resolvedFrom, lineIndex, depth + 1)
+                // 外层仓线已经选定，真正配置里不会再有 urls，重置为 0
+                loadSubscriptionInternal(parsed.resolvedFrom, 0, depth + 1)
             }
             is TvBoxConfigParser.LoadResult.Fail ->
                 Result.failure(IllegalStateException(parsed.message))
@@ -163,11 +195,26 @@ class AppContainer(context: Context) {
     /** 探测是不是多仓（用于 UI 先让用户选线）。 */
     suspend fun probeLines(url: String): List<TvBoxConfigParser.SubscriptionLine> =
         withContext(Dispatchers.IO) {
-            when (val r = SubscriptionDecoder.fetch(url)) {
+            val clean = SubscriptionRef.parse(url).url
+            when (val r = SubscriptionDecoder.fetch(clean)) {
                 is SubscriptionDecoder.Result.Ok -> TvBoxConfigParser.probeLines(r.text)
                 else -> emptyList()
             }
         }
+
+    /** 已保存/加载过的订阅（源配置页的订阅管理列表）。 */
+    private suspend fun refreshSavedSubscriptions() {
+        _savedSubscriptions.value = withContext(Dispatchers.IO) {
+            runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
+        }
+    }
+
+    /** 从历史里移除一条订阅（不影响当前已加载的站点）。 */
+    suspend fun forgetSubscription(url: String) {
+        withContext(Dispatchers.IO) { runCatching { db.removeSubscription(url) } }
+        refreshSavedSubscriptions()
+        if (_activeSubscriptionUrl.value == url) _activeSubscriptionUrl.value = null
+    }
 
     // ── 站点与分类 ──────────────────────────────────────────────
 
@@ -216,7 +263,7 @@ class AppContainer(context: Context) {
 
     /** 最近一次成功加载的订阅地址（源配置页回填输入框用）。 */
     suspend fun lastSubscriptionUrl(): String? = withContext(Dispatchers.IO) {
-        runCatching { db.listSubscriptions().lastOrNull()?.first }.getOrNull()
+        runCatching { db.listSubscriptionRows().firstOrNull()?.url }.getOrNull()
     }
 
     fun clearError() {

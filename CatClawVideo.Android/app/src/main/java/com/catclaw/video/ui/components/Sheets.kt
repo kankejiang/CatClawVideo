@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,8 +45,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.catclaw.video.data.model.SpiderKind
+import com.catclaw.video.data.model.VodFilterGroup
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.CatClawShape
 import com.catclaw.video.ui.theme.Radius
@@ -315,5 +318,189 @@ fun EpisodeProgressHint(text: String, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelMedium,
             color = CatClaw.colors.brand,
         )
+    }
+}
+
+/**
+ * 分类筛选器（对应 TVBox `GridFilterDialog`）。
+ *
+ * <p>分组内单选：再点一次已选项 = 取消（等同「全部」）。应用时只把有值的项交给仓库，
+ * 空值不写进 filter map —— TVBox 的 `extend` 也是这个语义。</p>
+ *
+ * <p>为什么用底部弹层而不是对话框：筛选器通常 3-5 组、每组 10+ 选项，
+ * 对话框在手机上会顶到键盘区且滚动体验差。</p>
+ */
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun FilterSheet(
+    categoryName: String,
+    groups: List<VodFilterGroup>,
+    initial: Map<String, String>,
+    onApply: (Map<String, String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val selected = remember(groups) {
+        androidx.compose.runtime.mutableStateMapOf<String, String>().apply { putAll(initial) }
+    }
+    val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.78f).dp
+
+    CatClawSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .padding(horizontal = Space.screenH),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "筛选",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CatClaw.colors.textPrimary,
+                    )
+                    Text(
+                        text = categoryName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                }
+                if (selected.isNotEmpty()) {
+                    GhostButton(text = "重置", onClick = { selected.clear() })
+                }
+            }
+            Spacer(Modifier.height(Space.sm))
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                contentPadding = PaddingValues(bottom = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.lg),
+            ) {
+                items(groups, key = { it.key }) { group ->
+                    Column {
+                        Text(
+                            text = group.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CatClaw.colors.textSecondary,
+                        )
+                        Spacer(Modifier.height(Space.sm))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                            verticalArrangement = Arrangement.spacedBy(Space.sm),
+                        ) {
+                            group.values.forEach { value ->
+                                val active = selected[group.key] == value.param
+                                CatClawChip(
+                                    text = value.display.ifBlank { "全部" },
+                                    selected = active,
+                                    onClick = {
+                                        if (active) selected.remove(group.key)
+                                        else selected[group.key] = value.param
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.sm))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Space.lg),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                PrimaryButton(
+                    text = "确定",
+                    onClick = {
+                        onApply(
+                            selected.filterValues { it.isNotBlank() }
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 多仓线路选择（对应 TVBox `ApiDialog` 的选线页）。
+ *
+ * <p>订阅顶层只有 `urls` 时必须先选一条线才能拿到真配置；原实现固定取第 0 条，
+ * 用户既不知道有多条，也没法换。</p>
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LinePickerSheet(
+    lines: List<TvBoxConfigParser.SubscriptionLine>,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val rowHeight = 56
+    val estimated = (128 + lines.size * rowHeight).dp
+    val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.82f).dp
+    val sheetHeight = if (estimated < maxHeight) estimated else maxHeight
+
+    CatClawSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(sheetHeight)
+                .padding(horizontal = Space.screenH),
+        ) {
+            Text(
+                text = "选择线路",
+                style = MaterialTheme.typography.titleMedium,
+                color = CatClaw.colors.textPrimary,
+            )
+            Text(
+                text = "这是多仓订阅，共 ${lines.size} 条线路",
+                style = MaterialTheme.typography.labelSmall,
+                color = CatClaw.colors.textTertiary,
+            )
+            Spacer(Modifier.height(Space.sm))
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                listItemsIndexed(lines) { index, line ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CatClawShape.card)
+                            .clickable { onPick(index) }
+                            .padding(horizontal = Space.md, vertical = Space.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(Radius.xs))
+                                .background(CatClaw.colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        Spacer(Modifier.width(Space.md))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = line.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatClaw.colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = line.url.substringAfter("://").take(48),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

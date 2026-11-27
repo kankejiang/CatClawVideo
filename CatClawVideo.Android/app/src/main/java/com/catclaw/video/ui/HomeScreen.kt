@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,7 +20,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -40,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -55,6 +59,7 @@ import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.ContinueCard
 import com.catclaw.video.ui.components.EmptyState
 import com.catclaw.video.ui.components.ErrorState
+import com.catclaw.video.ui.components.FilterSheet
 import com.catclaw.video.ui.components.FooterStatus
 import com.catclaw.video.ui.components.PosterCard
 import com.catclaw.video.ui.components.PosterGridSkeleton
@@ -102,6 +107,9 @@ fun HomeScreen(
     var page by remember { mutableIntStateOf(1) }
     var refreshing by remember { mutableStateOf(false) }
     var showSitePicker by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    /** 每个分类各自记住自己的筛选条件（TVBox 也是按分类保存的）。 */
+    var filtersByCategory by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
 
     val scope = rememberCoroutineScope()
@@ -109,9 +117,18 @@ fun HomeScreen(
     val columns = widthClass.posterColumns
     val gridState = rememberLazyGridState()
 
-    suspend fun fetchFirstPage(site: VodSite, category: VodCategory?): List<VodItem> {
+    val selectedCategory = categories.firstOrNull { it.id == selectedCategoryId }
+    val currentFilters: Map<String, String> =
+        selectedCategoryId?.let { filtersByCategory[it] }.orEmpty()
+    val filterGroups = selectedCategory?.filters.orEmpty()
+
+    suspend fun fetchFirstPage(
+        site: VodSite,
+        category: VodCategory?,
+        filter: Map<String, String> = emptyMap(),
+    ): List<VodItem> {
         if (category != null) {
-            val got = runCatching { container.repo.getItems(site, category, 1) }
+            val got = runCatching { container.repo.getItems(site, category, 1, filter) }
                 .getOrDefault(emptyList())
             if (got.isNotEmpty()) return got
         }
@@ -125,7 +142,7 @@ fun HomeScreen(
         loadingMore = true
         try {
             val next = page + 1
-            val got = runCatching { container.repo.getItems(site, category, next) }
+            val got = runCatching { container.repo.getItems(site, category, next, currentFilters) }
                 .getOrDefault(emptyList())
             // 去重追加：部分源翻页会重复返回上一页
             val existing = items.mapTo(HashSet()) { "${it.sourceKey}#${it.id}" }
@@ -153,7 +170,7 @@ fun HomeScreen(
             val cat = container.categories.value
                 .firstOrNull { it.id == selectedCategoryId }
                 ?: container.categories.value.firstOrNull()
-            val fresh = fetchFirstPage(site, cat)
+            val fresh = fetchFirstPage(site, cat, currentFilters)
             items = fresh
             page = 1
             hasMore = fresh.isNotEmpty() && cat != null
@@ -164,15 +181,15 @@ fun HomeScreen(
         }
     }
 
-    // 分类变化（含切换站点）→ 重拉第一页
-    LaunchedEffect(categories, currentSite?.key) {
+    // 分类/站点/筛选变化 → 重拉第一页
+    LaunchedEffect(categories, currentSite?.key, selectedCategoryId, currentFilters) {
         val site = currentSite ?: return@LaunchedEffect
         val cat = categories.firstOrNull { it.id == selectedCategoryId } ?: categories.firstOrNull()
         selectedCategoryId = cat?.id
         itemsLoading = true
         page = 1
         try {
-            val fresh = fetchFirstPage(site, cat)
+            val fresh = fetchFirstPage(site, cat, currentFilters)
             items = fresh
             hasMore = fresh.isNotEmpty() && cat != null
             container.rememberItems(fresh)
@@ -191,6 +208,9 @@ fun HomeScreen(
             HomeTopBar(
                 siteName = currentSite?.name,
                 siteCount = sites.count { it.playable },
+                filterAvailable = filterGroups.isNotEmpty(),
+                activeFilterCount = currentFilters.size,
+                onFilter = { showFilterSheet = true },
                 onSwitchSite = { showSitePicker = true },
                 onSettings = onOpenSettings,
             )
@@ -285,24 +305,9 @@ fun HomeScreen(
                                         CatClawChip(
                                             text = category.name,
                                             selected = category.id == selectedCategoryId,
-                                            onClick = {
-                                                if (category.id != selectedCategoryId) {
-                                                    selectedCategoryId = category.id
-                                                    scope.launch {
-                                                        val site = currentSite ?: return@launch
-                                                        itemsLoading = true
-                                                        page = 1
-                                                        try {
-                                                            val fresh = fetchFirstPage(site, category)
-                                                            items = fresh
-                                                            hasMore = fresh.isNotEmpty()
-                                                            container.rememberItems(fresh)
-                                                        } finally {
-                                                            itemsLoading = false
-                                                        }
-                                                    }
-                                                }
-                                            },
+                                            // 切换分类只改状态：拉数据统一交给上面的 LaunchedEffect，
+                                            // 保证「分类 + 筛选 + 站点」永远用同一份参数
+                                            onClick = { selectedCategoryId = category.id },
                                         )
                                     }
                                 }
@@ -364,10 +369,28 @@ fun HomeScreen(
                     showSitePicker = false
                     if (site.key != currentSite?.key) {
                         selectedCategoryId = null
+                        // 站点换了，旧筛选器是别的站点的分类 id，必须清掉
+                        filtersByCategory = emptyMap()
                         scope.launch { container.selectSite(site) }
                     }
                 },
                 onDismiss = { showSitePicker = false },
+            )
+        }
+
+        if (showFilterSheet && selectedCategory != null && filterGroups.isNotEmpty()) {
+            FilterSheet(
+                categoryName = selectedCategory.name,
+                groups = filterGroups,
+                initial = currentFilters,
+                onApply = { applied ->
+                    showFilterSheet = false
+                    val categoryId = selectedCategoryId
+                    if (categoryId != null) {
+                        filtersByCategory = filtersByCategory + (categoryId to applied)
+                    }
+                },
+                onDismiss = { showFilterSheet = false },
             )
         }
     }
@@ -391,6 +414,9 @@ fun HomeScreen(
 private fun HomeTopBar(
     siteName: String?,
     siteCount: Int,
+    filterAvailable: Boolean,
+    activeFilterCount: Int,
+    onFilter: () -> Unit,
     onSwitchSite: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -428,6 +454,37 @@ private fun HomeTopBar(
             leadingIcon = Icons.Default.SwapHoriz,
             modifier = Modifier.widthIn(max = 148.dp),
         )
+        if (filterAvailable) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                IconButton(onClick = onFilter) {
+                    Icon(
+                        Icons.Default.FilterList,
+                        contentDescription = "筛选",
+                        tint = if (activeFilterCount > 0) {
+                            CatClaw.colors.brand
+                        } else {
+                            CatClaw.colors.textSecondary
+                        },
+                    )
+                }
+                if (activeFilterCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 6.dp, end = 6.dp)
+                            .size(15.dp)
+                            .clip(CircleShape)
+                            .background(CatClaw.colors.brand),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "$activeFilterCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CatClaw.colors.onBrand,
+                        )
+                    }
+                }
+            }
+        }
         IconButton(onClick = onSettings) {
             Icon(
                 Icons.Default.Settings,

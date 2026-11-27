@@ -84,12 +84,30 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         )
     }
 
-    fun listSubscriptions(): List<Pair<String, String>> {
-        val out = mutableListOf<Pair<String, String>>()
+    fun listSubscriptions(): List<Pair<String, String>> =
+        listSubscriptionRows().map { it.url to it.name }
+
+    /** 订阅行（源配置页的「已保存订阅」列表用，带添加时间做稳定排序）。 */
+    data class SubscriptionRow(
+        val url: String,
+        val name: String,
+        val addedAt: Long,
+    )
+
+    fun listSubscriptionRows(): List<SubscriptionRow> {
+        val out = mutableListOf<SubscriptionRow>()
         readableDatabase.query(
-            "subscriptions", arrayOf("url", "name"), null, null, null, null, "added_at ASC"
+            "subscriptions", arrayOf("url", "name", "added_at"), null, null, null, null, "added_at DESC"
         ).use { c ->
-            while (c.moveToNext()) out.add(c.getString(0) to c.getString(1))
+            while (c.moveToNext()) {
+                out.add(
+                    SubscriptionRow(
+                        url = c.getString(0),
+                        name = c.getString(1),
+                        addedAt = c.getLong(2),
+                    )
+                )
+            }
         }
         return out
     }

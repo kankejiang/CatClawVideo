@@ -21,9 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +42,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.subscription.SubscriptionRef
+import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.catclaw.video.ui.components.CatClawChip
+import com.catclaw.video.ui.components.CatClawConfirmDialog
 import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.CatClawTextField
 import com.catclaw.video.ui.components.CatClawTopBar
@@ -49,6 +55,7 @@ import com.catclaw.video.ui.components.CountTag
 import com.catclaw.video.ui.components.EmptyState
 import com.catclaw.video.ui.components.GhostButton
 import com.catclaw.video.ui.components.InlineNote
+import com.catclaw.video.ui.components.LinePickerSheet
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.Panel
 import com.catclaw.video.ui.components.PrimaryButton
@@ -86,12 +93,47 @@ fun SourceConfigScreen(
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
+    var pendingLineUrl by remember { mutableStateOf<String?>(null) }
+    var pendingLines by remember { mutableStateOf<List<TvBoxConfigParser.SubscriptionLine>>(emptyList()) }
+    var showLinePicker by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
+
+    val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
+    val activeSubscriptionUrl by container.activeSubscriptionUrl.collectAsStateWithLifecycle()
 
     val filtered = remember(sites, query) {
         val kw = query.trim()
         if (kw.isEmpty()) sites else sites.filter { it.name.contains(kw, ignoreCase = true) }
     }
     val usableCount = sites.count { it.playable }
+
+    suspend fun doLoad(rawUrl: String, lineIndex: Int) {
+        val result = container.loadSubscription(rawUrl, lineIndex)
+        message = result.fold(
+            onSuccess = { list ->
+                "已解析 ${list.size} 个站点（可用 ${list.count { it.playable }} 个）"
+            },
+            onFailure = { it.message ?: "解析失败" },
+        )
+        if (result.isSuccess) {
+            input = container.activeSubscriptionUrl.value ?: rawUrl
+        }
+    }
+
+    /** 先探测多仓：多仓必须让用户选线，单仓直接加载。 */
+    suspend fun startLoad(rawUrl: String) {
+        message = null
+        container.clearError()
+        val hasLineMarker = rawUrl.contains("#line=", ignoreCase = true)
+        val lines = runCatching { container.probeLines(rawUrl) }.getOrDefault(emptyList())
+        if (lines.isNotEmpty() && !hasLineMarker) {
+            pendingLineUrl = rawUrl
+            pendingLines = lines
+            showLinePicker = true
+        } else {
+            doLoad(rawUrl, -1)
+        }
+    }
 
     // 回填当前订阅：否则用户面对的是一张空表单，不知道现在加载的是哪一条订阅
     LaunchedEffect(Unit) {
@@ -147,18 +189,7 @@ fun SourceConfigScreen(
                                     text = "加载订阅",
                                     onClick = {
                                         val url = input.trim()
-                                        if (url.isNotEmpty()) {
-                                            message = null
-                                            scope.launch {
-                                                val result = container.loadSubscription(url)
-                                                message = result.fold(
-                                                    onSuccess = { list ->
-                                                        "已解析 ${list.size} 个站点（可用 ${list.count { it.playable }} 个）"
-                                                    },
-                                                    onFailure = { it.message ?: "解析失败" },
-                                                )
-                                            }
-                                        }
+                                        if (url.isNotEmpty()) scope.launch { startLoad(url) }
                                     },
                                     loading = loading,
                                     enabled = input.isNotBlank(),
@@ -180,6 +211,24 @@ fun SourceConfigScreen(
                                 Spacer(Modifier.height(Space.sm))
                                 InlineNote(text = it, tone = CatClaw.colors.danger)
                             }
+                        }
+                    }
+
+                    if (savedSubscriptions.isNotEmpty()) {
+                        item(key = "saved-header") {
+                            SectionHeader(
+                                title = "已保存的订阅",
+                                subtitle = "共 ${savedSubscriptions.size} 条，点「使用」切换",
+                                modifier = Modifier.padding(top = Space.md),
+                            )
+                        }
+                        items(savedSubscriptions, key = { it.url }) { row ->
+                            SavedSubscriptionRow(
+                                row = row,
+                                current = row.url == activeSubscriptionUrl,
+                                onUse = { scope.launch { startLoad(row.url) } },
+                                onDelete = { deleteTarget = row },
+                            )
                         }
                     }
 
@@ -241,6 +290,39 @@ fun SourceConfigScreen(
                     }
                 }
             }
+        }
+
+        if (showLinePicker) {
+            LinePickerSheet(
+                lines = pendingLines,
+                onPick = { index ->
+                    showLinePicker = false
+                    val url = pendingLineUrl
+                    pendingLineUrl = null
+                    if (url != null) scope.launch { doLoad(url, index) }
+                },
+                onDismiss = {
+                    showLinePicker = false
+                    pendingLineUrl = null
+                },
+            )
+        }
+
+        deleteTarget?.let { target ->
+            CatClawConfirmDialog(
+                title = "从历史里移除这条订阅？",
+                message = "只移除记录，不会清空已经加载的站点。也可以之后重新加载它。",
+                confirmText = "移除",
+                destructive = true,
+                onConfirm = {
+                    deleteTarget = null
+                    scope.launch {
+                        container.forgetSubscription(target.url)
+                        snackbar.show("已从历史移除")
+                    }
+                },
+                onDismiss = { deleteTarget = null },
+            )
         }
 }
 
@@ -308,6 +390,69 @@ private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
                     color = colors.textTertiary,
                 )
             }
+        }
+    }
+}
+
+/** 已保存订阅的一行：名称 + 主机（多仓时标出线路）+ 使用/删除。 */
+@Composable
+private fun SavedSubscriptionRow(
+    row: VideoDatabase.SubscriptionRow,
+    current: Boolean,
+    onUse: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = CatClaw.colors
+    val ref = SubscriptionRef.parse(row.url)
+    val host = ref.url.substringAfter("://").substringBefore("/").ifBlank { ref.url }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CatClawShape.card)
+            .background(colors.surface)
+            .border(
+                1.dp,
+                if (current) colors.hairlineStrong else colors.hairline,
+                CatClawShape.card,
+            )
+            .padding(start = Space.md, top = Space.sm, bottom = Space.sm, end = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = row.name.ifBlank { host },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    append(host)
+                    if (ref.lineIndex > 0) append(" · 线路 ${ref.lineIndex + 1}")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (current) {
+            StatusDot(
+                text = "使用中",
+                color = colors.brand,
+                modifier = Modifier.padding(horizontal = Space.sm),
+            )
+        } else {
+            CatClawChip(text = "使用", selected = false, onClick = onUse)
+        }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Default.DeleteOutline,
+                contentDescription = "移除",
+                tint = colors.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

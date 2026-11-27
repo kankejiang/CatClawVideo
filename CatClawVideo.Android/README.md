@@ -245,18 +245,21 @@ adb logcat -s CatClawSelfTest
 | 模块 | 状态 | 说明 |
 |---|---|---|
 | 订阅解析 | ✅ | TVBox / 影视仓 / 猫爪源，含多仓递归与三重解密 |
+| 多仓选线 | ✅ | 探测到 `urls` 先让用户选线，选中结果以 `#line=N` 持久化 |
+| 订阅管理 | ✅ | 源配置页列出历史订阅，可切换/移除（当前项标记） |
 | MacCMS 片源 | ✅ | JSON + XML 双协议 |
 | spider jar | ✅ | 含 FishGuard 加固包初始化 |
 | 首页海报墙 | ✅ | 分类切换 + 分页滚动加载 |
-| 搜索 | ✅ | 跨源聚合，标题精确优先 |
-| 详情 | ✅ | 线路切换 + 剧集网格 + 收藏 |
-| 播放 | ✅ | Media3 ExoPlayer，header 透传 / HLS / 自动换线 |
+| 分类筛选器 | ✅ | 顶栏漏斗入口 + 分组芯片弹层，按分类记忆筛选条件 |
+| 搜索 | ✅ | 跨源聚合，标题精确优先，边搜边出结果 |
+| 详情 | ✅ | 线路切换 + 剧集网格 + 收藏 + 续播定位 |
+| 播放 | ✅ | Media3 ExoPlayer，header 透传 / HLS / 自动换线 / 选集弹层 |
 | 继续观看 / 收藏 | ✅ | 进度条 + 一键续播 |
-| 弹幕 | ✅ | 订阅 `danmaku` 模板 → XML/弹弹play JSON |
+| 弹幕 | ✅ | 订阅 `danmaku` 模板 → XML/弹弹play JSON，按帧渲染 |
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**22 个用例全绿**：
+纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**27 个用例全绿**：
 
 ```
 ParserTest > 22 tests, 22 passed
