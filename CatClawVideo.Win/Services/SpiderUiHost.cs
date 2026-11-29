@@ -20,7 +20,7 @@ namespace CatClawVideo.Win.Services;
 /// <c>ui-rows</c> 事件上行。这里把这些事件 1:1 渲染成 WinUI ContentDialog，
 /// 用户点击再通过 <c>ui-result</c> 回传给 jar 的 listener。
 ///
-/// 这样夸克以外的 UC / 阿里 / 115 / 百度 / 天翼 / 迅雷 / 123 / 光鸭 / B站 /
+/// 这样 UC / 阿里 / 115 / 百度 / 天翼 / 迅雷 / 123 / 光鸭 / B站 /
 /// 弹幕 / 海报墙 / 系统设置等 action 全部由原生实现处理，宿主不再写死网盘类型。
 /// </summary>
 public static class SpiderUiHost
@@ -94,19 +94,7 @@ public static class SpiderUiHost
         switch (name)
         {
             case "ui-dialog":
-                if (LooksLikeCloudDriveDialog(ev))
-                {
-                    // 片源脚本这套「云盘配置」是给手机 App 用的：里面的二维码要 Android
-                    // Guard 签名，桌面端点了只会弹一个永远扫不了的框。直接换成我们自己的说明，
-                    // 并且把 jar 这边按「取消」结掉，免得它一直等回包。
-                    var seq = GetInt(ev, "seq", -1);
-                    if (seq >= 0)
-                    {
-                        _ = TvBoxRuntime.Instance.SendUiResultAsync(seq, -2);
-                    }
-                    await ShowCloudDriveHintAsync();
-                    break;
-                }
+                // TVBox 契约：jar 给什么就渲染什么，宿主不认「这是哪个网盘」。
                 await ShowDialogAsync(ev);
                 break;
             case "ui-qr":
@@ -124,48 +112,17 @@ public static class SpiderUiHost
         }
     }
 
-    /// <summary>jar 这套「云盘配置 / 我的夸父 / 我的优汐」对话框在桌面端扫不了码。</summary>
-    private static bool LooksLikeCloudDriveDialog(JsonElement ev)
+    /// <summary>宿主自己的说明框（不是 jar 的对话框，不参与 ui-result 回传）。</summary>
+    public static async Task ShowInfoAsync(FrameworkElement owner, string title, string text)
     {
-        var raw = Safe(ev);
-        return raw.Contains("我的夸父", StringComparison.Ordinal)
-               || raw.Contains("我的优汐", StringComparison.Ordinal)
-               || raw.Contains("我的嘟嘟", StringComparison.Ordinal)
-               || raw.Contains("云盘配置", StringComparison.Ordinal)
-               || raw.Contains("清除账号cookie", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static async Task ShowCloudDriveHintAsync()
-    {
-        var root = new StackPanel { Width = 380, Spacing = 10 };
-        root.Children.Add(new TextBlock
-        {
-            Text = "这是片源脚本自带的「云盘配置」页，里面的二维码要手机 App 的签名环境，桌面端点开只会得到一个扫不了的框。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-        });
-        root.Children.Add(new TextBlock
-        {
-            Text = "夸克网盘：用本机原生扫码（设置 → 网盘 → 扫码登录）。\n优汐（UC）、嘟嘟（百度盘）、阿里：桌面端还没接，请改用「夸父」线路。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-        });
-
         var dialog = new ContentDialog
         {
-            XamlRoot = CatClawVideo.Win.App.MainWindow?.Content?.XamlRoot,
-            Title = "这个页面在桌面端扫不了码",
-            Content = root,
-            PrimaryButtonText = "打开夸克扫码",
+            XamlRoot = owner.XamlRoot,
+            Title = title,
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
             CloseButtonText = "知道了",
-            DefaultButton = ContentDialogButton.Primary,
         };
-        var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary &&
-            CatClawVideo.Win.App.MainWindow?.Content is FrameworkElement owner)
-        {
-            await CloudDriveDialog.ShowScanAsync(owner);
-        }
+        await dialog.ShowAsync();
     }
 
     private static async Task ShowDialogAsync(JsonElement ev)

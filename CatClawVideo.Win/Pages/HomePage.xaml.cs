@@ -201,7 +201,7 @@ public sealed partial class HomePage : Page
         try
         {
             var result = categoryId == "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey, allowFallback: false)
+                ? await RealCatalogService.LoadHomeAsync(siteKey)
                 : await RealCatalogService.LoadCategoryAsync(siteKey, categoryId);
             CatalogStore.Replace(
                 result.Films,
@@ -397,7 +397,7 @@ public sealed partial class HomePage : Page
         status.Text = $"正在加载 {choice.DisplayName}…";
         try
         {
-            var result = await RealCatalogService.LoadHomeAsync(choice.Key, allowFallback: false);
+            var result = await RealCatalogService.LoadHomeAsync(choice.Key);
             CatalogStore.Replace(
                 result.Films,
                 result.Categories,
@@ -500,7 +500,7 @@ public sealed partial class HomePage : Page
         {
             HomeIntro.Text = "登录状态已更新，正在刷新设置卡片…";
             var result = _activeCategoryId == "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey, allowFallback: false)
+                ? await RealCatalogService.LoadHomeAsync(siteKey)
                 : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId);
             CatalogStore.Replace(
                 result.Films,

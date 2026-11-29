@@ -34,7 +34,7 @@ public static class CloudDriveActions
             Trace($"action failed action={normalized}: {ex}");
             // 原生 action 失败（依赖缺失 / 站点未装载等）时不要再落回占位说明，
             // 直接把真实错误摊开，便于判断是哪一个源的设置实现不可用。
-            await CloudDriveDialog.ShowInfoAsync(owner, "原生设置项", "设置动作没有启动：\n" + ex.Message);
+            await SpiderUiHost.ShowInfoAsync(owner, "原生设置项", "设置动作没有启动：\n" + ex.Message);
             return false;
         }
     }

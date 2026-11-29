@@ -20,7 +20,7 @@ public sealed class RealHomeResult
 }
 
 /// <summary>
-/// y456y 的 type=3 站点真实数据适配。首页与详情走同一个 JavaBridge，
+/// 订阅源 type=3 站点的真实数据适配。首页与详情走同一个 JavaBridge，
 /// 演示页仍可回退；真实片源失败时不会把应用变空。
 /// </summary>
 public static class RealCatalogService
@@ -47,9 +47,9 @@ public static class RealCatalogService
         return dir;
     }
 
-    public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, bool allowFallback = true, string? categoryId = null)
+    public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null)
     {
-        // 没有任何可用片源时不要再偷偷回落到内置 y456y：片源页是空的，首页却
+        // 没有任何可用片源时不要回落到任何内置源：片源页是空的，首页却
         // 刷出一堆条目，用户会以为「删了还内置着」。快照文件丢了的残留记录也不算数。
         var hasUsableSource = !string.IsNullOrWhiteSpace(TvBoxConfigService.CurrentImportPath)
                               || TvBoxConfigService.LoadImports().Any(x => File.Exists(x.CachePath));
@@ -59,18 +59,18 @@ public static class RealCatalogService
         }
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, siteKey) ??
-                   throw new InvalidOperationException("y456y 配置里没有可用站点");
+                   throw new InvalidOperationException("当前片源里没有可用站点");
 
         var runtime = TvBoxRuntime.Instance;
         Exception? lastError = null;
-        var candidates = allowFallback
-            ? Candidates(config, site)
-            : Enumerable.Repeat(site, 1);
+        // TVBox 契约：首页只取用户选中的那个站点，失败就报失败；
+        // 不跨站点静默换源（以前会挑 FishMuou/Libvio/Wogg… 顶上，用户选的站被悄悄改掉）。
+        var candidates = Enumerable.Repeat(site, 1);
         foreach (var candidate in candidates)
         {
             try
             {
-                await runtime.LoadSiteAsync(CloudCookieInjector.WithQuark(candidate));
+                await runtime.LoadSiteAsync(candidate);
                 var home = await runtime.CallAsync(candidate.Key, "homeContent", true);
                 var homeDoc = ParseObject(home);
                 var categories = ReadCategories(homeDoc);
@@ -140,7 +140,7 @@ public static class RealCatalogService
     }
 
     public static Task<RealHomeResult> LoadCategoryAsync(string siteKey, string categoryId)
-        => LoadHomeAsync(siteKey, allowFallback: false, categoryId: categoryId);
+        => LoadHomeAsync(siteKey, categoryId: categoryId);
 
     private static async Task LoadCategoryPageAsync(
         TvBoxRuntime runtime,
@@ -167,7 +167,7 @@ public static class RealCatalogService
         var site = TvBoxConfigService.FindSite(config, film.RealSiteKey)
                    ?? throw new InvalidOperationException("找不到详情所属站点");
         var runtime = TvBoxRuntime.Instance;
-        await runtime.LoadSiteAsync(CloudCookieInjector.WithQuark(site));
+        await runtime.LoadSiteAsync(site);
         var raw = await runtime.CallAsync(site.Key, "detailContent", new object?[] { film.RealItemId });
         var doc = ParseObject(raw);
         if (doc.ValueKind != JsonValueKind.Object || !doc.TryGetProperty("list", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
@@ -192,20 +192,8 @@ public static class RealCatalogService
         }
         if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(urls))
         {
-            // Wogg 的 jar 详情在 Cloud 层会筛掉没有登录态的网盘分享，导致桌面端
-            // 明明网页有夸克/百度链接却返回空线路；这里直接读详情页兜底。
-            var woggFallback = await WoggPageFallback.TryLoadAsync(film, site);
-            if (woggFallback.Count > 0)
-            {
-                film.PlayLines = woggFallback;
-                film.LineName = woggFallback[0].Name;
-                film.Episodes = Math.Max(film.Episodes, woggFallback[0].Episodes.Count);
-                film.PlayNote = null;
-                return;
-            }
-            film.PlayNote = string.Equals(site.ClassName, "Wogg", StringComparison.OrdinalIgnoreCase)
-                ? "玩偶网页有网盘分享，但桌面没有夸克/百度网盘登录态"
-                : "订阅源没有返回播放线路";
+            // 线路完全由 jar 的 detailContent 给出（TVBox 契约）：宿主不抓网页、不补线路。
+            film.PlayNote = "订阅源没有返回播放线路";
             return;
         }
 
@@ -232,25 +220,11 @@ public static class RealCatalogService
             }
         }
 
-        // 默认线路要能播：饭太硬这族的线路顺序是 优汐(UC)/夸父(夸克)/嘟嘟(百度)，
-        // 桌面端只接了夸克。稳定排序把夸父线路顶到第一位，用户点「播放」就能出画面，
-        // 而不是先吃一条 28 秒超时的 UC 线路。
-        var ordered = lines.OrderBy(LineRank).ToList();
-        film.PlayLines = ordered;
-        film.Episodes = ordered.Count == 0 ? 0 : ordered.Max(x => x.Episodes.Count);
-        film.LineName = ordered.FirstOrDefault()?.Name ?? "";
-        film.PlayNote = ordered.Count == 0 ? "订阅源没有可播放线路" : null;
-    }
-
-    private static int LineRank(PlayLineDto line)
-    {
-        var url = (line.Episodes.FirstOrDefault()?.Url ?? "").Trim();
-        if (!url.StartsWith("{", StringComparison.Ordinal) ||
-            !QuarkShareResolver.TryParseKv(url, out _, out _, out _, out _))
-        {
-            return 2;
-        }
-        return line.Name.Contains("夸", StringComparison.Ordinal) ? 0 : 1;
+        // 顺序照搬 jar 给的 vod_play_from，宿主不重排、不猜哪个网盘能播。
+        film.PlayLines = lines;
+        film.Episodes = lines.Count == 0 ? 0 : lines.Max(x => x.Episodes.Count);
+        film.LineName = lines.FirstOrDefault()?.Name ?? "";
+        film.PlayNote = lines.Count == 0 ? "订阅源没有可播放线路" : null;
     }
 
     public static async Task<PlayInfoDto> ResolvePlayAsync(Film film, int lineIndex, int episodeIndex)
@@ -270,54 +244,13 @@ public static class RealCatalogService
         }
         var episode = line.Episodes[Math.Clamp(episodeIndex, 0, line.Episodes.Count - 1)];
 
-        // 饭太硬壳站点的网盘线路：episode.Url 是一段 JSON（分享 id + stoken + fid），
-        // 不是 URL。壳自己的 playerContent 在桌面端没有网盘登录态，会一个盘一个盘地
-        // 试到 28 秒超时；这里直接用宿主侧夸克登录态转存取直链。
-        var kvText = (episode.Url ?? "").Trim();
-        if (kvText.StartsWith("{", StringComparison.Ordinal))
-        {
-            if (QuarkShareResolver.TryParseKv(kvText, out _, out _, out _, out _))
-            {
-                var kvPlay = await QuarkShareResolver.ResolveKvAsync(kvText, episodeIndex);
-                if (kvPlay is not null && !string.IsNullOrWhiteSpace(kvPlay.Url))
-                {
-                    return kvPlay;
-                }
-                return kvPlay ?? new PlayInfoDto
-                {
-                    Title = film.Title,
-                    Note = QuarkLoginService.Load() is null
-                        ? "这条网盘线路要夸克登录 · 设置中心扫码后再播"
-                        : "网盘线路解析失败 · 换一条「夸父」线路或稍后重试",
-                };
-            }
-            // 嘟嘟那类是百度盘参数（share_id/uk/surl），桌面端没有百度登录态。
-            return new PlayInfoDto
-            {
-                Title = film.Title,
-                Note = $"「{line.Name}」是百度网盘分享 · 桌面端暂只接了夸克，换「夸父」线路",
-            };
-        }
-
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, film.RealSiteKey)
                    ?? throw new InvalidOperationException("找不到播放所属站点");
 
-        // Wogg 的夸克线路本身就是分享页 URL，Cloud.playerContent 在桌面 JRE
-        // 里会抛 IllegalMonitorStateException；直接走我们已经验证过的
-        // QuarkShareResolver，绕过 jar 的 Cloud 分支。
-        var isQuarkShare = episode.Url.Contains("pan.quark.cn/s/", StringComparison.OrdinalIgnoreCase);
-        if (isQuarkShare)
-        {
-            var quarkDirect = await QuarkShareResolver.ResolveAsync(episode.Url, episodeIndex);
-            if (quarkDirect is not null)
-            {
-                return quarkDirect;
-            }
-        }
 
         var runtime = TvBoxRuntime.Instance;
-        await runtime.LoadSiteAsync(CloudCookieInjector.WithQuark(site));
+        await runtime.LoadSiteAsync(site);
         JsonElement doc;
         try
         {
@@ -326,12 +259,6 @@ public static class RealCatalogService
         }
         catch (Exception ex)
         {
-            // 播放接口异常不能直接把未处理异常丢给 WinUI；尽量退到夸克直连。
-            if (isQuarkShare)
-            {
-                var quarkAfterError = await QuarkShareResolver.ResolveAsync(episode.Url, episodeIndex);
-                if (quarkAfterError is not null) return quarkAfterError;
-            }
             return new PlayInfoDto
             {
                 Title = film.Title,
@@ -349,33 +276,10 @@ public static class RealCatalogService
         {
             return new PlayInfoDto { Title = film.Title, Note = url };
         }
-        if (!string.IsNullOrWhiteSpace(url) &&
-            url.Contains("pan.quark.cn/s/", StringComparison.OrdinalIgnoreCase))
-        {
-            var quarkFromUrl = await QuarkShareResolver.ResolveAsync(url, episodeIndex);
-            if (quarkFromUrl is not null && !string.IsNullOrWhiteSpace(quarkFromUrl.Url))
-            {
-                return quarkFromUrl;
-            }
-        }
+
         if (string.IsNullOrWhiteSpace(url))
         {
             var reason = FirstNonEmpty(GetString(doc, "msg"), "playerContent 没有返回 url");
-            if (episode.Url.Contains("pan.quark.cn", StringComparison.OrdinalIgnoreCase))
-            {
-                var quark = await QuarkShareResolver.ResolveAsync(episode.Url, episodeIndex);
-                if (quark is not null)
-                {
-                    return quark;
-                }
-                reason = QuarkLoginService.Load() is null
-                    ? "夸克网盘未登录 · 在设置中心点「扫码登录」"
-                    : "夸克网盘解析失败 · 请重试或重新扫码";
-            }
-            else if (line.Name.Contains("夸克", StringComparison.Ordinal))
-            {
-                reason = "夸克网盘线路没有返回播放地址";
-            }
             return new PlayInfoDto
             {
                 Title = film.Title,
@@ -451,7 +355,7 @@ public static class RealCatalogService
             CurrentEpisode = 1,
             Genres = "测试 / HLS",
             Quote = "先确认放映机是亮的，再谈片源。",
-            Description = "用于验证 libmpv 播放链路的公开 HLS 测试信号（Big Buck Bunny）。它不属于 y456y 片源。",
+            Description = "用于验证 libmpv 播放链路的公开 HLS 测试信号（Big Buck Bunny）。它不属于任何片源。",
             Director = "CatClaw",
             Writer = "CatClaw",
             Cast = "测试卡",
@@ -473,18 +377,6 @@ public static class RealCatalogService
         };
     }
 
-    private static IEnumerable<TvBoxSiteConfig> Candidates(TvBoxConfigDoc config, TvBoxSiteConfig first)
-    {
-        yield return first;
-        foreach (var key in new[] { "FishMuou", "Libvio", "Wogg", "DianYingYunJi", "ShuangXing" })
-        {
-            var found = config.Sites.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
-            if (found is not null && !string.Equals(found.Key, first.Key, StringComparison.OrdinalIgnoreCase))
-            {
-                yield return found;
-            }
-        }
-    }
 
     private sealed class CategoryRow
     {
@@ -552,12 +444,7 @@ public static class RealCatalogService
             CurrentEpisode = 1,
             Episodes = ParseEpisodes(remarks),
         };
-        if (film.Action == "quark_status")
-        {
-            film.Duration = QuarkLoginService.Load() is { } account
-                ? $"已登录 · {account.DisplayName}"
-                : "未登录";
-        }
+
         film.PosterPath = null; // 由 DownloadPostersAsync 填
         film.BackdropPath = null;
         film.RemotePosterUrl = pic;

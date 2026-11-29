@@ -22,7 +22,7 @@ public sealed partial class SourceConfigPage : Page
     {
         InitializeComponent();
         // 不再内置任何片源：片源页只显示用户自己接入的订阅。
-        // （之前硬塞一条 y456y，删了换 tab 又长回来，纯属噪音。）
+        // （之前硬塞过一条内置源，删了换 tab 又长回来，纯属噪音。）
         SourceRepeater.ItemsSource = _sources;
         Loaded += SourceConfigPage_Loaded;
     }
@@ -143,7 +143,7 @@ public sealed partial class SourceConfigPage : Page
 
         try
         {
-            // 每条源读自己的快照：导入的订阅不能借 y456y 的配置来列站点
+            // 每条源读自己的快照：导入的订阅不能借默认配置来列站点
             // （之前切「饭太硬」弹出来的是 104 个木偶站，就是因为这里用了默认配置）。
             var config = string.IsNullOrWhiteSpace(row.CachePath)
                 ? await TvBoxConfigService.LoadAsync()
@@ -272,7 +272,7 @@ public sealed partial class SourceConfigPage : Page
                 await TvBoxConfigService.LoadFromCacheAsync(_activeSourceRow.CachePath, activate: true);
             }
 
-            var result = await RealCatalogService.LoadHomeAsync(choice.Key, allowFallback: false);
+            var result = await RealCatalogService.LoadHomeAsync(choice.Key);
             CatalogStore.Replace(
                 result.Films,
                 result.Categories,
@@ -441,35 +441,18 @@ public sealed partial class SourceConfigPage : Page
         }
         _sources[index] = row.WithStatus("检测中", true, pending: true);
         RefreshUi();
-        if (!row.Address.Contains("y456y", StringComparison.OrdinalIgnoreCase))
-        {
-            _sources[index] = row.WithStatus("检测中", true, pending: true);
-            RefreshUi();
-            try
-            {
-                // 饭太硬这类订阅可能返回“封面图 + 图片尾部 base64 配置”，
-                // 不能只按纯 JSON 文本判断，必须走 decoder。
-                var config = await TvBoxConfigService.LoadFromUrlAsync(row.Address, row.Name);
-                var saved = TvBoxConfigService.LoadImports()
-                    .FirstOrDefault(x => string.Equals(x.Url, row.Address, StringComparison.OrdinalIgnoreCase));
-                var usability = TvBoxConfigService.GuardBlockedReason(config);
-                _sources[index] = row.WithStatus(
-                    $"已导入 · {config.Sites.Count} 个站点", true,
-                    count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
-                    cachePath: saved?.CachePath ?? "",
-                    kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
-            }
-            catch (Exception ex)
-            {
-                _sources[index] = row.WithStatus($"失败：{Short(ex.Message)}", false);
-            }
-            RefreshUi();
-            return;
-        }
         try
         {
-            var result = await RealCatalogService.LoadHomeAsync();
-            _sources[index] = row.WithStatus(result.SiteName, true);
+            // 订阅可能是「封面图 + 图片尾部 base64 配置」，不能只按纯 JSON 判断，必须走 decoder。
+            var config = await TvBoxConfigService.LoadFromUrlAsync(row.Address, row.Name);
+            var saved = TvBoxConfigService.LoadImports()
+                .FirstOrDefault(x => string.Equals(x.Url, row.Address, StringComparison.OrdinalIgnoreCase));
+            var usability = TvBoxConfigService.GuardBlockedReason(config);
+            _sources[index] = row.WithStatus(
+                $"已导入 · {config.Sites.Count} 个站点", true,
+                count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
+                cachePath: saved?.CachePath ?? "",
+                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
         }
         catch (Exception ex)
         {
@@ -561,7 +544,7 @@ public sealed partial class SourceConfigPage : Page
         {
             return;
         }
-        // 开关已经是「开」的那一行：点它不该把源关掉（切回 y456y），只是复位一下视觉。
+        // 开关已经是「开」的那一行：点它不该把源关掉，只是复位一下视觉。
         if (row.IsActive)
         {
             RefreshUi();
@@ -595,7 +578,7 @@ public sealed partial class SourceConfigPage : Page
                     ? TvBoxConfigService.SelectedKey
                     : doc.Sites[0].Key;
                 TvBoxConfigService.SelectedKey = key;
-                result = await RealCatalogService.LoadHomeAsync(key, allowFallback: false);
+                result = await RealCatalogService.LoadHomeAsync(key);
             }
             CatalogStore.Replace(result.Films, result.Categories, result.ActiveCategoryId,
                 result.SiteKey, result.SiteName);
@@ -631,7 +614,7 @@ public sealed class SourceConfigRow
     public string Mark { get; private set; } = "";
     public string KindText { get; private set; } = "";
     public string Address { get; private set; } = "";
-    /// <summary>这条源自己的订阅快照（导入后落盘）；为空表示走默认 y456y 配置。</summary>
+    /// <summary>这条源自己的订阅快照（导入后落盘）；空串表示没有导入过。</summary>
     public string CachePath { get; private set; } = "";
     public bool IsHealthy { get; private set; }
     /// <summary>这份订阅是不是当前正在用的片源（对比当前活动快照路径）。</summary>

@@ -174,36 +174,6 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 网盘账号 -->
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18" Margin="0,16,0,0">
-                        <StackPanel>
-                            <Grid>
-                                <StackPanel>
-                                    <TextBlock Text="CLOUD / 网盘账号" Style="{StaticResource EyebrowText}" />
-                                    <TextBlock Text="片源设置" Style="{StaticResource SerifCardTitle}" Margin="0,6,0,0" />
-                                </StackPanel>
-                                <TextBlock Text="NATIVE ACTION" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                           Style="{StaticResource MonoFaintText}" FontSize="9" />
-                            </Grid>
-                            <Border Margin="0,10,0,0" Padding="0,13,0,0" BorderBrush="{StaticResource LineBrush}"
-                                    BorderThickness="0,1,0,0">
-                                <Grid>
-                                    <StackPanel>
-                                        <TextBlock Text="TVBox 原生设置" FontSize="13.5" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource PaperBrush}" />
-                                        <TextBlock x:Name="QuarkStatusText" Text="登录与网盘由片源的原生设置管理"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
-                                                HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Button Style="{StaticResource SmallGhostButtonStyle}" Click="QuarkLogin_Click" Content="打开设置" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
                     <!-- 存储 -->
                     <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
                             BorderThickness="1" CornerRadius="14" Padding="22,20,22,18" Margin="0,16,0,0">

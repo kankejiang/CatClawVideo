@@ -38,23 +38,6 @@ public sealed partial class SettingsPage : Page
         UpdateThemeButtons();
         SavedLabel.Text = "";
         CacheSizeText.Text = "0 B";
-        RefreshQuarkStatus();
-    }
-
-    private void RefreshQuarkStatus()
-    {
-        var account = QuarkLoginService.Load();
-        QuarkStatusText.Text = account is null
-            ? "登录与网盘由片源的原生设置管理"
-            : $"桌面缓存 · {account.DisplayName} · {account.SavedAt:MM-dd HH:mm}";
-    }
-
-    private async void QuarkLogin_Click(object sender, RoutedEventArgs e)
-    {
-        // 不再由桌面自绘二维码：直接调用 FishConfig 的原生 action，
-        // 由 SpiderUiHost 渲染 jar 自带的扫码/登录对话框。
-        await CloudDriveActions.HandleAsync(this, "quark_scan", "FishConfig");
-        SavedLabel.Text = "已打开片源原生设置";
     }
 
     private void Theme_Click(object sender, RoutedEventArgs e)

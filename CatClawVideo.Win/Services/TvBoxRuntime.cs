@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace CatClawVideo.Win.Services;
 
 /// <summary>
-/// 一个可装载的 TVBox 站点（来自 y456y 的 TVBox JSON）。
+/// 一个可装载的 TVBox 站点（来自订阅 JSON）。
 /// </summary>
 public sealed class TvBoxSiteConfig
 {
@@ -53,13 +53,11 @@ public sealed class TvBoxConfigDoc
 }
 
 /// <summary>
-/// y456y 的订阅配置读取。根地址用 okhttp UA 才返回 TVBox JSON；
-/// 普通浏览器 UA 返回导航页，所以这里显式带 UA，并在失败时回退本地配置。
+/// 订阅配置读取。只认用户导入的订阅（LoadFromUrlAsync / LoadFromCacheAsync），
+/// 不再有任何内置默认源 —— 与 TVBox 一致：源由用户自己加。
 /// </summary>
 public static class TvBoxConfigService
 {
-    public const string DefaultUrl = "http://www.y456y.com/";
-    private const string UserAgent = "okhttp/3.15";
     private static readonly object Gate = new();
     private static TvBoxConfigDoc? _config;
     private static string? _selectedKey;
@@ -101,57 +99,12 @@ public static class TvBoxConfigService
 
     /// <summary>
     /// 当前启用的导入订阅快照路径。之前只在内存里（_configCachePath），重启就丢，
-    /// 表现是「明明启用了饭太硬，下次打开又回到 y456y」。
+    /// 表现是「明明启用了某个订阅，下次打开又回到旧源」。
     /// </summary>
     private static string ActiveSourcePath()
     {
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(root, "CatClawVideo", "active-source.txt");
-    }
-
-    private static string HiddenDefaultPath()
-    {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(root, "CatClawVideo", "hidden-default-source.txt");
-    }
-
-    /// <summary>
-    /// 内置 y456y 这条源被用户移除过。以前它写死在页面构造函数里，删掉一换 tab 就又长回来；
-    /// 现在记一个标记，移除后不再自动出现，空列表里可以手动恢复。
-    /// </summary>
-    public static bool DefaultSourceHidden
-    {
-        get
-        {
-            try
-            {
-                var path = HiddenDefaultPath();
-                return File.Exists(path) && File.ReadAllText(path, Encoding.UTF8).Trim() == "1";
-            }
-            catch
-            {
-                return false;
-            }
-        }
-        set
-        {
-            try
-            {
-                var path = HiddenDefaultPath();
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                if (value)
-                {
-                    File.WriteAllText(path, "1", new UTF8Encoding(false));
-                }
-                else if (File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-            }
-            catch
-            {
-            }
-        }
     }
 
     private static string ReadActiveSourcePath()
@@ -201,7 +154,9 @@ public static class TvBoxConfigService
         catch
         {
         }
-        return "FishMuou";
+        // 用户还没选过站点：留空，由 FindSite 取订阅里的第一个。
+        // （以前这里默认 "FishMuou"，等于给某个具体站点开小灶。）
+        return "";
     }
 
     /// <summary>
@@ -226,7 +181,7 @@ public static class TvBoxConfigService
             url.Trim(), cache, doc.Sites.Count, DateTimeOffset.Now));
 
         // 导入 ≠ 启用：只有用户真的「切换并载入」才把这份配置设成当前片源，
-        // 否则一导入就把首页从能用的 y456y 换到一个装不起来的源。
+        // 否则一导入就把首页从能用的源换到一个装不起来的源。
         if (activate)
         {
             lock (Gate)
@@ -242,7 +197,7 @@ public static class TvBoxConfigService
     /// <summary>导入过的订阅里缓存的明文配置路径（当前活动的那份）。</summary>
     private static string _configCachePath = "";
 
-    /// <summary>当前活动配置是否来自用户导入（而不是 y456y 默认源）。</summary>
+    /// <summary>当前活动配置是否来自用户导入。</summary>
     public static string CurrentImportPath
     {
         get { lock (Gate) { return _configCachePath; } }
@@ -423,7 +378,7 @@ public static class TvBoxConfigService
 
     public static async Task<TvBoxConfigDoc> LoadAsync(bool refresh = false)
     {
-        // 启动时优先恢复「上次启用的导入订阅」：否则重启后一律回 y456y，
+        // 启动时优先恢复「上次启用的导入订阅」：否则重启后源列表是空的，
         // 用户会以为自己启用的源没生效。
         if (!refresh)
         {
@@ -457,83 +412,18 @@ public static class TvBoxConfigService
             }
         }
 
-        string? fetched = null;
-        try
-        {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-            using var request = new HttpRequestMessage(HttpMethod.Get, DefaultUrl);
-            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-            using var response = await client.SendAsync(request);
-            if (response.IsSuccessStatusCode)
-            {
-                var text = await response.Content.ReadAsStringAsync();
-                if (text.TrimStart().StartsWith("{", StringComparison.Ordinal))
-                {
-                    fetched = text;
-                }
-            }
-        }
-        catch
-        {
-            // 离线 / 源站不可达时读本地快照
-        }
-
-        var candidates = new[]
-        {
-            CachePath(),
-            Path.Combine(AppContext.BaseDirectory, "Assets", "tvbox-y456y.json"),
-            @"D:\Code\CatClawVideo\sources\y456y-tvbox.json",
-        };
-
-        string? textToParse = fetched;
-        string usedPath = fetched is null ? "" : "remote:" + DefaultUrl;
-        if (string.IsNullOrWhiteSpace(textToParse))
-        {
-            foreach (var path in candidates)
-            {
-                if (File.Exists(path))
-                {
-                    textToParse = await File.ReadAllTextAsync(path, Encoding.UTF8);
-                    usedPath = path;
-                    break;
-                }
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(textToParse))
-        {
-            throw new InvalidOperationException("y456y：拿不到 TVBox 配置，也没有本地快照");
-        }
-
-        var doc = Parse(textToParse, usedPath);
-        try
-        {
-            if (fetched is not null)
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(CachePath())!);
-                await File.WriteAllTextAsync(CachePath(), fetched, Encoding.UTF8);
-            }
-        }
-        catch
-        {
-            // 缓存失败不影响本次解析
-        }
-
-        lock (Gate)
-        {
-            _config = doc;
-            _configCachePath = "";
-        }
-        WriteActiveSourcePath("");
-        return doc;
+        // 没有用户导入的订阅就没有片源：不回落到任何内置源。
+        throw new InvalidOperationException("还没有片源，先在「片源」里接入一个订阅");
     }
 
+    /// <summary>
+    /// 在配置里挑一个站点：优先用户选过的 key，没有就取第一个。
+    /// 不按具体爬虫类名做兜底（以前这里写死 FishCloud / Libvio，属于对某个源的偏见）。
+    /// </summary>
     public static TvBoxSiteConfig? FindSite(TvBoxConfigDoc config, string? key = null)
     {
         var wanted = key ?? SelectedKey;
         return config.Sites.FirstOrDefault(x => string.Equals(x.Key, wanted, StringComparison.OrdinalIgnoreCase))
-               ?? config.Sites.FirstOrDefault(x => string.Equals(x.ClassName, "FishCloud", StringComparison.OrdinalIgnoreCase))
-               ?? config.Sites.FirstOrDefault(x => string.Equals(x.ClassName, "Libvio", StringComparison.OrdinalIgnoreCase))
                ?? config.Sites.FirstOrDefault();
     }
 
@@ -614,11 +504,6 @@ public static class TvBoxConfigService
             ? value.GetString() ?? ""
             : "";
 
-    private static string CachePath()
-    {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(root, "CatClawVideo", "sources", "y456y-tvbox.json");
-    }
 }
 
 /// <summary>
@@ -966,7 +851,7 @@ public sealed class TvBoxRuntime : IDisposable
 
     /// <summary>
     /// 调用爬虫的原生 action（TVBox 设置项的统一入口）。所有设置卡片都走这里，
-    /// 不再由宿主按 quark_* 写死分发；jar 自己会把界面通过 ui-dialog 上行。
+    /// 宿主不按网盘类型写死分发；jar 自己会把界面通过 ui-dialog 上行。
     /// </summary>
     public async Task<string> CallActionAsync(string? siteKey, string action)
     {
