@@ -4,6 +4,62 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="{StaticResource BgBrush}">
 
+    <Page.Resources>
+        <!-- 胶囊开关：轨道 + 内嵌圆钮，比原来那个「启用 ›」文字按钮更像一个开关 -->
+        <Style x:Key="CapsuleToggleStyle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="40" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Track" CornerRadius="11"
+                                    Background="{StaticResource Surface2Brush}"
+                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                            <Ellipse x:Name="Thumb" Width="14" Height="14"
+                                     Fill="{StaticResource MutedBrush}"
+                                     HorizontalAlignment="Left" VerticalAlignment="Center"
+                                     Margin="4,0,0,0">
+                                <Ellipse.RenderTransform>
+                                    <TranslateTransform x:Name="ThumbShift" X="0" />
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CheckStates">
+                                    <VisualState x:Name="Unchecked" />
+                                    <VisualState x:Name="Checked">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ThumbShift"
+                                                             Storyboard.TargetProperty="X" To="16"
+                                                             Duration="0:0:0.14">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Track"
+                                                                           Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Thumb"
+                                                                           Storyboard.TargetProperty="Fill">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource DarkInkBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Indeterminate" />
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Page.Resources>
+
     <Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="38,0,38,56">
@@ -104,6 +160,17 @@
                                                                 <TextBlock Text="切换站点 ›" FontSize="10.5"
                                                                            Foreground="{StaticResource AccentBrush}" />
                                                             </Button>
+                                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,5,0,0"
+                                                                        VerticalAlignment="Center">
+                                                                <ToggleButton Style="{StaticResource CapsuleToggleStyle}"
+                                                                              AutomationProperties.Name="启用片源开关"
+                                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
+                                                                              CommandParameter="{Binding}" Click="Activate_Click"
+                                                                              ToolTipService.ToolTip="把这个片源设为当前使用的片源" />
+                                                                <TextBlock Text="{Binding ActivateLabel}" FontSize="10.5"
+                                                                           Foreground="{Binding ActivateBrush}"
+                                                                           VerticalAlignment="Center" />
+                                                            </StackPanel>
                                                         </StackPanel>
                                                     </StackPanel>
                                                     <TextBlock Grid.Column="1" Text="{Binding Address}" Style="{StaticResource MonoText}"
@@ -118,11 +185,13 @@
                                                     <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4"
                                                                 HorizontalAlignment="Right" VerticalAlignment="Center">
                                                         <Button Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
+                                                                AutomationProperties.Name="检测片源"
                                                                 CommandParameter="{Binding}" Click="Check_Click" ToolTipService.ToolTip="检测">
                                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE823;" FontSize="15"
                                                                       Foreground="{StaticResource FaintBrush}" />
                                                         </Button>
                                                         <Button Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
+                                                                AutomationProperties.Name="移除片源"
                                                                 CommandParameter="{Binding}" Click="Delete_Click" ToolTipService.ToolTip="移除">
                                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE74D;" FontSize="15"
                                                                       Foreground="{StaticResource FaintBrush}" />
@@ -326,7 +395,7 @@
                             <ProgressRing x:Name="SiteProgress" Width="16" Height="16" IsActive="False" />
                             <TextBlock x:Name="SiteStatusText" Text="选择一个站点后切换并载入。"
                                        Style="{StaticResource BodyMutedText}" FontSize="11.5"
-                                       TextTrimming="CharacterEllipsis" MaxWidth="450" />
+                                       TextWrapping="Wrap" MaxLines="3" MaxWidth="450" />
                         </StackPanel>
                     </Grid>
                     <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,18,0,0">

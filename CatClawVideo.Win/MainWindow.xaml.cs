@@ -104,6 +104,15 @@ public sealed partial class MainWindow : Window
         ContentFrame.BackStack.Clear();
     }
 
+    /// <summary>原生设置/toast 的轻提示。设置项本身由 SpiderUiHost 弹原生对话框。</summary>
+    public void ShowStatus(string text)
+    {
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            StatusText.Text = text;
+        }
+    }
+
     public void OpenPlayer(PlayerRequest request)
     {
         AppServices.PendingPlayer = request;
@@ -145,7 +154,7 @@ public sealed partial class MainWindow : Window
 
         RailColumn.Width = new GridLength(88);
         Rail.Visibility = Visibility.Visible;
-        StatusText.Text = CatalogStore.Films.Count > 0 ? "LIVE · Y456Y" : "等待订阅源";
+        StatusText.Text = CatalogStore.Films.Count > 0 ? "LIVE · LIBRARY" : "等待订阅源";
 
         if (pageType == typeof(DetailPage))
         {
@@ -169,3 +178,4 @@ public sealed partial class MainWindow : Window
         };
     }
 }
+

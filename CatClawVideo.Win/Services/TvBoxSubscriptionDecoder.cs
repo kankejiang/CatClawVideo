@@ -1,0 +1,208 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+
+namespace CatClawVideo.Win.Services;
+
+/// <summary>
+/// TVBox / 影视仓订阅解码。饭太硬这类源不会直接返回 JSON：
+/// 常见是“一张封面图 + 图片尾部追加 base64 配置”，或者返回密文后
+/// 需要走 jiemi.php 官方解密通道。手机端已有这套逻辑，桌面端之前只
+/// 接受以 { 开头的纯文本，所以会表现为“源地址能打开但 0 个站点”。
+/// </summary>
+public static class TvBoxSubscriptionDecoder
+{
+    private const string UserAgent = "okhttp/4.x";
+    private const string DecryptEndpoint = "http://www.xn--sss604efuw.net/jm/jiemi.php?url=";
+
+    public sealed record Payload(string Text, string FinalUrl, string ContentType);
+
+    public static async Task<Payload> FetchAsync(string rawUrl, CancellationToken cancellationToken = default)
+    {
+        var uri = NormalizeUri(rawUrl);
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        // 饭太硬/影视仓的防直连会看 UA；okhttp/4.x 才会放行订阅内容。
+        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+        using var response = await client.SendAsync(request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+
+        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+        var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? uri.ToString();
+
+        var text = IsImage(bytes, contentType)
+            ? TryExtractFromImage(bytes) ?? throw new InvalidOperationException(
+                $"订阅返回的是图片/二进制，且图片尾部没有可识别的配置。最终地址：{finalUrl}（{contentType}）")
+            : Encoding.UTF8.GetString(bytes);
+
+        text = text.TrimStart('\uFEFF', '\u0000', ' ', '\t', '\r', '\n');
+        if (text.StartsWith("{", StringComparison.Ordinal) || text.StartsWith("[", StringComparison.Ordinal))
+        {
+            return new Payload(text, finalUrl, contentType);
+        }
+
+        var decrypted = await TryOfficialDecryptAsync(uri.ToString(), cancellationToken)
+            ?? throw new InvalidOperationException(
+                $"订阅返回的既不是 JSON 配置，也不是可解密的密文。最终地址：{finalUrl}（{contentType}）");
+        return new Payload(decrypted, finalUrl, contentType);
+    }
+
+    private static Uri NormalizeUri(string raw)
+    {
+        var uri = new Uri(raw.Trim(), UriKind.Absolute);
+        if (IPAddress.TryParse(uri.Host, out _))
+        {
+            return uri;
+        }
+
+        // 中文域名（饭太硬.cc）在 Windows 的 Uri 上容易保留 Unicode host；
+        // 显式转 punycode，避免 HttpClient/DNS 在不同机器上行为不一致。
+        var idn = new IdnMapping();
+        var builder = new UriBuilder(uri) { Host = idn.GetAscii(uri.Host) };
+        return builder.Uri;
+    }
+
+    private static bool IsImage(byte[] bytes, string contentType)
+    {
+        if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (bytes.Length < 4)
+        {
+            return false;
+        }
+        return (bytes[0] == 0xFF && bytes[1] == 0xD8) ||
+               (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) ||
+               (bytes[0] == 0x42 && bytes[1] == 0x4D);
+    }
+
+    private static string? TryExtractFromImage(byte[] bytes)
+    {
+        var end = FindImageEnd(bytes);
+        if (end < 0 || end + 8 >= bytes.Length)
+        {
+            return null;
+        }
+
+        var tail = Encoding.ASCII.GetString(bytes, end, bytes.Length - end);
+        var clean = new string(tail.Where(IsBase64).ToArray());
+        if (clean.Length < 16)
+        {
+            return null;
+        }
+
+        // 先按 4 字节对齐扫（配置前可能带一段定长盐）。
+        for (var skip = 0; skip < Math.Min(256, clean.Length - 4); skip += 4)
+        {
+            var decoded = DecodeJsonAt(clean, skip);
+            if (decoded is not null)
+            {
+                return decoded;
+            }
+        }
+
+        // 盐长度不是 4 的倍数时，直接找 JSON 的 base64 开头特征。
+        foreach (var marker in new[] { "eyJ", "W1si", "W3si" })
+        {
+            var at = clean.IndexOf(marker, StringComparison.Ordinal);
+            while (at >= 0)
+            {
+                var decoded = DecodeJsonAt(clean, at);
+                if (decoded is not null)
+                {
+                    return decoded;
+                }
+                at = clean.IndexOf(marker, at + marker.Length, StringComparison.Ordinal);
+            }
+        }
+        return null;
+    }
+
+    private static bool IsBase64(char c) =>
+        (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '+' || c == '/';
+
+    private static string? DecodeJsonAt(string clean, int from)
+    {
+        if (from >= clean.Length)
+        {
+            return null;
+        }
+
+        var segment = clean[from..];
+        var remainder = segment.Length % 4;
+        if (remainder != 0)
+        {
+            segment += new string('=', 4 - remainder);
+        }
+
+        try
+        {
+            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(segment))
+                .TrimStart('\u0000', '\uFEFF', ' ', '\t', '\r', '\n');
+            return decoded.StartsWith("{", StringComparison.Ordinal) ||
+                   decoded.StartsWith("[", StringComparison.Ordinal)
+                ? decoded
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int FindImageEnd(byte[] bytes)
+    {
+        for (var i = 0; i + 8 <= bytes.Length; i++)
+        {
+            if (bytes[i] == 'I' && bytes[i + 1] == 'E' && bytes[i + 2] == 'N' && bytes[i + 3] == 'D')
+            {
+                return i + 8;
+            }
+        }
+        for (var j = bytes.Length - 2; j >= 0; j--)
+        {
+            if (bytes[j] == 0xFF && bytes[j + 1] == 0xD9)
+            {
+                return j + 2;
+            }
+        }
+        return -1;
+    }
+
+    private static async Task<string?> TryOfficialDecryptAsync(string subscriptionUrl,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var url = DecryptEndpoint + Uri.EscapeDataString(subscriptionUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            using var response = await client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var index = body.IndexOfAny(new[] { '{', '[' });
+            if (index < 0)
+            {
+                return null;
+            }
+            var json = body[index..].TrimStart();
+            return json.StartsWith("{", StringComparison.Ordinal) ||
+                   json.StartsWith("[", StringComparison.Ordinal)
+                ? json
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>15.0</LangVersion>
+    <AssemblyName>ArtBridgeHost</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="D:\Code\CatClaw.Qemu\src\CatClaw.Qemu\CatClaw.Qemu.csproj" />
+  </ItemGroup>
+</Project>

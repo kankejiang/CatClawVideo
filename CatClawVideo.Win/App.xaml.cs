@@ -18,6 +18,8 @@ public partial class App : Application
         {
             try { CatClawVideo.Win.Services.TvBoxRuntime.Instance.Dispose(); } catch { }
         };
+        // 原生设置项（FishConfig / FishDrive / Bili / 系统设置）的对话框事件从这里接管。
+        CatClawVideo.Win.Services.SpiderUiHost.Initialize();
         MainWindow.Activate();
     }
 }

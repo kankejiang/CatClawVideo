@@ -57,6 +57,7 @@ public sealed class Film
     public string? RemotePosterUrl { get; set; }
     public string RawPlayFrom { get; set; } = "";
     public string RawPlayUrl { get; set; } = "";
+    public string Action { get; set; } = "";
     public List<PlayLineDto> PlayLines { get; set; } = new();
     public string? PlayNote { get; set; }
     public bool IsReal => !string.IsNullOrEmpty(RealItemId);

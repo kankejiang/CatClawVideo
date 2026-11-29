@@ -35,7 +35,7 @@ public sealed partial class SearchPage : Page
     {
         SetChipActive(SearchChipAll, true);
         var siteName = CatalogStore.SiteName;
-        SearchSourceName.Text = string.IsNullOrWhiteSpace(siteName) ? "当前片库" : $"{siteName} · y456y";
+        SearchSourceName.Text = string.IsNullOrWhiteSpace(siteName) ? "当前片库" : $"{siteName} · {TvBoxConfigService.ActiveSourceLabel}";
         SearchSourceCount.Text = $"{CatalogStore.Films.Count} 部";
         ApplySearch();
     }
@@ -144,3 +144,4 @@ public sealed partial class SearchPage : Page
         }
     }
 }
+

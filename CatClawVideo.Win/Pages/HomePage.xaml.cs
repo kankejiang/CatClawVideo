@@ -32,9 +32,9 @@ public sealed partial class HomePage : Page
         if (CatalogStore.Films.Count > 0)
         {
             var films = CatalogStore.Films;
-            SourcePillName.Text = $"{films[0].SourceName} · y456y";
+            SourcePillName.Text = $"{films[0].SourceName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = $"{films.Count} 部";
-            App.MainWindow?.SetStatus("LIVE · Y456Y");
+            App.MainWindow?.SetStatus("LIVE · LIBRARY");
             HomeIntro.Text = $"{films.Count} 部真实条目，来自 {films[0].SourceName}。";
             SetHero(films[0]);
             return;
@@ -50,7 +50,7 @@ public sealed partial class HomePage : Page
     {
         try
         {
-            SourcePillName.Text = "y456y 片源 · 连接中";
+            SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
             var result = await RealCatalogService.LoadHomeAsync();
             CatalogStore.Replace(
                 result.Films,
@@ -60,9 +60,9 @@ public sealed partial class HomePage : Page
                 result.SiteName);
             _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
             BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · y456y";
+            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = $"{result.Films.Count} 部";
-            App.MainWindow?.SetStatus("LIVE · Y456Y");
+            App.MainWindow?.SetStatus("LIVE · LIBRARY");
             HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
             if (result.Films.Count > 0)
             {
@@ -70,10 +70,15 @@ public sealed partial class HomePage : Page
             }
             ShowFilms();
         }
-        catch
+        catch (Exception ex)
         {
-            SourcePillName.Text = "订阅源连接失败";
+            var noSource = ex.Message.Contains("还没有片源", StringComparison.Ordinal);
+            SourcePillName.Text = noSource ? "还没有片源" : "订阅源连接失败";
             SourcePillCount.Text = "0 部";
+            App.MainWindow?.SetStatus(noSource ? "NO SOURCE" : "LIVE · OFFLINE");
+            HomeIntro.Text = noSource
+                ? "还没有接入任何订阅源，去「片源」页添加一个。"
+                : "订阅源暂时连不上，稍后可在「片源」页重新检测。";
             ClearHero();
             ShowFilms();
         }
@@ -95,7 +100,7 @@ public sealed partial class HomePage : Page
         {
             SourcePillName.Text = string.IsNullOrWhiteSpace(CatalogStore.SiteName)
                 ? "未连接订阅源"
-                : $"{CatalogStore.SiteName} · y456y";
+                : $"{CatalogStore.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = "0 部";
             ClearHero();
         }
@@ -206,7 +211,7 @@ public sealed partial class HomePage : Page
                 result.SiteName);
             _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
             BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · y456y";
+            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = $"{result.Films.Count} 部";
             HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
             if (result.Films.Count > 0)
@@ -401,7 +406,7 @@ public sealed partial class HomePage : Page
                 result.SiteName);
             _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
             BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · y456y";
+            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = $"{result.Films.Count} 部";
             HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
             if (result.Films.Count > 0)
@@ -409,7 +414,7 @@ public sealed partial class HomePage : Page
                 SetHero(result.Films[0]);
             }
             ShowFilms();
-            App.MainWindow?.SetStatus("LIVE · Y456Y");
+            App.MainWindow?.SetStatus("LIVE · LIBRARY");
             SiteOverlay.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex)
@@ -426,11 +431,19 @@ public sealed partial class HomePage : Page
     private static string ShortMessage(string message)
         => message.Length > 48 ? message[..48] + "…" : message;
 
-    private void HeroPlay_Click(object sender, RoutedEventArgs e)
+    private async void HeroPlay_Click(object sender, RoutedEventArgs e)
     {
         var film = _heroFilm;
         if (film is null)
         {
+            return;
+        }
+        if (film.Action.Length > 0)
+        {
+            if (await CloudDriveActions.HandleAsync(this, film.Action, film.RealSiteKey))
+            {
+                await ReloadAfterCloudAsync();
+            }
             return;
         }
         App.MainWindow?.OpenPlayer(new PlayerRequest
@@ -442,22 +455,70 @@ public sealed partial class HomePage : Page
         });
     }
 
-    private void HeroDetail_Click(object sender, RoutedEventArgs e)
+    private async void HeroDetail_Click(object sender, RoutedEventArgs e)
     {
         if (_heroFilm is null)
         {
             return;
         }
+        if (_heroFilm.Action.Length > 0)
+        {
+            if (await CloudDriveActions.HandleAsync(this, _heroFilm.Action, _heroFilm.RealSiteKey))
+            {
+                await ReloadAfterCloudAsync();
+            }
+            return;
+        }
         Frame.Navigate(typeof(DetailPage), _heroFilm.Id);
     }
 
-    private void Poster_Click(object sender, RoutedEventArgs e)
+    private async void Poster_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || button.CommandParameter is not PosterVm vm)
         {
             return;
         }
+        if (vm.Film.Action.Length > 0)
+        {
+            if (await CloudDriveActions.HandleAsync(this, vm.Film.Action, vm.Film.RealSiteKey))
+            {
+                await ReloadAfterCloudAsync();
+            }
+            return;
+        }
         Frame.Navigate(typeof(DetailPage), vm.Film.Id);
+    }
+
+    private async Task ReloadAfterCloudAsync()
+    {
+        var siteKey = CatalogStore.SiteKey;
+        if (string.IsNullOrWhiteSpace(siteKey))
+        {
+            return;
+        }
+        try
+        {
+            HomeIntro.Text = "登录状态已更新，正在刷新设置卡片…";
+            var result = _activeCategoryId == "all"
+                ? await RealCatalogService.LoadHomeAsync(siteKey, allowFallback: false)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId);
+            CatalogStore.Replace(
+                result.Films,
+                result.Categories,
+                result.ActiveCategoryId,
+                result.SiteKey,
+                result.SiteName);
+            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
+            BuildCategoryChips(result.Categories, _activeCategoryId);
+            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
+            SourcePillCount.Text = $"{result.Films.Count} 部";
+            HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
+            ShowFilms();
+        }
+        catch (Exception ex)
+        {
+            HomeIntro.Text = "刷新设置卡片失败：" + ShortMessage(ex.Message);
+        }
     }
 
     private void Poster_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -500,3 +561,4 @@ public sealed partial class HomePage : Page
         return null;
     }
 }
+

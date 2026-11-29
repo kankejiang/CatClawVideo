@@ -39,6 +39,119 @@ internal static class TvBoxJarCache
         return Jobs.GetOrAdd(key, k => PrepareCoreAsync(k));
     }
 
+    /// <summary>
+    /// 这个 jar 是不是「ftyguard 加固壳」：真正的爬虫类在 assets/*.guard 里加密，
+    /// 靠 ARM64 的 ftyguard_v8.so 在运行时解壳（饭太硬 / 海阔那一族）。
+    /// <para>桌面 JVM 没有 ART，也没有 ARM so，只能把壳类实例化出来，壳内部的真实
+    /// spider 字段永远是 null —— 表现就是 BaseSpiderGuard.init 抛 NullPointerException。</para>
+    /// </summary>
+    public static bool LooksLikeNativeGuard(string? specOrPath)
+    {
+        var local = LocalPathOf(specOrPath);
+        if (local is null || !File.Exists(local) || new FileInfo(local).Length == 0)
+        {
+            return false;
+        }
+        try
+        {
+            using var zip = ZipFile.OpenRead(local);
+            var hasGuardPayload = zip.Entries.Any(x =>
+                x.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) &&
+                (x.FullName.EndsWith(".guard", StringComparison.OrdinalIgnoreCase) ||
+                 x.FullName.Contains("ftyshinidie", StringComparison.OrdinalIgnoreCase)));
+            var hasArmSo = zip.Entries.Any(x =>
+                x.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) &&
+                x.FullName.Contains("ftyguard", StringComparison.OrdinalIgnoreCase));
+            return hasGuardPayload || hasArmSo;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 壳 jar 的**原始 dex jar**（jars-http 下那份，含 classes.dex）。
+    /// ART 通道必须用它：jars-runtime 里是 dex2jar 产出的 .class 包，ART 的 DexClassLoader 不认。
+    /// 没有原件（例如只留下运行期 jar）时返回 null。
+    /// </summary>
+    public static string? RawPathOf(string? specOrPath)
+    {
+        var local = LocalPathOf(specOrPath);
+        if (local is null)
+        {
+            return null;
+        }
+        var dir = Path.GetDirectoryName(local) ?? "";
+        if (!dir.EndsWith("jars-runtime", StringComparison.OrdinalIgnoreCase))
+        {
+            return local;
+        }
+        var name = Path.GetFileName(local);
+        var dash = name.IndexOf('-');
+        var prefix = dash > 0 ? name[..dash] : name;
+        var httpDir = Path.Combine(DataRoot(), "jars-http");
+        if (Directory.Exists(httpDir))
+        {
+            var hit = Directory.EnumerateFiles(httpDir, prefix + "*.jar").FirstOrDefault();
+            if (hit is not null)
+            {
+                return hit;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>spec（http 地址或本地路径）对应的本地文件；没下载过返回 null。</summary>
+    private static string? LocalPathOf(string? spec)
+    {
+        var key = (spec ?? "").Trim();
+        if (key.Length == 0)
+        {
+            return null;
+        }
+        if (!IsHttp(key))
+        {
+            return File.Exists(key) ? key : null;
+        }
+
+        var source = SplitSpec(key).Source;
+        try
+        {
+            var uri = new Uri(source);
+            var name = Path.GetFileName(uri.AbsolutePath);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = "spider.jar";
+            }
+            if (!name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
+            {
+                name += ".jar";
+            }
+            var path = Path.Combine(DataRoot(), "jars-http", $"{ShortHash(source)}-{name}");
+            if (File.Exists(path))
+            {
+                return path;
+            }
+            // 已转换过的运行期 jar 也算（它同样带着 assets/*.guard）
+            var runtimeDir = Path.Combine(DataRoot(), "jars-runtime");
+            if (Directory.Exists(runtimeDir))
+            {
+                var prefix = $"{ShortHash(source)}-{name}";
+                var hit = Directory.EnumerateFiles(runtimeDir, prefix + "*.jar").FirstOrDefault();
+                if (hit is not null)
+                {
+                    return hit;
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static async Task<string> PrepareCoreAsync(string spec)
     {
         try

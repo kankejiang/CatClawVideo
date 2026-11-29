@@ -530,3 +530,10 @@ artifacts/
 /ui-design-runs/
 /sources/*.jar
 /sources/y456y-tvbox.json
+
+
+# ART guest runtime (~1.3GB, shipped as attachment, never in git)
+# see QemuGuest/PROVENANCE.md; files stay on disk
+/QemuGuest/
+# desktop runtime state (Guard-encrypted cloud creds / wogg site cache)
+/data/

@@ -47,7 +47,10 @@ public static class LocalArmBridge
     public static bool SystemTransportReady =>
         ResolveRuntimeFile("qemu-system-aarch64.exe", "CATCLAW_ARM_QEMU_SYSTEM") is not null
         && ResolveRuntimeFile("vmlinuz-virt", "CATCLAW_ARM_KERNEL") is not null
-        && ResolveRuntimeFile("arm_rpc.cpio.gz", "CATCLAW_ARM_INITRD") is not null;
+        && ResolveRuntimeFile("arm_rpc.cpio.gz", "CATCLAW_ARM_INITRD") is not null
+        // qemu-system-aarch64.exe 的 DLL 不在自己目录里；没有 QemuGuest 时
+        // 进程会以 0xC0000135 静默退出。把 DLL 目录也纳入“齐备”判据。
+        && FindQemuDllDir() is not null;
 
     /// <summary>JRE + bridge.jar 是否齐备（轻量层跑起来的最小条件）。</summary>
     public static bool RuntimeReady => FindJava() is not null && FindBridgeJar() is not null;
@@ -190,14 +193,7 @@ public static class LocalArmBridge
                 psi.ArgumentList.Add("-Darmlayer.initrd=" + sysInitrd);
                 psi.ArgumentList.Add("-Darmlayer.console=" + Path.Combine(Path.GetTempPath(), "arm_console.log"));
                 // qemu-system 的依赖 DLL 在随包 QemuGuest\ 里（与 x86_64 那个共用一套）
-                var dllDir = "";
-                foreach (var root in Candidates())
-                {
-                    var qg = Path.Combine(root, "QemuGuest");
-                    if (Directory.Exists(qg)) { dllDir = qg; break; }
-                    var qg2 = Path.Combine(root, "CatClawVideo.Maui", "QemuGuest");
-                    if (Directory.Exists(qg2)) { dllDir = qg2; break; }
-                }
+                var dllDir = FindQemuDllDir() ?? "";
                 if (dllDir.Length > 0 && Directory.Exists(dllDir))
                     psi.ArgumentList.Add("-Darmlayer.qemuDllDir=" + dllDir);
                 else
@@ -341,6 +337,28 @@ public static class LocalArmBridge
     /// </summary>
     private static string ArmRuntimeWin(string name, string? env, string fallbackDev) =>
         ResolveRuntimeFile(name, env) ?? fallbackDev;
+
+    /// <summary>
+    /// 供其他本地运行时（如 TvBoxRuntime）复用：找随包的 Windows ARM 运行时文件。
+    /// </summary>
+    public static string? FindArmRuntimeFile(string name, string? env = null) =>
+        ResolveRuntimeFile(name, env);
+
+    /// <summary>
+    /// qemu-system-aarch64 的 DLL 目录（QemuGuest）。找法与应用启动路径一致：
+    /// 当前程序目录向上 6 级，以及每级的 CatClawVideo 子目录。
+    /// </summary>
+    public static string? FindQemuDllDir()
+    {
+        foreach (var root in Candidates())
+        {
+            var qg = Path.Combine(root, "QemuGuest");
+            if (Directory.Exists(qg)) return qg;
+            var qg2 = Path.Combine(root, "CatClawVideo.Maui", "QemuGuest");
+            if (Directory.Exists(qg2)) return qg2;
+        }
+        return null;
+    }
 
     /// <summary>环境变量优先，其次随包 `JavaBridge/armlayer/runtime/`；都没有返回 null。</summary>
     private static string? ResolveRuntimeFile(string name, string? env)

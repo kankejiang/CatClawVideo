@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System.Collections.ObjectModel;
+using System.IO;
 
 namespace CatClawVideo.Win.Pages;
 
@@ -14,27 +15,69 @@ public sealed partial class SourceConfigPage : Page
     private SiteChoice? _selectedSite;
     private bool _siteFiltering;
     private SourceConfigRow? _pendingDelete;
+    private SourceConfigRow? _activeSourceRow;
     private string _selectedType = "auto";
 
     public SourceConfigPage()
     {
         InitializeComponent();
-        _sources.Add(SourceConfigRow.Create("摸鱼片源 · y456y", "TVX", "TVBox · 104 站点",
-            "http://www.y456y.com/", true, 104, countUnit: "站", canSwitchSite: true));
+        // 不再内置任何片源：片源页只显示用户自己接入的订阅。
+        // （之前硬塞一条 y456y，删了换 tab 又长回来，纯属噪音。）
         SourceRepeater.ItemsSource = _sources;
         Loaded += SourceConfigPage_Loaded;
     }
 
     private void SourceConfigPage_Loaded(object sender, RoutedEventArgs e)
     {
+        RestoreImportedSources();
         RefreshUi();
         SetTypeActive(TypeAuto, true);
     }
 
+    /// <summary>
+    /// 把上次导入过的订阅补进源列表。之前这些行只在内存里，应用一重启就消失，
+    /// 用户看到的就是「导入过却什么都没留下」。
+    /// </summary>
+    private void RestoreImportedSources()
+    {
+        foreach (var item in TvBoxConfigService.LoadImports())
+        {
+            if (_sources.Any(x => string.Equals(x.Address, item.Url, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            if (!File.Exists(item.CachePath))
+            {
+                continue;
+            }
+            var row = SourceConfigRow.Create(item.Name, "AUTO", "tvbox · 已导入", item.Url,
+                true, item.SiteCount, countUnit: "个站点", canSwitchSite: true, cachePath: item.CachePath);
+            _sources.Add(row.WithStatus($"已导入 · {item.SiteCount} 个站点", true,
+                count: item.SiteCount, countUnit: "个站点", canSwitchSite: true,
+                kind: TvBoxConfigService.SnapshotNeedsArt(item.CachePath)
+                    ? "tvbox · ftyguard 加固（需 ART）"
+                    : "tvbox · 已导入"));
+        }
+    }
+
     private void RefreshUi()
     {
+        // 「使用中」按当前活动快照实时算：默认源没有快照路径，导入源靠 CachePath 对上号。
+        var activePath = TvBoxConfigService.CurrentImportPath;
+        for (var i = 0; i < _sources.Count; i++)
+        {
+            var row = _sources[i];
+            var active = string.IsNullOrWhiteSpace(row.CachePath)
+                ? string.IsNullOrWhiteSpace(activePath)
+                : string.Equals(row.CachePath, activePath, StringComparison.OrdinalIgnoreCase);
+            if (row.IsActive != active)
+            {
+                _sources[i] = row.WithStatus(row.StatusLabel, row.IsHealthy, isActive: active);
+            }
+        }
+
         var real = CatalogStore.Films.FirstOrDefault(x => x.IsReal);
-        var switchable = _sources.FirstOrDefault(x => x.CanSwitchSite);
+        var switchable = _sources.FirstOrDefault(x => x.CanSwitchSite && !string.IsNullOrWhiteSpace(x.CachePath));
         if (real is not null && switchable is not null)
         {
             var expected = real.SourceName;
@@ -90,6 +133,7 @@ public sealed partial class SourceConfigPage : Page
         }
 
         _selectedSite = null;
+        _activeSourceRow = row;
         SiteSearchBox.Text = "";
         SiteStatusText.Text = "正在读取站点列表…";
         SiteProgress.IsActive = true;
@@ -99,7 +143,11 @@ public sealed partial class SourceConfigPage : Page
 
         try
         {
-            var config = await TvBoxConfigService.LoadAsync();
+            // 每条源读自己的快照：导入的订阅不能借 y456y 的配置来列站点
+            // （之前切「饭太硬」弹出来的是 104 个木偶站，就是因为这里用了默认配置）。
+            var config = string.IsNullOrWhiteSpace(row.CachePath)
+                ? await TvBoxConfigService.LoadAsync()
+                : await TvBoxConfigService.LoadFromCacheAsync(row.CachePath);
             var currentKey = TvBoxConfigService.SelectedKey;
             _allSites = config.Sites
                 .Select(site => new SiteChoice
@@ -114,7 +162,9 @@ public sealed partial class SourceConfigPage : Page
                 .ToList();
 
             var current = _allSites.FirstOrDefault(x => x.IsCurrent);
-            SiteCurrentText.Text = $"当前站点：{current?.DisplayName ?? currentKey} · 共 {_allSites.Count} 个";
+            SiteCurrentText.Text = current is null
+                ? $"当前未启用这条订阅 · 共 {_allSites.Count} 个站点"
+                : $"当前站点：{current.DisplayName} · 共 {_allSites.Count} 个";
             ApplySiteFilter("");
         }
         catch (Exception ex)
@@ -209,12 +259,19 @@ public sealed partial class SourceConfigPage : Page
         }
 
         var choice = _selectedSite;
+        var previousConfig = TvBoxConfigService.CurrentImportPath;
         SwitchSiteButton.IsEnabled = false;
         SiteProgress.IsActive = true;
         SiteStatusText.Text = $"正在加载 {choice.DisplayName}…";
 
         try
         {
+            // 真正切源：这时候才把这份订阅设成当前片源（只打开面板看一眼不算）。
+            if (_activeSourceRow is { CachePath.Length: > 0 })
+            {
+                await TvBoxConfigService.LoadFromCacheAsync(_activeSourceRow.CachePath, activate: true);
+            }
+
             var result = await RealCatalogService.LoadHomeAsync(choice.Key, allowFallback: false);
             CatalogStore.Replace(
                 result.Films,
@@ -223,7 +280,7 @@ public sealed partial class SourceConfigPage : Page
                 result.SiteKey,
                 result.SiteName);
 
-            var row = _sources.FirstOrDefault(x => x.CanSwitchSite);
+            var row = _activeSourceRow ?? _sources.FirstOrDefault(x => x.CanSwitchSite);
             if (row is not null)
             {
                 var index = _sources.IndexOf(row);
@@ -241,6 +298,21 @@ public sealed partial class SourceConfigPage : Page
         {
             SiteStatusText.Text = $"切换失败：{Short(ex.Message)}";
             SwitchSiteButton.IsEnabled = true;
+            // 切换失败就把当前片源还原，别把首页钉在一个装不起来的源上。
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(previousConfig) && File.Exists(previousConfig))
+                {
+                    await TvBoxConfigService.LoadFromCacheAsync(previousConfig, activate: true);
+                }
+                else
+                {
+                    await TvBoxConfigService.LoadAsync(refresh: true);
+                }
+            }
+            catch
+            {
+            }
         }
         finally
         {
@@ -270,7 +342,7 @@ public sealed partial class SourceConfigPage : Page
         button.Foreground = active ? darkInk : muted;
     }
 
-    private void AddSource_Click(object sender, RoutedEventArgs e)
+    private async void AddSource_Click(object sender, RoutedEventArgs e)
     {
         var address = SourceAddressBox.Text.Trim();
         if (address.Length == 0)
@@ -278,17 +350,24 @@ public sealed partial class SourceConfigPage : Page
             SourceError.Visibility = Visibility.Visible;
             return;
         }
+        if (!address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            SourceError.Text = "地址要以 http:// 或 https:// 开头";
+            SourceError.Visibility = Visibility.Visible;
+            return;
+        }
         SourceError.Visibility = Visibility.Collapsed;
+        if (_sources.Any(x => string.Equals(x.Address, address, StringComparison.OrdinalIgnoreCase)))
+        {
+            SourceError.Text = "这个地址已经在片源列表里了，直接点它右边的检测/切换站点";
+            SourceError.Visibility = Visibility.Visible;
+            return;
+        }
         var name = SourceNameBox.Text.Trim();
         if (name.Length == 0)
         {
-            name = _selectedType switch
-            {
-                "catclaw" => "新猫爪源",
-                "maccms" => "新 MacCMS 源",
-                "tvbox" => "新 TVBox 源",
-                _ => "新片源",
-            };
+            name = TvBoxConfigService.SuggestName(address);
         }
         var mark = _selectedType switch
         {
@@ -304,8 +383,48 @@ public sealed partial class SourceConfigPage : Page
             "tvbox" => "tvbox · 待检测",
             _ => "auto · 待识别",
         };
-        _sources.Add(SourceConfigRow.Create(name, mark, kind, address, true, 0, pending: true));
+
+        var row = SourceConfigRow.Create(name, mark, kind, address, true, 0, pending: true);
+        _sources.Add(row);
         SourceModal.Visibility = Visibility.Collapsed;
+        RefreshUi();
+
+        // 接入即导入：之前「接入片源」只往列表里加一行待检测，用户还要再点一次小图标，
+        // 看起来就像「导入失败 / 0 部」。这里直接把订阅拉下来解析并落盘。
+        // RefreshUi 会用 WithStatus 换掉行对象，所以这里不能拿旧引用找下标，
+        // 否则 IndexOf 返回 -1、导入直接静默跳过，界面永远停在「待检测 / 0 部」。
+        var index = -1;
+        for (var i = 0; i < _sources.Count; i++)
+        {
+            if (string.Equals(_sources[i].Address, address, StringComparison.OrdinalIgnoreCase))
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+        {
+            return;
+        }
+        row = _sources[index];
+        _sources[index] = row.WithStatus("导入中", true, pending: true);
+        RefreshUi();
+        try
+        {
+            var config = await TvBoxConfigService.LoadFromUrlAsync(address, name);
+            var usability = TvBoxConfigService.GuardBlockedReason(config);
+            var label = $"已导入 · {config.Sites.Count} 个站点";
+            var saved = TvBoxConfigService.LoadImports()
+                .FirstOrDefault(x => string.Equals(x.Url, address, StringComparison.OrdinalIgnoreCase));
+            _sources[index] = row.WithStatus(label, true,
+                count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
+                cachePath: saved?.CachePath ?? "",
+                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
+        }
+        catch (Exception ex)
+        {
+            _sources[index] = row.WithStatus($"失败：{Short(ex.Message)}", false);
+        }
         RefreshUi();
     }
 
@@ -324,8 +443,26 @@ public sealed partial class SourceConfigPage : Page
         RefreshUi();
         if (!row.Address.Contains("y456y", StringComparison.OrdinalIgnoreCase))
         {
-            await Task.Delay(500);
-            _sources[index] = row.WithStatus(row.Count > 0 ? "已连接" : "已连接 · 0 部", true);
+            _sources[index] = row.WithStatus("检测中", true, pending: true);
+            RefreshUi();
+            try
+            {
+                // 饭太硬这类订阅可能返回“封面图 + 图片尾部 base64 配置”，
+                // 不能只按纯 JSON 文本判断，必须走 decoder。
+                var config = await TvBoxConfigService.LoadFromUrlAsync(row.Address, row.Name);
+                var saved = TvBoxConfigService.LoadImports()
+                    .FirstOrDefault(x => string.Equals(x.Url, row.Address, StringComparison.OrdinalIgnoreCase));
+                var usability = TvBoxConfigService.GuardBlockedReason(config);
+                _sources[index] = row.WithStatus(
+                    $"已导入 · {config.Sites.Count} 个站点", true,
+                    count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
+                    cachePath: saved?.CachePath ?? "",
+                    kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
+            }
+            catch (Exception ex)
+            {
+                _sources[index] = row.WithStatus($"失败：{Short(ex.Message)}", false);
+            }
             RefreshUi();
             return;
         }
@@ -364,11 +501,116 @@ public sealed partial class SourceConfigPage : Page
     {
         if (_pendingDelete is not null)
         {
-            _sources.Remove(_pendingDelete);
+            // 行对象会在每次刷新状态时被换成一个新副本，这里不能只按引用删，
+            // 否则 ObservableCollection.Remove 静默失败——用户看到的就是「点了移除没反应」。
+            var target = _sources.FirstOrDefault(x => ReferenceEquals(x, _pendingDelete))
+                         ?? _sources.FirstOrDefault(x => string.Equals(x.Address, _pendingDelete.Address,
+                             StringComparison.OrdinalIgnoreCase));
+            var wasActive = _pendingDelete.CachePath.Length > 0 &&
+                            string.Equals(_pendingDelete.CachePath, TvBoxConfigService.CurrentImportPath,
+                                StringComparison.OrdinalIgnoreCase);
+            if (target is not null)
+            {
+                _sources.Remove(target);
+            }
+            // 导入过的订阅连着它的快照一起摘掉，否则重启又会自己长回来
+            if (!string.IsNullOrWhiteSpace(_pendingDelete.CachePath))
+            {
+                TvBoxConfigService.RemoveImported(_pendingDelete.Address);
+                try
+                {
+                    File.Delete(_pendingDelete.CachePath);
+                }
+                catch
+                {
+                }
+            }
+            // 删掉的是当前正在用的源：换到剩下任意一条能用的源，别让首页还挂在已删除的快照上。
+            if (wasActive)
+            {
+                _ = FallbackAfterDeleteAsync();
+            }
         }
         _pendingDelete = null;
         DeleteModal.Visibility = Visibility.Collapsed;
         RefreshUi();
+    }
+
+    private async Task FallbackAfterDeleteAsync()
+    {
+        var next = _sources.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.CachePath));
+        if (next is not null)
+        {
+            await ActivateRowAsync(next, navigate: false);
+            return;
+        }
+        // 没有可回退的源了：保持现状，首页会在下次加载时提示「还没有片源」。
+        RefreshUi();
+    }
+
+    /// <summary>
+    /// 每行一个「启用」：不用再进「切换站点」面板点两步，直接把这份订阅设成当前片源。
+    /// 启用成功后跳回片库，首页就是这条源的内容。
+    /// </summary>
+    private async void Activate_Click(object sender, RoutedEventArgs e)
+    {
+        // ToggleButton 不是 Button，必须按 ButtonBase 取 CommandParameter，
+        // 否则胶囊开关点了只会自己翻一下、什么都不发生。
+        if (sender is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase button ||
+            button.CommandParameter is not SourceConfigRow row)
+        {
+            return;
+        }
+        // 开关已经是「开」的那一行：点它不该把源关掉（切回 y456y），只是复位一下视觉。
+        if (row.IsActive)
+        {
+            RefreshUi();
+            return;
+        }
+        await ActivateRowAsync(row, navigate: true);
+    }
+
+    private async Task ActivateRowAsync(SourceConfigRow row, bool navigate)
+    {
+        var index = _sources.IndexOf(row);
+        if (index < 0)
+        {
+            return;
+        }
+        _sources[index] = row.WithStatus("启用中…", true, pending: true);
+        RefreshUi();
+        try
+        {
+            RealHomeResult result;
+            if (string.IsNullOrWhiteSpace(row.CachePath))
+            {
+                await TvBoxConfigService.LoadAsync(refresh: true);
+                result = await RealCatalogService.LoadHomeAsync(null);
+            }
+            else
+            {
+                var doc = await TvBoxConfigService.LoadFromCacheAsync(row.CachePath, activate: true);
+                var key = doc.Sites.Any(x => string.Equals(x.Key, TvBoxConfigService.SelectedKey,
+                              StringComparison.OrdinalIgnoreCase))
+                    ? TvBoxConfigService.SelectedKey
+                    : doc.Sites[0].Key;
+                TvBoxConfigService.SelectedKey = key;
+                result = await RealCatalogService.LoadHomeAsync(key, allowFallback: false);
+            }
+            CatalogStore.Replace(result.Films, result.Categories, result.ActiveCategoryId,
+                result.SiteKey, result.SiteName);
+            _sources[index] = row.WithStatus(result.SiteName, true);
+            RefreshUi();
+            if (navigate)
+            {
+                App.MainWindow?.NavigateRoot("home");
+            }
+        }
+        catch (Exception ex)
+        {
+            _sources[index] = row.WithStatus($"启用失败：{Short(ex.Message)}", false);
+            RefreshUi();
+        }
     }
 
     private async void RecheckAll_Click(object sender, RoutedEventArgs e)
@@ -389,7 +631,15 @@ public sealed class SourceConfigRow
     public string Mark { get; private set; } = "";
     public string KindText { get; private set; } = "";
     public string Address { get; private set; } = "";
+    /// <summary>这条源自己的订阅快照（导入后落盘）；为空表示走默认 y456y 配置。</summary>
+    public string CachePath { get; private set; } = "";
     public bool IsHealthy { get; private set; }
+    /// <summary>这份订阅是不是当前正在用的片源（对比当前活动快照路径）。</summary>
+    public bool IsActive { get; private set; }
+    public string ActivateLabel => IsActive ? "使用中" : "启用";
+    public Brush ActivateBrush => IsActive
+        ? (Brush)Application.Current.Resources["AccentBrush"]
+        : (Brush)Application.Current.Resources["MutedBrush"];
     public int Count { get; private set; }
     public string CountUnit { get; private set; } = "部";
     public bool CanSwitchSite { get; private set; }
@@ -399,7 +649,8 @@ public sealed class SourceConfigRow
     public string CountText => $"{Count} {CountUnit}";
 
     public static SourceConfigRow Create(string name, string mark, string kind, string address,
-        bool healthy, int count, bool pending = false, string countUnit = "部", bool canSwitchSite = false)
+        bool healthy, int count, bool pending = false, string countUnit = "部", bool canSwitchSite = false,
+        string cachePath = "", bool isActive = false)
     {
         var row = new SourceConfigRow
         {
@@ -410,22 +661,28 @@ public sealed class SourceConfigRow
             Count = count,
             CountUnit = countUnit,
             CanSwitchSite = canSwitchSite,
+            CachePath = cachePath,
+            IsActive = isActive,
         };
         row.SetStatus(pending ? "待检测" : healthy ? "已连接" : "连接失败", healthy, pending);
         return row;
     }
 
-    public SourceConfigRow WithStatus(string label, bool healthy, bool pending = false)
+    public SourceConfigRow WithStatus(string label, bool healthy, bool pending = false,
+        int? count = null, string? countUnit = null, bool? canSwitchSite = null, string? cachePath = null,
+        string? kind = null, bool? isActive = null)
     {
         var copy = new SourceConfigRow
         {
             Name = Name,
             Mark = Mark,
-            KindText = KindText,
+            KindText = kind ?? KindText,
             Address = Address,
-            Count = Count,
-            CountUnit = CountUnit,
-            CanSwitchSite = CanSwitchSite,
+            Count = count ?? Count,
+            CountUnit = countUnit ?? CountUnit,
+            CanSwitchSite = canSwitchSite ?? CanSwitchSite,
+            CachePath = cachePath ?? CachePath,
+            IsActive = isActive ?? IsActive,
         };
         copy.SetStatus(label, healthy, pending);
         return copy;
