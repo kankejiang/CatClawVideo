@@ -1,0 +1,128 @@
+<Window
+    x:Class="CatClawVideo.Win.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="猫爪影视">
+    <Grid x:Name="RootGrid" Background="{StaticResource BgBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="38" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 自定义标题栏：系统 caption 按钮保留在右侧，这里只放品牌与当前页签 -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Background="{StaticResource BgDeepBrush}"
+              BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9"
+                        Margin="16,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                <Image Width="19" Height="19" Stretch="Uniform" Opacity="0.9"
+                       Source="ms-appx:///Assets/ic_brand.png" />
+                <TextBlock Text="猫爪影视" FontFamily="{StaticResource SerifFont}" FontSize="14"
+                           FontWeight="Bold" Foreground="{StaticResource PaperBrush}"
+                           CharacterSpacing="80" VerticalAlignment="Center" />
+                <TextBlock Text="CATCLAW" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                           CharacterSpacing="190" Foreground="{StaticResource FaintBrush}"
+                           VerticalAlignment="Center" Margin="2,1,0,0" />
+            </StackPanel>
+
+            <Grid x:Name="DragRegion" Grid.Column="1" Background="Transparent">
+                <TextBlock x:Name="TitleSection" Text="片库 / LIBRARY"
+                           FontFamily="{StaticResource MonoFont}" FontSize="10"
+                           CharacterSpacing="160" Foreground="{StaticResource FaintBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+            </Grid>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14"
+                        VerticalAlignment="Center" Margin="0,0,146,0">
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                    <Ellipse Width="5" Height="5" Fill="{StaticResource OkBrush}" />
+                    <TextBlock x:Name="StatusText" Text="等待订阅源"
+                               FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                               CharacterSpacing="100" Foreground="{StaticResource MutedBrush}" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <Grid x:Name="ShellGrid" Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="RailColumn" Width="88" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左侧灯箱导航 -->
+            <Border x:Name="Rail" Grid.Column="0" Background="{StaticResource BgDeepBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+                <Grid Margin="0,18,0,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Width="48" Height="48" CornerRadius="24"
+                            BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
+                            HorizontalAlignment="Center" Margin="0,0,0,28">
+                        <Image Width="26" Height="26" Stretch="Uniform"
+                               Source="ms-appx:///Assets/ic_brand.png" />
+                    </Border>
+
+                    <StackPanel Grid.Row="1" Spacing="8" HorizontalAlignment="Center">
+                        <Button x:Name="RailHome" Style="{StaticResource RailButtonStyle}" Tag="home"
+                                Click="Rail_Click" ToolTipService.ToolTip="片库">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailHomeIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE80F;" FontSize="19" />
+                                <TextBlock x:Name="RailHomeText" Text="片库" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RailSearch" Style="{StaticResource RailButtonStyle}" Tag="search"
+                                Click="Rail_Click" ToolTipService.ToolTip="检索">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailSearchIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE721;" FontSize="19" />
+                                <TextBlock x:Name="RailSearchText" Text="检索" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RailSources" Style="{StaticResource RailButtonStyle}" Tag="sources"
+                                Click="Rail_Click" ToolTipService.ToolTip="片源">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailSourcesIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE8F7;" FontSize="19" />
+                                <TextBlock x:Name="RailSourcesText" Text="片源" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="3" Spacing="14" HorizontalAlignment="Center">
+                        <Button x:Name="RailSettings" Style="{StaticResource RailButtonStyle}" Tag="settings"
+                                Click="Rail_Click" ToolTipService.ToolTip="设置">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailSettingsIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE713;" FontSize="19" />
+                                <TextBlock x:Name="RailSettingsText" Text="设置" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock Text="V 0.3.5" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                   CharacterSpacing="80" Foreground="{StaticResource FaintBrush}"
+                                   HorizontalAlignment="Center" Margin="0,0,0,2" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Grid Grid.Column="1" Background="{StaticResource BgBrush}">
+                <Frame x:Name="ContentFrame" Navigated="ContentFrame_Navigated" />
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

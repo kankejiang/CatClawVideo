@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>CatClawVideo.Win</RootNamespace>
+    <AssemblyName>CatClawVideo</AssemblyName>
+    <Version>0.3.5</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\assets\appicon.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\native\mpv-2.dll">
+      <Link>mpv-2.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\*.jpg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\assets\ic_brand.png">
+      <Link>Assets\ic_brand.png</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\assets\appicon.png">
+      <Link>Assets\appicon.png</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Rust cdylib：先由 build-win.ps1 或 cargo build（release）产出，再拷到输出目录。 -->
+  <Target Name="CopyRustCore" AfterTargets="Build">
+    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
+    <Warning Text="缺少 catclaw_core.dll：请先运行 cargo build --release（或 build-win.ps1）"
+             Condition="!Exists('..\backend\target\release\catclaw_core.dll')" />
+  </Target>
+
+  <!-- dotnet publish 时 $(OutDir) 不是 publish 目录，需要单独再拷一份。 -->
+  <Target Name="CopyRustCoreToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
+    <!-- WinUI 的 MakePri 只把应用 PRI 写进 $(OutDir)，publish 目录不会自动带；
+         缺了它解包版启动会 0xC000027B 闪退。 -->
+    <Copy SourceFiles="$(OutDir)CatClawVideo.pri"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutDir)CatClawVideo.pri')" />
+  </Target>
+
+</Project>

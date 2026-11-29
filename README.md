@@ -1,10 +1,10 @@
-<img src="CatClawVideo.Maui/Resources/Images/ic_brand.png" width="180" alt="CatClawVideo" align="right" />
+<img src="assets/ic_brand.png" width="180" alt="CatClawVideo" align="right" />
 
 <div align="center">
 
 # 猫爪影视 CatClawVideo
 
-_Modern cross-platform video player built with .NET MAUI._
+_Windows：WinUI 3 + Rust 原生播放器 · Android：Kotlin / Compose_
 
 > 一只会找片的猫爪喵 —— 本地、私域、订阅源，都给你安排好啦 🐾
 
@@ -17,52 +17,120 @@ _Modern cross-platform video player built with .NET MAUI._
 
 ---
 
-## Welcome
+## 两个平台，两套原生实现
 
-- 猫爪影视是基于 .NET MAUI 的跨平台影视播放器
-  - A modern cross-platform video player built with .NET MAUI
+MAUI 版已移除。Windows 与 Android 现在各自原生实现，不再共享跨平台运行时：
 
-## Feature
+| 平台 | 技术栈 | 状态 |
+|---|---|---|
+| Windows | WinUI 3（C#）+ Rust 核心（`cdylib`，同进程 C ABI）+ libmpv | 竖切 MVP 已跑通 |
+| Android | Kotlin + Jetpack Compose + Media3 ExoPlayer | 独立工程，见 [CatClawVideo.Android/README.md](CatClawVideo.Android/README.md) |
 
-- **多源聚合**
-  - 猫爪源（本地 JSON 源文件）+ TVBox / 影视仓订阅（MacCMS JSON 站点、spider 爬虫站点），多源统一浏览与跨源搜索
-- **订阅解析**
-  - TVBox 明文 JSON 配置解析，加密源三重解密通道（图片尾部隐写、饭太硬官方解密接口、明文直读）
-- **爬虫运行时**
-  - `drpy2` JS 脚本爬虫（内置 Jint JS 引擎）；Java jar/dex 爬虫（`csp_Xxx`，桌面端经 JavaBridge 加载）
-- **双端播放器**
-  - Android 使用 Media3 ExoPlayer（含 HLS），Windows 使用 WinUI MediaPlayer
-- **完善的媒体库**
-  - 播放历史、收藏、本地媒体；内置 BitTorrent 下载与流式缓存
-- **检查更新**
-  - 关于页一键检查更新，弹窗展示更新日志与平台安装包直链
+## Windows 功能（首期竖切）
 
-## Quick Start
+- **源配置**：添加猫爪源文件 / 本地路径 / HTTP 地址 / MacCMS 接口 / TVBox 明文订阅。
+- **首页**：源切换、分类 chips、海报墙。
+- **详情**：封面、元信息、简介、线路切换、剧集。
+- **播放**：libmpv（Rust FFI）直接渲染到 WinUI 窗口里的原生 HWND；暂停 / 进度 / 音量 / 返回。
+- **历史**：`%LOCALAPPDATA%\CatClawVideo\history.json`，播放中每 15 秒落盘。
+- **源支持**：猫爪源 v1、MacCMS V10 JSON、TVBox 明文订阅里的 `type=1` 站点，以及 `type=3` 的 `spider`/站点级 `jar`（运行时下载、MD5 校验、dex2jar 转换后交给 JavaBridge）。
 
-前往 [Release](https://github.com/kankejiang/CatClawVideo/releases/latest) 页面下载最新版本：
+当前未实现：MacCMS XML、TVBox 加密订阅（非 spider 的加密 JSON）、猫爪 v2 web 规则、磁力/BT、网页嗅探、下载、投屏、直播、收藏与设置页。
 
-| 文件 | 平台 | 说明 |
-|------|------|------|
-| `catclaw.video-x.y.z-Setup.exe` | Windows | 安装版（self-contained，无需另装 .NET 运行时） |
-| `com.catclaw.video-Signed.apk` | Android | arm64-v8a 签名包，Android 12 (API 31) 及以上 |
+## 架构
 
-**首次使用**：在 App「源配置」页粘贴猫爪源文件路径或 TVBox 订阅地址即可添加片源，示例源文件见 [samples/](samples/)。
+```
+CatClawVideo.Win (WinUI 3)
+   │  P/Invoke：catclaw_call(handle, method, jsonArgs)
+   ▼
+catclaw_core.dll (Rust, cdylib)
+   ├─ providers：catclaw / maccms / tvbox
+   ├─ http：ureq + native-tls（Windows SChannel）
+   ├─ store：sources.json / history.json
+   └─ player：libloading 加载 mpv-2.dll，wid 嵌入
+   ▼
+mpv-2.dll（libmpv，gpu-next / d3d11 / hwdec auto-safe）
+```
+
+所有业务调用走一个 JSON 信封：
+
+```json
+{ "ok": true, "data": ... }
+{ "ok": false, "error": { "code": "core_error", "message": "..." } }
+```
+
+Rust 侧导出：`catclaw_create` / `catclaw_call` / `catclaw_free_string` / `catclaw_destroy` / `catclaw_version`。
+
+### mpv 画面为什么挂在顶层窗口并保持置顶
+
+WinUI 3 的 XAML 内容装在一个 `Microsoft.UI.Content.DesktopChildSiteBridge` 子窗口里。把 mpv 宿主直接挂进这层内容桥，画面能出来，但窗口激活、被遮挡或置顶时会触发原生死锁：UI 线程卡在 WinUI 消息循环里，连 `SetWindowPos` 都不返回。
+
+最终方案是：mpv 宿主仍是顶层窗口的子 HWND，但每次布局变化都用 `SetWindowPos(HWND_TOP)` 把它压到内容桥之上。视频区之外的控件栏仍由 XAML 绘制，缩放窗口和切换前台都验证过。
+
+## 快速开始
+
+```powershell
+# 1. 编译 Rust 后端（必须走这个批处理，见下方“构建说明”）
+.\tools\build-rust.bat
+
+# 2. 编译并运行 WinUI
+.\build-win.ps1 -Run
+
+# Release + 安装包
+.\build-win-release.ps1
+```
+
+首次使用：打开「源配置」确认 y456y 订阅，回「首页」加载片库，点海报进详情，点「正片」播放。
 
 > 本项目仅为播放器壳，不内置任何片源，也不提供、不存储、不上传任何影视内容。所有源均由用户自行配置，用户需对所添加的源及观看内容承担全部责任。本项目与 TVBox / 影视仓及其他第三方源无隶属关系。
 
-## Link
+## 构建说明
 
-| QQ Group | [![QQ 交流群](https://img.shields.io/badge/QQ%E7%BE%A4-855383639-blue)](https://qm.qq.com/q/Fhu3IEzqa4) |
-|:-:|:-:|
-| 相关项目 | [![猫爪音乐](https://img.shields.io/badge/%E7%8C%AB%E7%88%AA%E9%9F%B3%E4%B9%90-CatClawMusic-pink)](https://github.com/kankejiang/CatClawMusic) |
+### 环境要求
 
-使用问题、片源配置、功能建议都欢迎进群交流；也可以在仓库 [Issues](https://github.com/kankejiang/CatClawVideo/issues) 中反馈。
+- .NET SDK **10.0.401**（见 [global.json](global.json)）
+- Rust **1.100+**（MSVC toolchain）
+- Visual Studio / Build Tools：MSVC x64 + Windows SDK **10.0.26100**
+- WinAppSDK **2.7.0**、`Microsoft.Windows.SDK.BuildTools 10.0.28000.2957`（随 NuGet 还原）
+- 打包另需 Inno Setup 7（`ISCC.exe`）
 
----
+### 为什么必须用 `tools\build-rust.bat`
 
-## 猫爪源协议 (CatClaw Source v1)
+本机 VS18 只带 `VC\Tools\MSVC\<ver>\lib\onecore\x64`，没有常规 `lib\x64`，也没有完整的 C 头文件。批处理会：
 
-本地 JSON 源文件格式，示例见 [samples/catclaw-source.sample.json](samples/catclaw-source.sample.json)：
+1. 调 `VsDevCmd.bat -arch=x64 -host_arch=x64` 进入开发者环境；
+2. 把 `onecore\x64` 追加进 `LIB`，解决 `msvcrt.lib` / `kernel32.lib`；
+3. 用 `cargo build --release` 产出 `backend\target\release\catclaw_core.dll`。
+
+Rust 依赖也刻意避开了需要 C 编译器的 crate：HTTP 用 `ureq` + `native-tls`（SChannel），存储用 JSON 文件而不是 SQLite。
+
+`build-win.ps1` 已经封装上述步骤；直接 `dotnet build` 前请确认 `catclaw_core.dll` 已存在，csproj 会在 Build 后把它复制到输出目录。
+
+### 发布与安装包
+
+`build-win-release.ps1` 会：
+
+1. 编译 Rust release；
+2. `dotnet publish` 到 `CatClawVideo.Win\bin\win-release\publish`（self-contained，含 `mpv-2.dll` 与 `catclaw_core.dll`）；
+3. 调 Inno Setup 生成 `release\windows\catclaw.video-<版本>-Setup.exe`。
+
+版本号读 `CatClawVideo.Win.csproj` 的 `<Version>`。
+
+## 项目结构
+
+| 目录 | 说明 |
+|---|---|
+| `backend/` | Rust workspace，crate `catclaw-core`（`cdylib`） |
+| `CatClawVideo.Win/` | WinUI 3 前端：页面、`CoreClient` P/Invoke、`MpvHost` |
+| `CatClawVideo.Android/` | 独立原生 Android 工程（Kotlin/Gradle），本次未改动 |
+| `native/mpv-2.dll` | libmpv 运行时（115.4 MB） |
+| `assets/` | 品牌图与应用图标 |
+| `tools/build-rust.bat` | Rust 构建入口（VS 环境 + LIB） |
+| `CatClawVideo.Core` / `Data` / `Stream` / `JavaBridge` | 旧 MAUI 时代 C# 库，仍在磁盘但不在解决方案内，不参与 Windows 构建 |
+
+## 猫爪源协议（CatClaw Source v1）
+
+本地 JSON 源文件格式如下：
 
 ```json
 {
@@ -75,6 +143,7 @@ _Modern cross-platform video player built with .NET MAUI._
       "id": "v001",
       "title": "片名",
       "category": "demo",
+      "cover": "https://.../poster.jpg",
       "sources": [
         {
           "name": "线路名",
@@ -86,73 +155,14 @@ _Modern cross-platform video player built with .NET MAUI._
 }
 ```
 
-在 App「源配置」页粘贴本地文件路径即可添加。
-
-## 项目结构
-
-| 目录 | 说明 |
-|------|------|
-| `CatClawVideo.Core` | 核心库：模型、接口、片源提供者（猫爪源 / MacCMS / spider 爬虫运行时）、TVBox 订阅解析 |
-| `CatClawVideo.Data` | 数据层：SQLite 数据库（订阅源、播放历史、收藏） |
-| `CatClawVideo.Maui` | MAUI 应用主体：页面、ViewModel、平台播放器 Handler |
-| `JavaBridge` | 桌面端 Java 桥（android-stub + 爬虫桩 + bridge server → `bridge.jar`），用于在桌面加载 TVBox jar 爬虫；Guard 加固包的解密/解壳一律在 QEMU ART guest 里执行（unidbg 离线解壳器已于 2026-09-26 退役） |
-| `samples/` | 猫爪源协议示例文件 |
-| `prototype/` | HTML 界面原型 |
-
-## 构建
-
-### 环境要求
-
-- .NET SDK **11.0.100-rc.1**（见 [global.json](global.json)）
-- MAUI 工作负载（`dotnet workload install maui-android`）
-- Android：API 36 平台，运行时标识 `android-arm64` / `android-x64`
-- Windows：WinAppSDK 1.7，10.0.19041.0 以上
-- JavaBridge：**JDK 21**（构建 `bridge.jar`；产物字节码为 major 61，`--release 17`，兼容 QEMU guest 的 Alpine OpenJDK 17）
-- **用户端无需装 Java**：`JavaBridge\jre\`（jlink 自 Microsoft OpenJDK 21 的精简运行时，约 62MB）随应用分发，
-  `JavaSpiderRuntime.FindJavaExe()` 优先用它。重新生成见 `CatClawVideo.Maui.csproj` 里该 Content 项的注释。
-- 终端用户需要什么环境 → 见 [docs/user-runtime-requirements.md](docs/user-runtime-requirements.md)
-
-### 构建 App
-
-```powershell
-# Android（Debug 直接运行即可）
-dotnet build CatClawVideo.Maui/CatClawVideo.Maui.csproj -f net11.0-android
-
-# Windows
-dotnet build CatClawVideo.Maui/CatClawVideo.Maui.csproj -f net11.0-windows10.0.26100.0
-```
-
-> 说明：Windows Release 通过手写 `App.generated.cs` 与 XamlCompilerWrapper / MakePriWrapper 绕过 .NET 11 + WinAppSDK 的编译器问题（详见 csproj 注释）；Android Release 已关闭 AOT / R2R / 裁剪，以兼容爬虫运行时的动态代码加载。
-
-## 多仓库结构与大件分发
-
-| 仓库 | 职责 |
-|---|---|
-| [CatClaw.Shared](https://github.com/kankejiang/CatClaw.Shared) | 猫爪家族共用基础库（与猫爪音乐共用） |
-| **CatClawVideo**（本仓库） | 主程序：.NET MAUI 应用、播放器、片源聚合 |
-| [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) | 虚拟机套件：QEMU/ART guest 运行时 + 宿主引擎 + Java 桥与构建工具链 |
-
-**大文件不入 git**（超过 GitHub/Gitee 单文件上限），改由 Release 附件分发；构建时缺件会自动取件（本地缓存 + SHA256 校验）。
-
-| 附件 | 来源 | 去向 |
-|---|---|---|
-| `qemu-guest-win64.zip`（444.9MB） | CatClaw.Qemu 的 `vm-assets-v1` | `CatClawVideo.Maui/QemuGuest/` |
-| `guest-build-inputs.tar.gz`（28.4MB） | CatClaw.Qemu 的 `vm-assets-v1` | guest 重建用（可选） |
-| `mpv-2.dll`（115.4MB） | 本仓库的 `assets-v1` | `CatClawVideo.Maui/Platforms/Windows/libs/` |
-
-需要同级目录克隆 [CatClaw.Shared](https://github.com/kankejiang/CatClaw.Shared) 与 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu)（供 ProjectReference 与取件脚本使用）。
-
-```powershell
-pwsh tools/fetch-assets.ps1                 # 手工取件
-dotnet build ... -p:SkipAssetFetch=true     # 明确跳过自动取件
-```
+Windows 端在「源配置」里粘贴本地路径、`file://` 或 HTTP 地址即可添加。
 
 ## Thanks
 
-- [猫爪音乐 CatClawMusic](https://github.com/kankejiang/CatClawMusic) 同作者的跨平台音乐播放器，UI 与工程实践一路互相喂招
-- TVBox / 影视仓生态的订阅与爬虫协议，让「源」这件事有了通用语言
-- [Jint](https://github.com/sebastienros/jint) 让 JS 爬虫在 C# 里跑起来的 JS 引擎
-- 不过最最重要的，还是需要感谢屏幕前的你哦~
+- [猫爪音乐 CatClawMusic](https://github.com/kankejiang/CatClawMusic) 同作者的播放器，UI 与工程实践一路互相喂招
+- TVBox / 影视仓生态的订阅协议，让「源」这件事有了通用语言
+- [libmpv](https://github.com/mpv-player/mpv) 提供播放内核
+- 最重要的，还是屏幕前的你~
 
 ---
 

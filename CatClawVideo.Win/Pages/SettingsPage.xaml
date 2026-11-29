@@ -1,0 +1,334 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="38,0,38,56">
+            <Border Padding="0,30,0,24" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
+                        <TextBlock Text="SETTINGS / 设置" Style="{StaticResource EyebrowText}" />
+                        <TextBlock Text="放映室" Style="{StaticResource SerifPageTitle}" Margin="0,11,0,0" />
+                        <TextBlock Text="把灯调暗，把声音调准。这里只改本机，不动片源。"
+                                   Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
+                                VerticalAlignment="Bottom" Margin="0,0,0,3">
+                        <TextBlock x:Name="SavedLabel" Text="" Style="{StaticResource MonoFaintText}"
+                                   FontSize="9.5" VerticalAlignment="Center" />
+                        <Button Style="{StaticResource GhostButtonStyle}" Height="42" Click="Reset_Click" Content="恢复默认" />
+                        <Button Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="Save_Click" Content="保存设置" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Grid Margin="0,26,0,0" ColumnSpacing="28">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="340" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0">
+                    <!-- 外观 -->
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18">
+                        <StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="APPEARANCE" Style="{StaticResource EyebrowText}" />
+                                    <TextBlock Text="外观" Style="{StaticResource SerifCardTitle}" Margin="0,6,0,0" />
+                                </StackPanel>
+                                <TextBlock Text="只作用于界面色板" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Style="{StaticResource MonoFaintText}" FontSize="9" />
+                            </Grid>
+                            <Border Margin="0,10,0,0" Padding="0,13,0,0" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="放映厅主题" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="暖炭黑底，纸张色的选中态。换主题不改变影像调色。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button x:Name="ThemeTheater" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="11,0"
+                                                CornerRadius="8" Tag="theater" Click="Theme_Click">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Border Width="20" Height="20" CornerRadius="10" Background="#FF12100D"
+                                                        BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" />
+                                                <TextBlock x:Name="ThemeTheaterText" Text="放映厅" FontSize="11.5"
+                                                           Foreground="{StaticResource PaperBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="ThemeBlack" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="11,0"
+                                                CornerRadius="8" Tag="black" Click="Theme_Click">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Border Width="20" Height="20" CornerRadius="10" Background="#FF070605"
+                                                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" />
+                                                <TextBlock x:Name="ThemeBlackText" Text="全黑" FontSize="11.5"
+                                                           Foreground="{StaticResource MutedBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="ThemeWarm" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="11,0"
+                                                CornerRadius="8" Tag="warm" Click="Theme_Click">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Border Width="20" Height="20" CornerRadius="10" Background="#FF231A13"
+                                                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" />
+                                                <TextBlock x:Name="ThemeWarmText" Text="暖褐" FontSize="11.5"
+                                                           Foreground="{StaticResource MutedBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 播放 -->
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18" Margin="0,16,0,0">
+                        <StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="PLAYBACK" Style="{StaticResource EyebrowText}" />
+                                    <TextBlock Text="播放" Style="{StaticResource SerifCardTitle}" Margin="0,6,0,0" />
+                                </StackPanel>
+                                <TextBlock Text="LIBMPV · D3D11" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Style="{StaticResource MonoFaintText}" FontSize="9" />
+                            </Grid>
+                            <Border Margin="0,10,0,0" Padding="0,13" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="默认线路" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="播放线路始终由当前订阅源的详情接口决定，不在本地写死。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <Button x:Name="LineSelectButton" Style="{StaticResource GhostButtonStyle}" Height="34"
+                                            Padding="10,0" CornerRadius="8" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            IsEnabled="False" Click="CycleLine_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock x:Name="LineSelectText" Text="自动 · 跟随订阅源线路"
+                                                       FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70D;" FontSize="11"
+                                                      Foreground="{StaticResource FaintBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                            <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="硬件解码" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="交给 D3D11 解码；遇到花屏可临时关掉。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="HardwareToggle" Style="{StaticResource DefaultToggleStyle}"
+                                                  IsOn="True" HorizontalAlignment="Right" />
+                                </Grid>
+                            </Border>
+                            <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="记忆播放位置" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="下次打开同一集，从上次离开的地方继续。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="MemoryToggle" Style="{StaticResource DefaultToggleStyle}"
+                                                  IsOn="True" HorizontalAlignment="Right" />
+                                </Grid>
+                            </Border>
+                            <Border Padding="0,13,0,0">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="字幕字号" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="播放器里的对白字幕大小。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <Button x:Name="SubtitleButton" Style="{StaticResource GhostButtonStyle}" Height="34"
+                                            Padding="10,0" CornerRadius="8" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Click="CycleSubtitle_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock x:Name="SubtitleText" Text="标准 · 22 px"
+                                                       FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70D;" FontSize="11"
+                                                      Foreground="{StaticResource FaintBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 存储 -->
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18" Margin="0,16,0,0">
+                        <StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="STORAGE" Style="{StaticResource EyebrowText}" />
+                                    <TextBlock Text="存储" Style="{StaticResource SerifCardTitle}" Margin="0,6,0,0" />
+                                </StackPanel>
+                                <TextBlock Text="LOCAL ONLY" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Style="{StaticResource MonoFaintText}" FontSize="9" />
+                            </Grid>
+                            <Border Margin="0,10,0,0" Padding="0,13" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="数据目录" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="片源索引、播放历史与本机缓存都放在这里。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
+                                                VerticalAlignment="Center">
+                                        <TextBlock Text="%LOCALAPPDATA%\CatClawVideo" Style="{StaticResource MonoFaintText}"
+                                                   FontSize="9.5" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource SmallGhostButtonStyle}" Click="OpenDataDir_Click" Content="打开" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="索引缓存" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="删除后下次打开片源会重新扫描目录。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
+                                                VerticalAlignment="Center">
+                                        <TextBlock x:Name="CacheSizeText" Text="0 B" Style="{StaticResource MonoFaintText}"
+                                                   FontSize="9.5" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource SmallGhostButtonStyle}" Click="ClearCache_Click" Content="清理" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Padding="0,13,0,0">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="启动时检查片源" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="打开应用时顺手检查一次各片源是否还能连上。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="StartupCheckToggle" Style="{StaticResource DefaultToggleStyle}"
+                                                  IsOn="True" HorizontalAlignment="Right" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="16" VerticalAlignment="Top">
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
+                        <StackPanel>
+                            <TextBlock Text="KEYS / 快捷键" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="少摸鼠标" Style="{StaticResource SerifCardTitle}" FontSize="19" Margin="0,6,0,0" />
+                            <Border Margin="0,14,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+                                <StackPanel>
+                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="搜索片库" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <Border BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,1,1,2"
+                                                    CornerRadius="4" Padding="7,3" HorizontalAlignment="Right">
+                                                <TextBlock Text="Ctrl K" Style="{StaticResource MonoFaintText}" FontSize="9" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="播放 / 暂停" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <Border BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,1,1,2"
+                                                    CornerRadius="4" Padding="7,3" HorizontalAlignment="Right">
+                                                <TextBlock Text="Space" Style="{StaticResource MonoFaintText}" FontSize="9" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="关闭浮层 / 播放器" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <Border BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,1,1,2"
+                                                    CornerRadius="4" Padding="7,3" HorizontalAlignment="Right">
+                                                <TextBlock Text="Esc" Style="{StaticResource MonoFaintText}" FontSize="9" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,10">
+                                        <Grid>
+                                            <TextBlock Text="拖动进度" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <Border BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,1,1,2"
+                                                    CornerRadius="4" Padding="7,3" HorizontalAlignment="Right">
+                                                <TextBlock Text="点击进度条" Style="{StaticResource MonoFaintText}" FontSize="9" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
+                        <StackPanel>
+                            <TextBlock Text="ABOUT / 关于" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="猫爪影视 0.3.5" Style="{StaticResource SerifCardTitle}" FontSize="18" Margin="0,6,0,0" />
+                            <Border Margin="0,14,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+                                <StackPanel>
+                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="界面" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="WinUI 3" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="核心" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="Rust · 已构建" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource OkBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,10">
+                                        <Grid>
+                                            <TextBlock Text="播放" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="libmpv · 已随包" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource OkBrush}" />
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="本机解析，不上传观看记录。&#x0a;界面原型 · 2026 / 11"
+                                       FontFamily="{StaticResource MonoFont}" FontSize="9" LineHeight="17"
+                                       Foreground="{StaticResource FaintBrush}" TextWrapping="Wrap" Margin="0,16,0,0" />
+                            <Button Style="{StaticResource GhostButtonStyle}" Height="34" Margin="0,12,0,0"
+                                    Click="CheckUpdate_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7F4;" FontSize="13"
+                                              Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="检查更新" FontSize="11" Foreground="{StaticResource PaperBrush}" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

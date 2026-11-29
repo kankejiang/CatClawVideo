@@ -1,0 +1,171 @@
+using CatClawVideo.Win.Pages;
+using CatClawVideo.Win.Services;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.Graphics;
+
+namespace CatClawVideo.Win;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly Dictionary<string, (Button Button, FontIcon Icon, TextBlock Text)> _railItems;
+    private string _lastRailPage = "home";
+
+    public Frame RootFrame => ContentFrame;
+
+    public void SetStatus(string text)
+    {
+        StatusText.Text = text;
+    }
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _railItems = new()
+        {
+            ["home"] = (RailHome, RailHomeIcon, RailHomeText),
+            ["search"] = (RailSearch, RailSearchIcon, RailSearchText),
+            ["sources"] = (RailSources, RailSourcesIcon, RailSourcesText),
+            ["settings"] = (RailSettings, RailSettingsIcon, RailSettingsText),
+        };
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(DragRegion);
+        ConfigureTitleBar();
+        TryResizeWindow();
+
+        var savedTheme = ThemeService.LoadSaved();
+        ThemeService.Apply(savedTheme);
+
+        SetRailActive("home");
+        ContentFrame.Navigate(typeof(HomePage));
+    }
+
+    private void ConfigureTitleBar()
+    {
+        var titleBar = AppWindow.TitleBar;
+        titleBar.ButtonBackgroundColor = ColorHelper.FromArgb(0, 0, 0, 0);
+        titleBar.ButtonInactiveBackgroundColor = ColorHelper.FromArgb(0, 0, 0, 0);
+        titleBar.ButtonForegroundColor = ColorHelper.FromArgb(255, 163, 152, 138);
+        titleBar.ButtonInactiveForegroundColor = ColorHelper.FromArgb(255, 117, 108, 97);
+        titleBar.ButtonHoverBackgroundColor = ColorHelper.FromArgb(255, 26, 22, 18);
+        titleBar.ButtonHoverForegroundColor = ColorHelper.FromArgb(255, 239, 230, 214);
+        titleBar.ButtonPressedBackgroundColor = ColorHelper.FromArgb(255, 34, 28, 22);
+        titleBar.ButtonPressedForegroundColor = ColorHelper.FromArgb(255, 239, 230, 214);
+    }
+
+    private void TryResizeWindow()
+    {
+        try
+        {
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+            var work = area.WorkArea;
+            var width = Math.Min(1400, Math.Max(1080, work.Width - 48));
+            var height = Math.Min(820, Math.Max(700, work.Height - 40));
+            var x = work.X + Math.Max(0, (work.Width - width) / 2);
+            var y = work.Y + Math.Max(0, (work.Height - height) / 2);
+            AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        }
+        catch
+        {
+            // 运行在特殊 DPI/小屏时让 Windows 自行处理
+        }
+    }
+
+    private void Rail_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not string page)
+        {
+            return;
+        }
+        NavigateRoot(page);
+    }
+
+    public void NavigateRoot(string page)
+    {
+        var pageType = page switch
+        {
+            "search" => typeof(SearchPage),
+            "sources" => typeof(SourceConfigPage),
+            "settings" => typeof(SettingsPage),
+            _ => typeof(HomePage),
+        };
+        _lastRailPage = page is "home" or "search" or "sources" or "settings" ? page : _lastRailPage;
+        SetRailActive(_lastRailPage);
+        if (ContentFrame.CurrentSourcePageType == pageType)
+        {
+            return;
+        }
+        ContentFrame.Navigate(pageType);
+        ContentFrame.BackStack.Clear();
+    }
+
+    public void OpenPlayer(PlayerRequest request)
+    {
+        AppServices.PendingPlayer = request;
+        if (ContentFrame.CurrentSourcePageType == typeof(PlayerPage))
+        {
+            return;
+        }
+        ContentFrame.Navigate(typeof(PlayerPage));
+    }
+
+    private void SetRailActive(string page)
+    {
+        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var transparent = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
+
+        foreach (var (key, (button, icon, text)) in _railItems)
+        {
+            var active = key == page;
+            button.Background = active ? paper : transparent;
+            button.Foreground = active ? darkInk : muted;
+            icon.Foreground = active ? darkInk : muted;
+            text.Foreground = active ? darkInk : muted;
+        }
+    }
+
+    private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
+    {
+        var pageType = e.SourcePageType;
+        if (pageType == typeof(PlayerPage))
+        {
+            RailColumn.Width = new GridLength(0);
+            Rail.Visibility = Visibility.Collapsed;
+            TitleSection.Text = "放映 / PLAYER";
+            StatusText.Text = "PLAYBACK · SHELL";
+            return;
+        }
+
+        RailColumn.Width = new GridLength(88);
+        Rail.Visibility = Visibility.Visible;
+        StatusText.Text = CatalogStore.Films.Count > 0 ? "LIVE · Y456Y" : "等待订阅源";
+
+        if (pageType == typeof(DetailPage))
+        {
+            TitleSection.Text = "详情 / FILM";
+            SetRailActive(_lastRailPage);
+            return;
+        }
+
+        var page = pageType == typeof(SearchPage) ? "search"
+            : pageType == typeof(SourceConfigPage) ? "sources"
+            : pageType == typeof(SettingsPage) ? "settings"
+            : "home";
+        _lastRailPage = page;
+        SetRailActive(page);
+        TitleSection.Text = page switch
+        {
+            "search" => "检索 / SEARCH",
+            "sources" => "片源 / SOURCES",
+            "settings" => "设置 / SETTINGS",
+            _ => "片库 / LIBRARY",
+        };
+    }
+}

@@ -1,0 +1,358 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 深夜放映厅 / 电影资料馆：暖炭黑 + 纸张色 + 单点琥珀 -->
+    <Color x:Key="BgColor">#FF12100D</Color>
+    <Color x:Key="BgDeepColor">#FF0E0C0A</Color>
+    <Color x:Key="SurfaceColor">#FF1A1612</Color>
+    <Color x:Key="Surface2Color">#FF221C16</Color>
+    <Color x:Key="PaperColor">#FFEFE6D6</Color>
+    <Color x:Key="Paper2Color">#FFE4DAC8</Color>
+    <Color x:Key="InkColor">#FFF0E9DC</Color>
+    <Color x:Key="MutedColor">#FFA3988A</Color>
+    <Color x:Key="FaintColor">#FF756C61</Color>
+    <Color x:Key="AccentColor">#FFE7A23E</Color>
+    <Color x:Key="AccentDeepColor">#FFB87A22</Color>
+    <Color x:Key="OkColor">#FF8FA985</Color>
+    <Color x:Key="BadColor">#FFC97A63</Color>
+    <Color x:Key="DarkInkColor">#FF17120C</Color>
+
+    <SolidColorBrush x:Key="BgBrush" Color="{StaticResource BgColor}" />
+    <SolidColorBrush x:Key="BgDeepBrush" Color="{StaticResource BgDeepColor}" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="Surface2Brush" Color="{StaticResource Surface2Color}" />
+    <SolidColorBrush x:Key="PaperBrush" Color="{StaticResource PaperColor}" />
+    <SolidColorBrush x:Key="Paper2Brush" Color="{StaticResource Paper2Color}" />
+    <SolidColorBrush x:Key="InkBrush" Color="{StaticResource InkColor}" />
+    <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}" />
+    <SolidColorBrush x:Key="FaintBrush" Color="{StaticResource FaintColor}" />
+    <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentDeepBrush" Color="{StaticResource AccentDeepColor}" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1FE7A23E" />
+    <SolidColorBrush x:Key="OkBrush" Color="{StaticResource OkColor}" />
+    <SolidColorBrush x:Key="BadBrush" Color="{StaticResource BadColor}" />
+    <SolidColorBrush x:Key="DarkInkBrush" Color="{StaticResource DarkInkColor}" />
+    <SolidColorBrush x:Key="LineBrush" Color="#1AF0E9DC" />
+    <SolidColorBrush x:Key="LineStrongBrush" Color="#2EF0E9DC" />
+    <SolidColorBrush x:Key="BlackBrush" Color="#FF000000" />
+    <SolidColorBrush x:Key="PlayerScrimBrush" Color="#B80C0A08" />
+
+    <LinearGradientBrush x:Key="HeroScrimBrush" StartPoint="0,0.5" EndPoint="1,0.5">
+        <GradientStop Color="#F20D0A07" Offset="0" />
+        <GradientStop Color="#C70D0A07" Offset="0.34" />
+        <GradientStop Color="#470D0A07" Offset="0.62" />
+        <GradientStop Color="#050D0A07" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="HeroBottomScrimBrush" StartPoint="0.5,1" EndPoint="0.5,0">
+        <GradientStop Color="#C70D0A07" Offset="0" />
+        <GradientStop Color="#1F0D0A07" Offset="0.46" />
+        <GradientStop Color="#000D0A07" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DetailTopScrimBrush" StartPoint="0,0.5" EndPoint="1,0.5">
+        <GradientStop Color="#EB0D0A07" Offset="0" />
+        <GradientStop Color="#9E0D0A07" Offset="0.38" />
+        <GradientStop Color="#140D0A07" Offset="0.74" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DetailBottomScrimBrush" StartPoint="0.5,1" EndPoint="0.5,0">
+        <GradientStop Color="#E60D0A07" Offset="0" />
+        <GradientStop Color="#000D0A07" Offset="0.62" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="PlayerTopScrimBrush" StartPoint="0.5,0" EndPoint="0.5,1">
+        <GradientStop Color="#D9080604" Offset="0" />
+        <GradientStop Color="#00080604" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="PlayerBottomScrimBrush" StartPoint="0.5,1" EndPoint="0.5,0">
+        <GradientStop Color="#F0080604" Offset="0" />
+        <GradientStop Color="#73080604" Offset="0.55" />
+        <GradientStop Color="#00080604" Offset="1" />
+    </LinearGradientBrush>
+
+    <FontFamily x:Key="SerifFont">SimSun</FontFamily>
+    <FontFamily x:Key="SansFont">Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="MonoFont">Cascadia Mono</FontFamily>
+    <FontFamily x:Key="IconFont">Segoe Fluent Icons</FontFamily>
+
+    <Style x:Key="TextBlockBase" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
+        <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="EyebrowText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="CharacterSpacing" Value="150" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+
+    <Style x:Key="MonoText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+
+    <Style x:Key="MonoFaintText" TargetType="TextBlock" BasedOn="{StaticResource MonoText}">
+        <Setter Property="Foreground" Value="{StaticResource FaintBrush}" />
+    </Style>
+
+    <Style x:Key="SerifPageTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="42" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="LineHeight" Value="46" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="SerifSectionTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="27" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="SerifCardTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="SerifSmallTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+    <Style x:Key="BodyMutedText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="BodyPaperText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="Foreground" Value="{StaticResource Paper2Brush}" />
+        <Setter Property="LineHeight" Value="28" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="SerifQuoteText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="Foreground" Value="{StaticResource Paper2Brush}" />
+        <Setter Property="LineHeight" Value="31" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="PrimaryButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource DarkInkBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="22" />
+        <Setter Property="Height" Value="42" />
+        <Setter Property="Padding" Value="20,0" />
+        <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Foreground="{TemplateBinding Foreground}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="GhostButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Background" Value="#05000000" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+
+    <Style x:Key="SmallGhostButtonStyle" TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="CornerRadius" Value="8" />
+    </Style>
+
+    <Style x:Key="TextButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="Padding" Value="4,0" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="CornerRadius" Value="0" />
+    </Style>
+
+    <Style x:Key="IconButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Width" Value="36" />
+        <Setter Property="Height" Value="36" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="18" />
+    </Style>
+
+    <Style x:Key="PosterCardButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Height" Value="Auto" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+    </Style>
+
+    <Style x:Key="ResultRowButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Height" Value="Auto" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="ChipButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Padding" Value="13,0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="15" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+
+    <Style x:Key="RailButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Width" Value="64" />
+        <Setter Property="Height" Value="58" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="EpisodeButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="MinWidth" Value="58" />
+        <Setter Property="Height" Value="42" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+
+    <Style x:Key="PlayerControlButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Width" Value="38" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="19" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="IconOnlyButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Width" Value="30" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource FaintBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="SearchTextBoxStyle" TargetType="TextBox">
+        <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="PlaceholderForeground" Value="{StaticResource FaintBrush}" />
+        <Setter Property="SelectionHighlightColor" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <Style x:Key="LargeSearchTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource SearchTextBoxStyle}">
+        <Setter Property="Height" Value="62" />
+        <Setter Property="FontFamily" Value="{StaticResource SerifFont}" />
+        <Setter Property="FontSize" Value="23" />
+        <Setter Property="Padding" Value="0,0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <Style x:Key="FormTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource SearchTextBoxStyle}">
+        <Setter Property="Height" Value="42" />
+        <Setter Property="Background" Value="{StaticResource BgBrush}" />
+    </Style>
+
+    <Style x:Key="DefaultToggleStyle" TargetType="ToggleSwitch">
+        <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+        <Setter Property="OffContent" Value="" />
+        <Setter Property="OnContent" Value="" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- WinUI 控件在暗色主题下仍会取系统蓝色，这里统一压到琥珀/纸色 -->
+    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FFE7A23E" />
+    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FFB87A22" />
+    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#33F0E9DC" />
+    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FF221C16" />
+    <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFF0E9DC" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#FF756C61" />
+    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#FFB87A22" />
+    <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#FFE7A23E" />
+    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#FFC98A2D" />
+    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#B3E7A23E" />
+    <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFEFE6D6" />
+    <SolidColorBrush x:Key="ToggleSwitchKnobFillOff" Color="#FFA3988A" />
+    <SolidColorBrush x:Key="ToggleSwitchFillOff" Color="#0A000000" />
+    <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="#33F0E9DC" />
+</ResourceDictionary>

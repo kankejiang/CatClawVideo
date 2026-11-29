@@ -1,83 +1,27 @@
-﻿# 猫爪影视 Windows Release 一键打包脚本
-# 用法: 双击运行（打包完会暂停等待按键，方便看结果），或 .\build-win-release.ps1
-# 输出: release\windows\catclaw.video-<版本>-Setup.exe
-# 流程: ① dotnet publish 绿色目录(self-contained, 去pdb, 多语言保留) -> ② ISCC 编译 Inno Setup 安装程序
-# 依赖: .NET SDK(已装) + Inno Setup 7(ISCC.exe, 未装时脚本会提示)
-# 版本号自动从 csproj 读取 ApplicationDisplayVersion，以后发版只需改 csproj
-# 注意: 本文件必须为 UTF-8 with BOM + CRLF（Windows PowerShell 5.1 按 ANSI 解码，无 BOM 中文会乱码）
-
+﻿# 猫爪影视 Windows Release 一键打包（WinUI 3 + Rust）
+# 用法:
+#   .\build-win-release.ps1                 # 打包并在结束前等待按键
+#   .\build-win-release.ps1 -NoPause        # 适合命令行 / CI
+# 流程:
+#   1. tools\build-rust.bat 编译 catclaw_core.dll（含 VS 开发者环境）
+#   2. dotnet publish CatClawVideo.Win（self-contained，含 WinAppSDK 与 mpv-2.dll）
+#   3. Inno Setup 编译安装包 -> release\windows\catclaw.video-<版本>-Setup.exe
 param(
-    [switch]$NoPause,   # 静默模式：不等待按键（CI/命令行用）
-    [string]$OutDir = "bin\win-release",   # 输出目录（固定，相对 Maui 项目目录，可自定义）
-    [string]$ObjDir = "obj\win-release"    # 中间目录（固定，相对 Maui 项目目录，可自定义）
+    [switch]$NoPause
 )
 
-# 只让 PowerShell cmdlet 的错误成为终止性错误。
-# 注意: 不要用 "Stop"——原生命令(dotnet/ISCC)写往 stderr 会被当成终止性错误，
-# 导致脚本在管道调用(& script.ps1 2>&1 | Tee-Object)时误中断、退出码假报 1。
-$ErrorActionPreference = "Continue"
-
-# 保留严格模式，尽早暴露未定义变量/属性等低级错误
-Set-StrictMode -Version Latest
-
-# === 输出封装 ===
-# Write-Host 只写宿主控制台，不进入任何数据流，所以 `| Tee-Object` 之类的管道
-# 无法把脚本自身的输出写进日志文件。
-# 这里做「按需分发」：
-#   - 输出被重定向/接入管道时：只写信息流(6)，由调用方通过 `*>&1` 捕获，避免重复
-#   - 直接运行时：只写宿主控制台，保留彩色输出
-function Test-OutputRedirected {
-    # 宿主不支持 RawUI（如非交互主机）时，按已重定向处理
-    try { return -not $Host.UI.RawUI -or [Console]::IsOutputRedirected } catch { return $true }
-}
-
-function Write-Msg {
-    param(
-        [Parameter(Position = 0)][string]$Message = "",
-        [ConsoleColor]$Color = [ConsoleColor]::Gray
-    )
-    if ($script:OutputRedirected) {
-        Write-Information -MessageData $Message -InformationAction Continue
-    } else {
-        Write-Host $Message -ForegroundColor $Color
-    }
-}
-
-$script:OutputRedirected = Test-OutputRedirected
-
-# === 原生命令调用封装 ===
-# 统一处理: 捕获 stdout/stderr、回显输出、检查退出码。
-# 这样无论脚本是被双击运行、直接调用、还是接入管道/重定向调用，行为都一致。
-function Invoke-Native {
-    param(
-        [Parameter(Mandatory)][string]$FilePath,
-        [string[]]$Arguments = @(),
-        [string]$Label = ""
-    )
-    $prevEA = $ErrorActionPreference
-    # 局部屏蔽: 保证原生命令的 stderr 输出不会升级为终止性错误
-    $ErrorActionPreference = "Continue"
-    try {
-        & $FilePath @Arguments 2>&1 | ForEach-Object {
-            # 原生命令输出统一按普通文本回显，避免 stderr 触发终止性错误
-            $text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.ToString() } else { [string]$_ }
-            Write-Msg $text
-        }
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prevEA
-    }
-    if ($code -ne 0 -and $Label) {
-        Write-Msg "$Label 失败（退出码 $code）。" -Color Red
-    }
-    return $code
-}
+$ErrorActionPreference = "Stop"
+$root = $PSScriptRoot
+Set-Location $root
 
 function Pause-And-Exit {
     param([int]$Code = 0)
     Write-Host ""
-    if ($Code -eq 0) { Write-Msg "打包流程结束。" -Color Green }
-    else { Write-Msg "打包流程异常终止（退出码 $Code）。" -Color Red }
+    if ($Code -eq 0) {
+        Write-Host "打包流程结束。" -ForegroundColor Green
+    } else {
+        Write-Host "打包流程异常终止（退出码 $Code）。" -ForegroundColor Red
+    }
     if (-not $NoPause) {
         Write-Host "按 Enter 键关闭窗口..." -ForegroundColor Gray
         Read-Host | Out-Null
@@ -85,170 +29,92 @@ function Pause-And-Exit {
     exit $Code
 }
 
-# === 配置 ===
-$ProjectPath = "CatClawVideo.Maui\CatClawVideo.Maui.csproj"
-$Config = "Release"
-$Tfm = "net11.0-windows10.0.26100.0"
-$Rid = "win-x64"
-$IssFile = "build-win-setup.iss"
-$DotNetPath = "C:\Program Files\dotnet\dotnet.exe"
+$project = "CatClawVideo.Win\CatClawVideo.Win.csproj"
+$tfm = "net10.0-windows10.0.26100.0"
+$rid = "win-x64"
+$publishDir = "CatClawVideo.Win\bin\win-release\publish"
+$issFile = "build-win-setup.iss"
 
-# 自动探测 ISCC.exe（Inno Setup 7 / 6 常见位置）
-$IsccPath = ""
+# 版本号统一从 WinUI csproj 的 <Version> 读取
+$csprojText = Get-Content $project -Raw -Encoding UTF8
+$ver = [regex]::Match($csprojText, '<Version>([^<]+)</Version>').Groups[1].Value
+if (-not $ver) {
+    Write-Host "无法从 $project 读取 <Version>" -ForegroundColor Red
+    Pause-And-Exit 1
+}
+
+# 探测 ISCC
+$iscc = ""
 $candidates = @(
     "$env:USERPROFILE\InnoSetup\ISCC.exe",
-    "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
-    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    # Inno Setup 默认「仅为我安装」时会落在用户目录，上面的常见位置探测不到（2026-09-18 实测本机就是这种）
     "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 7\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe"
 )
-foreach ($c in $candidates) { if (Test-Path $c) { $IsccPath = $c; break } }
-
-Write-Msg "=== 猫爪影视 Windows Release 一键打包 ===" -Color Cyan
-Write-Msg ""
-
-if (-not (Test-Path $DotNetPath)) {
-    Write-Msg "未找到 dotnet.exe: $DotNetPath" -Color Red
-    Pause-And-Exit 1
+foreach ($c in $candidates) {
+    if (Test-Path $c) { $iscc = $c; break }
 }
-if (-not $IsccPath) {
-    Write-Msg "未找到 Inno Setup 的 ISCC.exe。" -Color Yellow
-    Write-Msg "请先安装 Inno Setup 7（官网 https://jrsoftware.org/isdl.php），" -Color Yellow
-    Write-Msg "装好后本脚本会自动识别。" -Color Yellow
+if (-not $iscc) {
+    Write-Host "未找到 Inno Setup 的 ISCC.exe，请先安装 Inno Setup 7。" -ForegroundColor Yellow
     Pause-And-Exit 1
 }
 
-# 从 csproj 读取版本号
-$csproj = Get-Content $ProjectPath -Raw -Encoding UTF8
-$ver = [regex]::Match($csproj, '<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>').Groups[1].Value
-if (-not $ver) {
-    Write-Msg "无法从 csproj 读取 ApplicationDisplayVersion" -Color Red
+Write-Host "=== 猫爪影视 Windows Release 打包 ===" -ForegroundColor Cyan
+Write-Host "版本: $ver   目标: $tfm ($rid)"
+
+Write-Host ""
+Write-Host "[1/3] 编译 Rust 后端…" -ForegroundColor Yellow
+& cmd.exe /c "`"$root\tools\build-rust.bat`""
+if ($LASTEXITCODE -ne 0) {
+    Pause-And-Exit $LASTEXITCODE
+}
+
+Write-Host ""
+Write-Host "[2/3] 发布 WinUI 绿色目录（self-contained）…" -ForegroundColor Yellow
+if (Test-Path $publishDir) {
+    Remove-Item $publishDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+& dotnet publish $project -c Release -f $tfm -r $rid --self-contained true -o $publishDir
+if ($LASTEXITCODE -ne 0) {
+    Pause-And-Exit $LASTEXITCODE
+}
+
+$exe = Join-Path $publishDir "CatClawVideo.exe"
+$mpv = Join-Path $publishDir "mpv-2.dll"
+$core = Join-Path $publishDir "catclaw_core.dll"
+$pri = Join-Path $publishDir "CatClawVideo.pri"
+if (-not (Test-Path $exe)) {
+    Write-Host "发布产物缺少 CatClawVideo.exe" -ForegroundColor Red
     Pause-And-Exit 1
 }
-Write-Msg "版本: $ver   目标: $Tfm ($Rid)" -Color Cyan
-
-# 参数护栏：OutDir/ObjDir 必须分别以 bin\ 和 obj\ 开头。
-# 起因（2026-10-05 复发；09-25 踩过一次，.gitignore:447-448 那两条就是当时的疤）：
-# 从 bash / Git-Bash 里写「... -NoPause *> out.log」时，bash 不认 PowerShell 的 *>，
-# 会把 '*' 当通配符展开成仓库根目录的名字，PowerShell 再按位置把它们绑给 -OutDir / -ObjDir。
-# 实测今天绑到的是 OutDir=APKINDEX、ObjDir=APKINDEX.tar.gz —— 编译不报错、ISCC 也照常出包，
-# 但打包读的是那个意外目录；而 bin\win-release 里留着**上一版**的 publish（initrd 是旧的），
-# 一旦有人按老路径去取件，装出去的就是旧运行时。这种错法必须当场拦下。
-# 正确调用：powershell -NoProfile -ExecutionPolicy Bypass -File build-win-release.ps1 -NoPause > log 2>&1
-if ($OutDir -notmatch '^bin(\\|/)' -or $ObjDir -notmatch '^obj(\\|/)') {
-    Write-Msg "参数异常: OutDir=[$OutDir]  ObjDir=[$ObjDir]（应分别以 bin 和 obj 开头）。" -Color Red
-    Write-Msg "多半是调用方把 PowerShell 的 *> 重定向交给了 bash：bash 会把星号展开成文件名并按位置绑参。" -Color Red
-    Write-Msg "改用它： ... -NoPause > 日志文件 2>&1" -Color Red
+if (-not (Test-Path $mpv) -or -not (Test-Path $core)) {
+    Write-Host "发布产物缺少 mpv-2.dll 或 catclaw_core.dll" -ForegroundColor Red
     Pause-And-Exit 1
 }
-
-# [1/2] 发布绿色目录
-Write-Msg ""
-Write-Msg "[1/2] 发布 Windows 绿色目录（self-contained，无 pdb，多语言保留）..." -Color Yellow
-foreach ($d in @("CatClawVideo.Maui\$OutDir", "CatClawVideo.Maui\$ObjDir")) {
-    if (Test-Path $d) {
-        try { Remove-Item $d -Recurse -Force -ErrorAction Stop }
-        catch { Write-Msg "  警告: 清理 $d 失败（文件可能被 Visual Studio 占用），继续尝试..." -Color Yellow }
-    }
-}
-
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-$exit = Invoke-Native -FilePath $DotNetPath -Arguments @(
-    "publish", $ProjectPath, "-c", $Config, "-f", $Tfm,
-    "-p:RuntimeIdentifierOverride=$Rid", "-p:SelfContained=true",
-    "-p:IntermediateOutputPath=$ObjDir\", "-p:OutputPath=$OutDir\"
-) -Label "dotnet publish"
-if ($exit -ne 0) {
-    Write-Msg "若提示文件被占用：请先关闭 Visual Studio 再重试。" -Color Yellow
-    Pause-And-Exit $exit
-}
-$sw.Stop()
-Write-Msg "  发布完成（$($sw.Elapsed.ToString('mm\:ss'))）" -Color Green
-
-$publishDir = "CatClawVideo.Maui\$OutDir\publish"
-if (-not (Test-Path "$publishDir\CatClawVideo.Maui.exe")) {
-    Write-Msg "未找到发布产物: $publishDir\CatClawVideo.Maui.exe" -Color Red
+if (-not (Test-Path $pri)) {
+    Write-Host "发布产物缺少 CatClawVideo.pri（缺失会导致启动 0xC000027B）" -ForegroundColor Red
     Pause-And-Exit 1
 }
 
-# [1.4/2] aarch64 ART guest 注入已废止（2026-09-29 x86 mini 唯一化）：merged/纯桥 initrd、
-#         pkg_kernel/pkg_initrd.gz（aarch64 迅雷基座）全部不进包，csproj 侧 Content Remove。
-#         x86 initrd（QemuGuest\x86guest\art_initrd_x64.gz）由 csproj Content Include 自动带上。
+Write-Host ""
+Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
+& $iscc "/DMyAppVersion=$ver" "/DMyPublishDir=$publishDir" $issFile
+if ($LASTEXITCODE -ne 0) {
+    Pause-And-Exit $LASTEXITCODE
+}
 
-# [1.45/2] x86 mini guest 随包检查：initrd 不入库（>100MB），构建机缺件 = 安装包没有可用的
-#          jar 爬虫运行时（x86 唯一、无回落）—— 显式告警，不静默出废包。
-# ★ 2026-10-11：QEMU ART guest 已**彻底退役** —— 宿主侧不再需要 QemuGuest\ 里的 ART guest
-#   （1606MB，占旧包 89%）。csproj 已在 Release 下 Content Remove。
-# ★ 2026-11-12：**Android 模拟器路线也移除**（用户定：完全移除虚拟机方案）。
-#   jar 爬虫改走本机 JRE 桥（JavaBridge）+ 轻量 ARM 层，不再需要 Android SDK / AVD /
-#   libndk_translation 镜像。原先这里写的「运行前提 = 本机有 SDK + arm64-capable AVD」已作废。
-if (Test-Path "$publishDir\QemuGuest") {
-    Write-Msg "  ⚠ 发布目录里仍有 QemuGuest\ —— Release 应当已排除它（检查 csproj 的 Content Remove）。" -Color Yellow
+$setup = "release\windows\catclaw.video-$ver-Setup.exe"
+if (Test-Path $setup) {
+    $f = Get-Item $setup
+    Write-Host ""
+    Write-Host "=== 打包完成 ===" -ForegroundColor Green
+    Write-Host "  安装包: $($f.FullName)"
+    Write-Host "  大小: $([math]::Round($f.Length / 1MB, 2)) MB"
 } else {
-    Write-Msg "  包内不含 QemuGuest\（ART guest 已退役；爬虫走本机 JRE 桥 + 轻量 ARM 层）" -Color Green
-}
-
-# [1.5/2] 生成 resources.pri（.NET 11 下 MakePri 不会自动把应用 PRI 写进 publish 目录，
-#         缺失会导致安装后启动即退（0xC000027B / 静默退出）。
-#         实测 2026-09-13：CatClawVideo 的 publish 输出确实缺该文件，
-#         补上后安装版可正常启动并渲染首页（PrintWindow 截图验证通过）。
-Write-Msg ""
-Write-Msg "[1.5/2] 生成 resources.pri（MakePri）..." -Color Yellow
-$priconfig = "CatClawVideo.Maui\$ObjDir\priconfig.xml"
-$makepri = ""
-foreach ($v in @("10.0.22621.756", "10.0.22621.1")) {
-    $cand = "$env:USERPROFILE\.nuget\packages\microsoft.windows.sdk.buildtools\$v\bin\10.0.22621.0\x86\makepri.exe"
-    if (Test-Path $cand) { $makepri = $cand; break }
-}
-if (-not $makepri -or -not (Test-Path $priconfig)) {
-    Write-Msg "  警告: 未找到 makepri.exe 或 priconfig.xml，跳过 resources.pri 生成" -Color Yellow
-} else {
-    $projRoot = (Resolve-Path "CatClawVideo.Maui").Path
-    $priExit = Invoke-Native -FilePath $makepri -Arguments @(
-        "new", "/pr", $projRoot, "/cf", $priconfig, "/o", "/of", "$publishDir\resources.pri"
-    )
-    if ((Test-Path "$publishDir\resources.pri") -and $priExit -eq 0) {
-        Write-Msg "  resources.pri 生成完成" -Color Green
-    } else {
-        Write-Msg "  警告: resources.pri 生成失败（退出码 $priExit）—— 安装后可能启动崩溃 0xC000027B" -Color Yellow
-    }
-}
-
-# [1.8/2] 随包 Android 环境校验 —— **已整块移除**（2026-11-12，用户定：完全移除虚拟机方案）。
-#   原来这里校验 emulator.exe / adb.exe / system.img / VerifiedBootParams.textproto /
-#   vendor.img / kernel-ranchu / ramdisk.img 七件，并向 ISCC 传 /DMyAndroidSdk 与 /DMyBundleRuntime。
-#   模拟器路线退役后这些件一个都不需要：jar 爬虫走本机 JRE 桥（JavaBridge）+ 轻量 ARM 层，
-#   不再依赖 Android SDK / AVD / libndk_translation。
-#   ⚠ 别再把它加回来：那 207MB 模拟器目录 + 冷启后 3.2GB 的 AVD scratch 是旧包的主要体积来源。
-
-# [2/2] 编译安装程序
-Write-Msg ""
-Write-Msg "[2/2] 编译安装程序（Inno Setup）..." -Color Yellow
-$sw2 = [System.Diagnostics.Stopwatch]::StartNew()
-$isccArgs = @("/DMyAppVersion=$ver", "/DMyPublishDir=CatClawVideo.Maui\$OutDir\publish")
-$isccArgs += $IssFile
-$isccExit = Invoke-Native -FilePath $IsccPath -Arguments $isccArgs -Label "ISCC 编译"
-if ($isccExit -ne 0) {
-    Pause-And-Exit $isccExit
-}
-$sw2.Stop()
-Write-Msg "  编译完成（$($sw2.Elapsed.ToString('mm\:ss'))）" -Color Green
-
-# 结果
-$setupExe = "release\windows\catclaw.video-$ver-Setup.exe"
-if (Test-Path $setupExe) {
-    $f = Get-Item $setupExe
-    Write-Msg ""
-    Write-Msg "=== 打包完成 ===" -Color Green
-    Write-Msg "  安装包: $($f.FullName)"
-    Write-Msg "  大小: $([math]::Round($f.Length / 1MB, 2)) MB"
-    Write-Msg "  时间: $($f.LastWriteTime)"
-} else {
-    Write-Msg ""
-    Write-Msg "=== 打包完成（未找到 $setupExe，请检查 release\windows 目录）===" -Color Yellow
+    Write-Host "未找到 $setup，请检查 release\windows 目录。" -ForegroundColor Yellow
 }
 
 Pause-And-Exit 0

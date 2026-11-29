@@ -1,0 +1,19 @@
+[package]
+name = "catclaw-core"
+version = "0.1.0"
+edition = "2021"
+description = "CatClawVideo native core (sources, storage, libmpv player) exposed over a C ABI"
+
+[lib]
+name = "catclaw_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# native-tls → Windows SChannel，避免引入需要 C 编译的 rustls/ring
+ureq = { version = "2", default-features = false, features = ["json", "gzip", "native-tls"] }
+native-tls = "0.2"
+libloading = "0.8"
+once_cell = "1"
+urlencoding = "2"

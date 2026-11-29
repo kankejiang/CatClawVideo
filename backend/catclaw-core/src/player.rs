@@ -1,0 +1,276 @@
+//! libmpv FFI 播放内核。mpv 渲染到调用方提供的子 HWND（`--wid`），
+//! 由 mpv 自己走 gpu-next / d3d11，保留 HDR / 杜比视界 tone-map 能力。
+
+use libloading::Library;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+type MpvHandle = *mut c_void;
+
+struct MpvApi {
+    _lib: Library,
+    create: unsafe extern "C" fn() -> MpvHandle,
+    initialize: unsafe extern "C" fn(MpvHandle) -> c_int,
+    set_option_string: unsafe extern "C" fn(MpvHandle, *const c_char, *const c_char) -> c_int,
+    set_property_string: unsafe extern "C" fn(MpvHandle, *const c_char, *const c_char) -> c_int,
+    get_property_string: unsafe extern "C" fn(MpvHandle, *const c_char) -> *mut c_char,
+    command: unsafe extern "C" fn(MpvHandle, *const *const c_char) -> c_int,
+    free: unsafe extern "C" fn(*mut c_void),
+    terminate_destroy: unsafe extern "C" fn(MpvHandle),
+    error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+}
+
+// mpv 客户端 API 本身是线程安全的；函数指针与 Library 句柄只读。
+unsafe impl Send for MpvApi {}
+unsafe impl Sync for MpvApi {}
+
+fn candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("mpv-2.dll"));
+            out.push(dir.join("native").join("mpv-2.dll"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        out.push(cwd.join("mpv-2.dll"));
+        out.push(cwd.join("native").join("mpv-2.dll"));
+        out.push(cwd.join("..").join("native").join("mpv-2.dll"));
+    }
+    out
+}
+
+fn api() -> Result<&'static MpvApi, String> {
+    static API: OnceLock<Result<MpvApi, String>> = OnceLock::new();
+    match API.get_or_init(load_api) {
+        Ok(a) => Ok(a),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+fn load_api() -> Result<MpvApi, String> {
+    let mut last_err = String::from("未找到 mpv-2.dll");
+    for path in candidates() {
+        if !path.exists() {
+            continue;
+        }
+        match unsafe { Library::new(&path) } {
+            Ok(lib) => {
+                let api = unsafe { bind(lib) };
+                return api.map_err(|e| format!("加载 {} 失败：{e}", path.display()));
+            }
+            Err(e) => last_err = format!("加载 {} 失败：{e}", path.display()),
+        }
+    }
+    Err(last_err)
+}
+
+unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
+    lib.get::<T>(name.as_bytes())
+        .map(|s| *s)
+        .map_err(|e| format!("缺少导出函数 {name}：{e}"))
+}
+
+unsafe fn bind(lib: Library) -> Result<MpvApi, String> {
+    let api = MpvApi {
+        create: sym(&lib, "mpv_create")?,
+        initialize: sym(&lib, "mpv_initialize")?,
+        set_option_string: sym(&lib, "mpv_set_option_string")?,
+        set_property_string: sym(&lib, "mpv_set_property_string")?,
+        get_property_string: sym(&lib, "mpv_get_property_string")?,
+        command: sym(&lib, "mpv_command")?,
+        free: sym(&lib, "mpv_free")?,
+        terminate_destroy: sym(&lib, "mpv_terminate_destroy")?,
+        error_string: sym(&lib, "mpv_error_string")?,
+        _lib: lib,
+    };
+    Ok(api)
+}
+
+pub fn available() -> Result<(), String> {
+    api().map(|_| ())
+}
+
+pub struct Player {
+    api: &'static MpvApi,
+    handle: MpvHandle,
+    hwnd: isize,
+}
+
+unsafe impl Send for Player {}
+
+fn cstr(s: &str) -> Result<CString, String> {
+    CString::new(s).map_err(|_| "参数包含非法字符".to_string())
+}
+
+impl Player {
+    pub fn new(hwnd: isize) -> Result<Self, String> {
+        if hwnd == 0 {
+            return Err("未提供有效的视频窗口句柄".to_string());
+        }
+        let api = api()?;
+        let handle = unsafe { (api.create)() };
+        if handle.is_null() {
+            return Err("mpv_create 返回空句柄".to_string());
+        }
+        let player = Self { api, handle, hwnd };
+        player.set_option("wid", &hwnd.to_string())?;
+        player.set_option("vo", "gpu-next")?;
+        player.set_option("gpu-api", "d3d11")?;
+        player.set_option("hwdec", "auto-safe")?;
+        player.set_option("keep-open", "yes")?;
+        player.set_option("osc", "no")?;
+        player.set_option("input-default-bindings", "yes")?;
+        player.set_option("input-vo-keyboard", "yes")?;
+        player.set_option("cache", "yes")?;
+        player.set_option("demuxer-max-bytes", "512MiB")?;
+        player.set_option("demuxer-readahead-secs", "20")?;
+        player.set_option("volume", "100")?;
+        player.set_option("hdr-compute-peak", "yes")?;
+        player.set_option("target-colorspace-hint", "yes")?;
+        let rc = unsafe { (api.initialize)(handle) };
+        if rc < 0 {
+            let msg = player.err(rc);
+            unsafe { (api.terminate_destroy)(handle) };
+            return Err(format!("mpv 初始化失败：{msg}"));
+        }
+        Ok(player)
+    }
+
+    fn err(&self, code: c_int) -> String {
+        unsafe {
+            let p = (self.api.error_string)(code);
+            if p.is_null() {
+                format!("错误码 {code}")
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
+        }
+    }
+
+    fn set_option(&self, name: &str, value: &str) -> Result<(), String> {
+        let n = cstr(name)?;
+        let v = cstr(value)?;
+        let rc = unsafe { (self.api.set_option_string)(self.handle, n.as_ptr(), v.as_ptr()) };
+        if rc < 0 {
+            Err(format!("设置 mpv 选项 {name} 失败：{}", self.err(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn set_prop(&self, name: &str, value: &str) -> Result<(), String> {
+        let n = cstr(name)?;
+        let v = cstr(value)?;
+        let rc = unsafe { (self.api.set_property_string)(self.handle, n.as_ptr(), v.as_ptr()) };
+        if rc < 0 {
+            Err(format!("设置 mpv 属性 {name} 失败：{}", self.err(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn get_prop(&self, name: &str) -> Option<String> {
+        let n = cstr(name).ok()?;
+        unsafe {
+            let p = (self.api.get_property_string)(self.handle, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p as *mut c_void);
+            Some(s)
+        }
+    }
+
+    fn get_f64(&self, name: &str) -> Option<f64> {
+        self.get_prop(name)?.trim().parse::<f64>().ok()
+    }
+
+    fn get_flag(&self, name: &str) -> bool {
+        matches!(
+            self.get_prop(name).as_deref().map(|s| s.trim()),
+            Some("yes") | Some("true") | Some("1")
+        )
+    }
+
+    fn run(&self, args: &[&str]) -> Result<(), String> {
+        let owned: Result<Vec<CString>, String> = args.iter().map(|a| cstr(a)).collect();
+        let owned = owned?;
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let rc = unsafe { (self.api.command)(self.handle, ptrs.as_ptr()) };
+        if rc < 0 {
+            Err(format!("mpv 命令执行失败：{}", self.err(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn load(&self, url: &str, headers: &BTreeMap<String, String>, _title: &str) -> Result<(), String> {
+        if url.trim().is_empty() {
+            return Err("播放地址为空".to_string());
+        }
+        let header_text = headers
+            .iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        // 先清空再设置，避免上一条流的请求头残留。
+        let _ = self.set_prop("http-header-fields", &header_text);
+        self.run(&["loadfile", url, "replace"])
+    }
+
+    pub fn state(&self) -> Value {
+        let time_pos = self.get_f64("time-pos");
+        let duration = self.get_f64("duration");
+        let paused = self.get_flag("pause");
+        let idle = self.get_flag("idle-active");
+        let eof = self.get_flag("eof-reached");
+        let volume = self.get_f64("volume").unwrap_or(100.0);
+        let width = self.get_f64("dwidth").unwrap_or(0.0) as i64;
+        let height = self.get_f64("dheight").unwrap_or(0.0) as i64;
+        let title = self.get_prop("media-title").unwrap_or_default();
+        json!({
+            "timePos": time_pos,
+            "duration": duration,
+            "paused": paused,
+            "idle": idle,
+            "eof": eof,
+            "volume": volume,
+            "width": width,
+            "height": height,
+            "title": title,
+            "hwnd": self.hwnd,
+        })
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<(), String> {
+        self.set_prop("pause", if paused { "yes" } else { "no" })
+    }
+
+    pub fn seek(&self, seconds: f64) -> Result<(), String> {
+        self.run(&["seek", &format!("{seconds:.3}"), "absolute"])
+    }
+
+    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+        self.set_prop("volume", &format!("{:.1}", volume.clamp(0.0, 150.0)))
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        self.run(&["stop"])
+    }
+
+    pub fn destroy(self) {
+        let api = self.api;
+        let h = self.handle as usize;
+        // terminate_destroy 会等 demuxer 线程退出，放到后台避免卡 UI。
+        std::thread::spawn(move || unsafe {
+            (api.terminate_destroy)(h as MpvHandle);
+        });
+    }
+}

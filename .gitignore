@@ -515,3 +515,18 @@ JavaBridge/sources.txt
 .zwork/
 androguard.db
 *.db-journal
+
+# Rust
+backend/target/
+backend/**/*.rs.bk
+
+
+artifacts/
+*.dmp
+
+# WinUI 本地大件与运行产物
+/native/mpv-2.dll
+/.jretest/
+/ui-design-runs/
+/sources/*.jar
+/sources/y456y-tvbox.json

@@ -1,0 +1,302 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.DetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="38,0,38,56">
+            <Grid Margin="0,18,0,14">
+                <Button Style="{StaticResource TextButtonStyle}" Click="Back_Click" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72B;" FontSize="16"
+                                  Foreground="{StaticResource MutedBrush}" />
+                        <TextBlock Text="返回片库" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
+                    </StackPanel>
+                </Button>
+                <TextBlock x:Name="DetailCrumb" Text="片库 / —" HorizontalAlignment="Right"
+                           Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="100"
+                           VerticalAlignment="Center" />
+            </Grid>
+
+            <Grid Height="330">
+                <Border CornerRadius="2" Background="{StaticResource SurfaceBrush}">
+                    <Grid>
+                        <Image x:Name="BackdropImage" Stretch="UniformToFill" />
+                        <Border Background="{StaticResource DetailTopScrimBrush}" />
+                        <Border Background="{StaticResource DetailBottomScrimBrush}" />
+                    </Grid>
+                </Border>
+
+                <Border x:Name="PosterBorder" Width="170" Height="255" CornerRadius="2"
+                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
+                        HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="38,0,0,-78">
+                    <Image x:Name="PosterImage" Stretch="UniformToFill" />
+                </Border>
+
+                <StackPanel HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                            Margin="236,0,38,24">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock x:Name="KindText" Text="—" Style="{StaticResource EyebrowText}"
+                                   FontSize="9.5" CharacterSpacing="160" />
+                        <TextBlock Text="·" Style="{StaticResource MonoFaintText}" FontSize="9.5" />
+                        <TextBlock Text="CC / 01" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="160" />
+                    </StackPanel>
+                    <TextBlock x:Name="TitleText" Text="—" FontFamily="{StaticResource SerifFont}"
+                               FontSize="58" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                               LineHeight="60" Margin="0,14,0,0" />
+                    <TextBlock x:Name="EnglishText" Text="" FontFamily="{StaticResource SerifFont}"
+                               FontSize="11" CharacterSpacing="240" Foreground="{StaticResource MutedBrush}"
+                               Margin="0,9,0,0" />
+                    <StackPanel Orientation="Horizontal" Spacing="9" Margin="0,12,0,0">
+                        <TextBlock x:Name="MetaText" Text="—"
+                                   Style="{StaticResource MonoText}" FontSize="10.5" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <StackPanel Margin="0,102,0,0">
+                <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,26">
+                    <Button x:Name="DetailPlayButton" Style="{StaticResource PrimaryButtonStyle}" Height="46"
+                            Padding="22,0" Click="Play_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="16"
+                                      Foreground="{StaticResource DarkInkBrush}" />
+                            <TextBlock x:Name="DetailPlayText" Text="继续播放 · 第 3 集"
+                                       FontSize="13" Foreground="{StaticResource DarkInkBrush}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="FavButton" Style="{StaticResource GhostButtonStyle}" Height="46"
+                            Click="Fav_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon x:Name="FavIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE710;"
+                                      FontSize="15" Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock x:Name="FavText" Text="加入片单" FontSize="12.5"
+                                       Foreground="{StaticResource PaperBrush}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource GhostButtonStyle}" Height="46" Click="Source_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE71B;" FontSize="15"
+                                      Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="查看片源" FontSize="12.5" Foreground="{StaticResource PaperBrush}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <Grid ColumnSpacing="48">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="300" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock x:Name="DescriptionText"
+                                   Text=""
+                                   Style="{StaticResource BodyPaperText}" MaxWidth="780" />
+                        <Border Margin="0,22,0,0" Padding="16,0,0,0"
+                                BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,0,0,0">
+                            <TextBlock x:Name="QuoteText" Text=""
+                                       FontFamily="{StaticResource SerifFont}" FontSize="20"
+                                       Foreground="{StaticResource MutedBrush}" LineHeight="34" TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Margin="0,28,0,0" Padding="0,14" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="0,1,0,1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="播放线路" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                           CharacterSpacing="120" VerticalAlignment="Center" />
+                                <DropDownButton x:Name="LineDropDown" Grid.Column="1" Margin="14,0,0,0"
+                                                Height="34" Padding="12,0" CornerRadius="8"
+                                                Background="#05000000" BorderBrush="{StaticResource LineStrongBrush}"
+                                                BorderThickness="1" Foreground="{StaticResource PaperBrush}"
+                                                IsEnabled="False">
+                                    <DropDownButton.Content>
+                                        <TextBlock x:Name="LineText" Text="正在读取订阅源线路…"
+                                                   FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                                    </DropDownButton.Content>
+                                    <DropDownButton.Flyout>
+                                        <MenuFlyout x:Name="LineFlyout" Placement="BottomEdgeAlignedLeft" />
+                                    </DropDownButton.Flyout>
+                                </DropDownButton>
+                                <TextBlock Grid.Column="2" Text="LIBMPV / GPU-NEXT" Style="{StaticResource MonoFaintText}"
+                                           FontSize="9" Margin="16,0,0,0" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+
+                        <Grid Margin="0,30,0,0">
+                            <TextBlock Text="选集" Style="{StaticResource SerifCardTitle}" FontSize="22"
+                                       HorizontalAlignment="Left" />
+                            <TextBlock x:Name="EpisodeCountText" Text="—"
+                                       Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                       HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+                        </Grid>
+                        <ItemsRepeater x:Name="EpisodeRepeater" Margin="0,14,0,0" MaxWidth="860" HorizontalAlignment="Left">
+                            <ItemsRepeater.Layout>
+                                <UniformGridLayout MinItemWidth="58" MinItemHeight="42"
+                                                   MinColumnSpacing="8" MinRowSpacing="8" ItemsStretch="Fill" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource EpisodeButtonStyle}" CommandParameter="{Binding}"
+                                            Background="{Binding Background}" Foreground="{Binding Foreground}"
+                                            BorderBrush="{Binding BorderBrush}" Click="Episode_Click">
+                                        <TextBlock Text="{Binding Name}" FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="12" Foreground="{Binding Foreground}" />
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+
+                        <Border Margin="0,32,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+                            <StackPanel>
+                                <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <TextBlock Text="导演" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                                   CharacterSpacing="80" />
+                                        <TextBlock x:Name="DirectorText" Text="—" Style="{StaticResource BodyPaperText}"
+                                                   FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" />
+                                    </Grid>
+                                </Border>
+                                <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <TextBlock Text="编剧" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                                   CharacterSpacing="80" />
+                                        <TextBlock x:Name="WriterText" Text="—" Style="{StaticResource BodyPaperText}"
+                                                   FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" />
+                                    </Grid>
+                                </Border>
+                                <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <TextBlock Text="主演" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                                   CharacterSpacing="80" />
+                                        <TextBlock x:Name="CastText" Text="—" Style="{StaticResource BodyPaperText}"
+                                                   FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" />
+                                    </Grid>
+                                </Border>
+                                <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <TextBlock Text="地区" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                                   CharacterSpacing="80" />
+                                        <TextBlock x:Name="RegionText" Text="中国大陆" Style="{StaticResource BodyPaperText}"
+                                                   FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" />
+                                    </Grid>
+                                </Border>
+                                <Border Padding="0,10">
+                                    <Grid>
+                                        <TextBlock Text="语言" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                                   CharacterSpacing="80" />
+                                        <TextBlock x:Name="LanguageText" Text="汉语普通话" Style="{StaticResource BodyPaperText}"
+                                                   FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" />
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Spacing="16" VerticalAlignment="Top">
+                        <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="14" Padding="20,18,20,14">
+                            <StackPanel>
+                                <TextBlock Text="SCREENING / 放映信息" Style="{StaticResource EyebrowText}" />
+                                <StackPanel Margin="0,12,0,0">
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="年份" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock x:Name="FactYear" Text="—" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="类型" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock x:Name="FactType" Text="—" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="单集片长" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock x:Name="FactDuration" Text="—" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="画幅" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock Text="2.39 : 1" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="当前片源" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock x:Name="SourceLineText" Text="—" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9">
+                                        <Grid>
+                                            <TextBlock Text="上次看到" Style="{StaticResource BodyMutedText}" FontSize="11.5" />
+                                            <TextBlock Text="今天 21:18" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoText}" Foreground="{StaticResource PaperBrush}" />
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                CornerRadius="14" Padding="18" Background="Transparent">
+                            <StackPanel>
+                                <TextBlock Text="节目备注" Style="{StaticResource MonoFaintText}" FontSize="9"
+                                           CharacterSpacing="120" />
+                                <TextBlock x:Name="NoteText" Text="第 3 集开始，时间线回到十年前的港口。建议关灯观看。"
+                                           FontFamily="{StaticResource SerifFont}" FontSize="15" Foreground="{StaticResource Paper2Brush}"
+                                           LineHeight="27" Margin="0,9,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+
+                <Border Margin="0,46,0,0" Padding="0,24,0,0" BorderBrush="{StaticResource LineBrush}"
+                        BorderThickness="0,1,0,0">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,16">
+                            <TextBlock Text="同一间放映厅" Style="{StaticResource SerifSectionTitle}" FontSize="23" />
+                            <TextBlock Text="按片源目录推荐" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                       Style="{StaticResource MonoFaintText}" FontSize="10" />
+                        </Grid>
+                        <ItemsRepeater x:Name="RelatedRepeater">
+                            <ItemsRepeater.Layout>
+                                <UniformGridLayout MinItemWidth="180" MinItemHeight="330"
+                                                   MinColumnSpacing="16" MinRowSpacing="16" ItemsStretch="Fill" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource PosterCardButtonStyle}" CommandParameter="{Binding}"
+                                            Click="Related_Click">
+                                        <StackPanel Spacing="9">
+                                            <Border Height="250" CornerRadius="2" Background="{StaticResource Surface2Brush}">
+                                                <Image Source="{Binding Cover}" Stretch="UniformToFill" />
+                                            </Border>
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource SerifSmallTitle}" FontSize="16" />
+                                            <TextBlock Text="{Binding Meta}" Style="{StaticResource MonoFaintText}" FontSize="9"
+                                                       Margin="0,-4,0,0" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

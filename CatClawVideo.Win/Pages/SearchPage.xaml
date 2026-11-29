@@ -1,0 +1,161 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.SearchPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="38,0,38,56">
+            <Border Padding="0,30,0,24" BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="0,0,0,1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
+                        <TextBlock Text="SEARCH / 检索" Style="{StaticResource EyebrowText}" />
+                        <TextBlock Text="检索片库" Style="{StaticResource SerifPageTitle}" Margin="0,11,0,0" />
+                        <TextBlock Text="按片名、导演或演员找。别急着决定，先看看简介。"
+                                   Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Style="{StaticResource GhostButtonStyle}" Height="38" Padding="12,0"
+                            CornerRadius="8" VerticalAlignment="Bottom" Margin="0,0,0,3"
+                            Click="SourcePill_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" />
+                            <TextBlock x:Name="SearchSourceName" Text="当前片库" FontSize="12" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock x:Name="SearchSourceCount" Text="0 部" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" />
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70D;" FontSize="11"
+                                      Foreground="{StaticResource FaintBrush}" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <Grid Margin="0,26,0,10">
+                <Border x:Name="SearchFrame" Height="62" Background="{StaticResource SurfaceBrush}"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8"
+                        Padding="18,0">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Grid.Column="0" FontFamily="{StaticResource IconFont}" Glyph="&#xE721;"
+                                  FontSize="22" Foreground="{StaticResource MutedBrush}"
+                                  VerticalAlignment="Center" />
+                        <TextBox x:Name="SearchBox" Grid.Column="1" Style="{StaticResource LargeSearchTextBoxStyle}"
+                                 PlaceholderText="片名、导演、演员或关键词" TextChanged="SearchBox_TextChanged"
+                                 GotFocus="SearchBox_GotFocus" LostFocus="SearchBox_LostFocus"
+                                 Loaded="SearchBox_Loaded" />
+                        <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                CornerRadius="3" Padding="6,3" VerticalAlignment="Center">
+                            <TextBlock Text="Ctrl K" Style="{StaticResource MonoFaintText}" FontSize="9" />
+                        </Border>
+                        <Button Grid.Column="3" Style="{StaticResource IconOnlyButtonStyle}" Width="28" Height="28"
+                                Click="Clear_Click" ToolTipService.ToolTip="清空搜索">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="14"
+                                      Foreground="{StaticResource MutedBrush}" />
+                        </Button>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <Border Padding="0,16,0,12" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4">
+                        <Button x:Name="SearchChipAll" Style="{StaticResource ChipButtonStyle}" Tag="all"
+                                Click="SearchChip_Click" Content="全部" />
+                        <Button x:Name="SearchChipMovie" Style="{StaticResource ChipButtonStyle}" Tag="movie"
+                                Click="SearchChip_Click" Content="电影" />
+                        <Button x:Name="SearchChipSeries" Style="{StaticResource ChipButtonStyle}" Tag="series"
+                                Click="SearchChip_Click" Content="剧集" />
+                        <Button x:Name="SearchChipDoc" Style="{StaticResource ChipButtonStyle}" Tag="doc"
+                                Click="SearchChip_Click" Content="纪录" />
+                    </StackPanel>
+                    <TextBlock x:Name="SearchCount" Grid.Column="1" Text="0 部结果"
+                               Style="{StaticResource MonoFaintText}" VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+
+            <ListView x:Name="ResultList" Margin="0,2,0,0" Padding="0" Background="Transparent"
+                      BorderThickness="0" SelectionMode="None" IsItemClickEnabled="True"
+                      ItemClick="Result_ItemClick"
+                      ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      HorizontalContentAlignment="Stretch">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="MinHeight" Value="0" />
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="Background" Value="Transparent" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <Border Padding="4,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="34" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding NoText}" Style="{StaticResource MonoFaintText}"
+                                           FontSize="10" CharacterSpacing="80" VerticalAlignment="Center" />
+                                <Border Grid.Column="1" Width="58" Height="84" CornerRadius="2"
+                                        Background="{StaticResource Surface2Brush}">
+                                    <Image Source="{Binding Cover}" Stretch="UniformToFill" />
+                                </Border>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Title}" FontFamily="{StaticResource SerifFont}"
+                                               FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                    <TextBlock Text="{Binding Sub}" Style="{StaticResource MonoFaintText}"
+                                               FontSize="9.5" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6"
+                                            VerticalAlignment="Center">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE71B;" FontSize="13"
+                                              Foreground="{StaticResource FaintBrush}" />
+                                    <TextBlock Text="{Binding LineName}" Style="{StaticResource MonoText}"
+                                               FontSize="9.5" />
+                                </StackPanel>
+                                <FontIcon Grid.Column="4" FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;"
+                                          FontSize="16" Foreground="{StaticResource FaintBrush}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <StackPanel x:Name="SearchEmpty" Visibility="Collapsed" Margin="0,70,0,0">
+                <Border Width="52" Height="52" CornerRadius="26" BorderBrush="{StaticResource LineBrush}"
+                        BorderThickness="1" HorizontalAlignment="Center">
+                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE721;" FontSize="24"
+                              Foreground="{StaticResource FaintBrush}" />
+                </Border>
+                <TextBlock Text="没有找到这部片子" FontFamily="{StaticResource SerifFont}" FontSize="23"
+                           Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" Margin="0,16,0,0" />
+                <TextBlock x:Name="SearchEmptyText" Text="换个片名，或者去片源页看看当前接入的目录。"
+                           Style="{StaticResource BodyMutedText}" FontSize="13" HorizontalAlignment="Center"
+                           Margin="0,7,0,0" MaxWidth="500" TextAlignment="Center" />
+                <Button Style="{StaticResource GhostButtonStyle}" Content="清空搜索" HorizontalAlignment="Center"
+                        Margin="0,18,0,0" Click="Clear_Click" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

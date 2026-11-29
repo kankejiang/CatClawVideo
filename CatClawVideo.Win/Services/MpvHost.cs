@@ -1,0 +1,108 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+
+namespace CatClawVideo.Win.Services;
+
+/// <summary>
+/// 在 WinUI 窗口里创建一个原生子 HWND，交给 libmpv 作为渲染目标（mpv --wid）。
+/// mpv 自己建 D3D11 交换链，HDR/DV 由 mpv 处理；代价是子窗口区域会盖住同位置的 XAML 元素
+/// （所以控件栏放在视频区之外）。
+///
+/// 注意：WinUI 3 的 XAML 内容装在一个 DesktopChildSiteBridge 子窗口里。把 mpv 宿主挂进
+/// 那层内容桥，画面能出来，但窗口激活 / 遮挡 / 置顶时会出现原生死锁（UI 线程卡在
+/// WinUI 消息循环，连 SetWindowPos 都不返回）。因此这里把宿主挂到顶层窗口，并保持
+/// HWND_TOP：内容桥在 Z 序上被压在下面，视频可见，同时不会和内容桥共用线程状态。
+/// </summary>
+public sealed class MpvHost : IDisposable
+{
+    private const uint WS_CHILD = 0x40000000;
+    private const uint WS_VISIBLE = 0x10000000;
+    private const uint WS_CLIPCHILDREN = 0x02000000;
+    private const uint WS_CLIPSIBLINGS = 0x04000000;
+    private const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(
+        uint dwExStyle, string lpClassName, string? lpWindowName, uint dwStyle,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(
+        IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+    private IntPtr _hwnd;
+    private FrameworkElement? _area;
+    private (int X, int Y, int W, int H) _last;
+
+    public IntPtr Hwnd => _hwnd;
+
+    public void Attach(IntPtr parentWindow, FrameworkElement area)
+    {
+        _area = area;
+        _hwnd = CreateWindowExW(
+            0, "static", null,
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0, 0, 16, 16, parentWindow, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        area.LayoutUpdated += Area_LayoutUpdated;
+        area.SizeChanged += Area_SizeChanged;
+        UpdateBounds();
+    }
+
+    private void Area_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateBounds();
+
+    private void Area_LayoutUpdated(object? sender, object e) => UpdateBounds();
+
+    private void UpdateBounds()
+    {
+        if (_hwnd == IntPtr.Zero || _area is null)
+        {
+            return;
+        }
+        try
+        {
+            var root = _area.XamlRoot;
+            if (root is null || _area.ActualWidth <= 0 || _area.ActualHeight <= 0)
+            {
+                return;
+            }
+            var transform = _area.TransformToVisual(null);
+            var bounds = transform.TransformBounds(
+                new Windows.Foundation.Rect(0, 0, _area.ActualWidth, _area.ActualHeight));
+            var scale = root.RasterizationScale;
+            var rect = (
+                X: (int)Math.Round(bounds.X * scale),
+                Y: (int)Math.Round(bounds.Y * scale),
+                W: Math.Max(1, (int)Math.Round(bounds.Width * scale)),
+                H: Math.Max(1, (int)Math.Round(bounds.Height * scale)));
+            if (rect == _last)
+            {
+                return;
+            }
+            _last = rect;
+            // HWND_TOP（IntPtr.Zero）把宿主压到内容桥之上；不激活、不改变前台状态。
+            SetWindowPos(_hwnd, IntPtr.Zero, rect.X, rect.Y, rect.W, rect.H, SWP_NOACTIVATE);
+        }
+        catch
+        {
+            // 布局尚未稳定时忽略
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_area is not null)
+        {
+            _area.LayoutUpdated -= Area_LayoutUpdated;
+            _area.SizeChanged -= Area_SizeChanged;
+            _area = null;
+        }
+        if (_hwnd != IntPtr.Zero)
+        {
+            DestroyWindow(_hwnd);
+            _hwnd = IntPtr.Zero;
+        }
+    }
+}

@@ -1,0 +1,29 @@
+{
+  "query": "你这壳做的也太丑了，设计全套UI先出HTMLdemo",
+  "signature": {
+    "ground": "dark",
+    "typeVoice": "serif-editorial",
+    "imageWorld": "photo",
+    "layoutLogic": "grid",
+    "colorStrategy": "mono-neutral",
+    "motionVoice": "slow-push"
+  },
+  "why": {
+    "ground": "你指定的",
+    "typeVoice": "你指定的",
+    "imageWorld": "你指定的",
+    "layoutLogic": "你指定的",
+    "colorStrategy": "你指定的",
+    "motionVoice": "你指定的"
+  },
+  "open": [],
+  "divergence": {
+    "vsRecent": [
+      0,
+      0,
+      1
+    ],
+    "min": 0,
+    "require": 3
+  }
+}

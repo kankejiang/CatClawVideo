@@ -1,0 +1,375 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace CatClawVideo.Win.Services;
+
+/// <summary>
+/// TVBox 的 jar 装载预处理：下载订阅里的 spider jar、校验 md5、
+/// 把 dex 载荷转成桌面 JVM 能读的 class jar，并补回 Guard 的 assets/ 与门面类。
+///
+/// <para>TVBox 在 Android 上用 DexClassLoader 直接吃 dex；WinUI 的 JavaBridge
+/// 是桌面 JVM，URLClassLoader 读不了 classes.dex。所以必须在交给 bridge 之前
+/// 做一次 dex2jar，不能把订阅里的 URL 原样丢给 load。</para>
+/// </summary>
+internal static class TvBoxJarCache
+{
+    private static readonly HttpClient Http = new(new HttpClientHandler
+    {
+        AutomaticDecompression = System.Net.DecompressionMethods.All,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(120),
+    };
+
+    private static readonly ConcurrentDictionary<string, Task<string>> Jobs =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public static Task<string> PrepareAsync(string spec)
+    {
+        var key = (spec ?? "").Trim();
+        if (key.Length == 0)
+        {
+            return Task.FromResult(TvBoxRuntime.ResolveJarPath());
+        }
+
+        return Jobs.GetOrAdd(key, k => PrepareCoreAsync(k));
+    }
+
+    private static async Task<string> PrepareCoreAsync(string spec)
+    {
+        try
+        {
+            var (source, declaredMd5) = SplitSpec(spec);
+            var local = await ResolveLocalAsync(source, declaredMd5).ConfigureAwait(false);
+            if (!File.Exists(local))
+            {
+                return local;
+            }
+
+            if (HasClass(local))
+            {
+                // 已经是转换后的 class jar（或作者直接发的纯 class jar），不用再转
+                return local;
+            }
+            if (!HasDex(local))
+            {
+                return local;
+            }
+
+            var tag = Fingerprint(local);
+            var classJar = await ConvertDexAsync(local, tag).ConfigureAwait(false);
+            return BuildRuntimeJar(local, classJar, tag);
+        }
+        catch
+        {
+            Jobs.TryRemove(spec, out _);
+            throw;
+        }
+    }
+
+    private static (string Source, string Md5) SplitSpec(string spec)
+    {
+        var marker = spec.IndexOf(";md5;", StringComparison.OrdinalIgnoreCase);
+        if (marker < 0)
+        {
+            return (spec.Trim(), "");
+        }
+        return (spec[..marker].Trim(), spec[(marker + 5)..].Trim());
+    }
+
+    private static async Task<string> ResolveLocalAsync(string source, string declaredMd5)
+    {
+        if (!IsHttp(source))
+        {
+            if (File.Exists(source))
+            {
+                return Path.GetFullPath(source);
+            }
+            throw new FileNotFoundException($"订阅里的 jar 不存在：{source}");
+        }
+
+        var uri = new Uri(source);
+        var name = Path.GetFileName(uri.AbsolutePath);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = "spider.jar";
+        }
+        if (!name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
+        {
+            name += ".jar";
+        }
+
+        var dir = Path.Combine(DataRoot(), "jars-http");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"{ShortHash(source)}-{name}");
+
+        // 先找本地快照，保证源站不可达时仍能启动
+        var candidates = new[]
+        {
+            path,
+            Path.Combine(DataRoot(), "sources", name),
+            Path.Combine(AppContext.BaseDirectory, "sources", name),
+            Path.Combine(ProjectRoot(), "sources", name),
+        };
+        foreach (var candidate in candidates)
+        {
+            if (!File.Exists(candidate) || new FileInfo(candidate).Length == 0)
+            {
+                continue;
+            }
+            if (declaredMd5.Length == 0 || Md5(candidate).Equals(declaredMd5, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Copy(candidate, path, true); } catch { }
+                }
+                return path;
+            }
+        }
+
+        var tmp = path + ".part";
+        using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
+        {
+            request.Headers.TryAddWithoutValidation("User-Agent", "okhttp/3.15");
+            using var response = await Http.SendAsync(request).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            await using var output = File.Create(tmp);
+            await input.CopyToAsync(output).ConfigureAwait(false);
+        }
+        if (declaredMd5.Length > 0 && !Md5(tmp).Equals(declaredMd5, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(tmp);
+            throw new InvalidDataException($"jar md5 不一致：{name}");
+        }
+        File.Move(tmp, path, true);
+        return path;
+    }
+
+    private static async Task<string> ConvertDexAsync(string rawJar, string tag)
+    {
+        var bridge = FindBridgeRoot() ?? throw new DirectoryNotFoundException("找不到 JavaBridge 目录");
+        var java = Path.Combine(bridge, "jre", "bin", "java.exe");
+        var dex2jar = Path.Combine(bridge, "vendor", "dex2jar");
+        if (!File.Exists(java) || !Directory.Exists(dex2jar))
+        {
+            throw new FileNotFoundException("找不到 JavaBridge 的 JRE 或 dex2jar");
+        }
+
+        var dir = Path.Combine(DataRoot(), "jars-c2j");
+        Directory.CreateDirectory(dir);
+        var output = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(rawJar)}-{tag}-classes.jar");
+        if (File.Exists(output) && new FileInfo(output).Length > 0)
+        {
+            return output;
+        }
+
+        var tempDex = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(rawJar)}-{tag}.dex");
+        try
+        {
+            using (var zip = ZipFile.OpenRead(rawJar))
+            {
+                var entry = zip.Entries.FirstOrDefault(x =>
+                                x.FullName.Equals("classes.dex", StringComparison.OrdinalIgnoreCase))
+                            ?? zip.Entries.FirstOrDefault(x =>
+                                x.FullName.EndsWith(".dex", StringComparison.OrdinalIgnoreCase));
+                if (entry is null)
+                {
+                    throw new InvalidDataException("jar 里没有 classes.dex");
+                }
+                entry.ExtractToFile(tempDex, true);
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = java,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-Xmx2g");
+            psi.ArgumentList.Add("-cp");
+            psi.ArgumentList.Add(Path.Combine(dex2jar, "*"));
+            psi.ArgumentList.Add("com.googlecode.dex2jar.tools.Dex2jarCmd");
+            psi.ArgumentList.Add("-f");
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add(output);
+            psi.ArgumentList.Add(tempDex);
+
+            using var process = Process.Start(psi) ?? throw new InvalidOperationException("dex2jar 启动失败");
+            var stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            var error = await stderr.ConfigureAwait(false);
+            if (process.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length == 0)
+            {
+                throw new InvalidOperationException($"dex2jar 失败（exit={process.ExitCode}）：{Trim(error)}");
+            }
+            return output;
+        }
+        finally
+        {
+            try { File.Delete(tempDex); } catch { }
+        }
+    }
+
+    private static string BuildRuntimeJar(string rawJar, string classJar, string tag)
+    {
+        var dir = Path.Combine(DataRoot(), "jars-runtime");
+        Directory.CreateDirectory(dir);
+        var output = Path.Combine(dir,
+            $"{Path.GetFileNameWithoutExtension(rawJar)}-{tag}-runtime.jar");
+        if (File.Exists(output) && new FileInfo(output).Length > 0)
+        {
+            return output;
+        }
+
+        var shimDir = Path.Combine(FindBridgeRoot() ?? "", "armlayer", "shim",
+            "com", "github", "catvod", "utils");
+        var shimFiles = new[]
+            {
+                Path.Combine(shimDir, "FishNative.class"),
+                Path.Combine(shimDir, "ArmLayer.class"),
+            }
+            .Where(File.Exists)
+            .ToList();
+        var replace = shimFiles
+            .Select(x => "com/github/catvod/utils/" + Path.GetFileName(x))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var tmp = output + ".part";
+        try
+        {
+            try { File.Delete(tmp); } catch { }
+            using (var target = ZipFile.Open(tmp, ZipArchiveMode.Create))
+            {
+                using (var source = ZipFile.OpenRead(classJar))
+                {
+                    foreach (var entry in source.Entries)
+                    {
+                        if (replace.Contains(entry.FullName) ||
+                            entry.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        CopyEntry(entry, target);
+                    }
+                }
+
+                foreach (var shim in shimFiles)
+                {
+                    var entry = target.CreateEntry("com/github/catvod/utils/" + Path.GetFileName(shim));
+                    using var outputStream = entry.Open();
+                    using var inputStream = File.OpenRead(shim);
+                    inputStream.CopyTo(outputStream);
+                }
+
+                using (var raw = ZipFile.OpenRead(rawJar))
+                {
+                    foreach (var entry in raw.Entries)
+                    {
+                        if (!entry.FullName.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        CopyEntry(entry, target);
+                    }
+                }
+            }
+            File.Move(tmp, output, true);
+            return output;
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    private static void CopyEntry(ZipArchiveEntry source, ZipArchive target)
+    {
+        var entry = target.CreateEntry(source.FullName);
+        using var output = entry.Open();
+        using var input = source.Open();
+        input.CopyTo(output);
+    }
+
+    private static bool HasClass(string jar)
+    {
+        using var zip = ZipFile.OpenRead(jar);
+        return zip.Entries.Any(x => x.FullName.EndsWith(".class", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool HasDex(string jar)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(jar);
+            return zip.Entries.Any(x => x.FullName.EndsWith(".dex", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string Fingerprint(string file)
+    {
+        var info = new FileInfo(file);
+        var head = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)))[..16].ToLowerInvariant();
+        return $"{info.Length:x}-{head}";
+    }
+
+    private static string ShortHash(string text)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(bytes)[..12].ToLowerInvariant();
+    }
+
+    private static string Md5(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return Convert.ToHexString(MD5.HashData(stream)).ToLowerInvariant();
+    }
+
+    private static bool IsHttp(string value)
+        => value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+           || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    private static string DataRoot()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var dir = Path.Combine(root, "CatClawVideo");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static string ProjectRoot()
+        => @"D:\Code\CatClawVideo";
+
+    private static string? FindBridgeRoot()
+    {
+        var env = Environment.GetEnvironmentVariable("CATCLAW_JAVABRIDGE");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(Path.Combine(env, "bridge.jar")))
+        {
+            return env;
+        }
+        var bundled = Path.Combine(AppContext.BaseDirectory, "JavaBridge");
+        if (File.Exists(Path.Combine(bundled, "bridge.jar")))
+        {
+            return bundled;
+        }
+        if (File.Exists(@"D:\Code\CatClawVideo\JavaBridge\bridge.jar"))
+        {
+            return @"D:\Code\CatClawVideo\JavaBridge";
+        }
+        return null;
+    }
+
+    private static string Trim(string value)
+        => value.Length <= 240 ? value.Trim() : value[..240].Trim();
+}
