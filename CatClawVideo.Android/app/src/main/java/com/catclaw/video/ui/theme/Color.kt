@@ -7,107 +7,140 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * 设计令牌 · 颜色。
+ * 设计令牌 · 颜色（TVBox 影视仓风格）。
  *
- * <p>整套配色是「影院暗色」为第一形态：近黑偏靛的底 + 低饱和面板 + 单一品牌蓝，
- * 只在评分/收藏两处引入暖色点缀。亮色不是简单反相，背景降到冷灰白、品牌蓝加深，
- * 保证白底上的对比度（AA）。</p>
- *
- * <p>命名规则：表面按「海拔」分三层（background &lt; surface &lt; surfaceElevated），
- * 组件不要直接写死 Color(0x…)，一律走 [CatClaw.colors]。</p>
+ * <p>近黑偏靛的底 + 一层层抬升的暗面板 + 橙色高亮，整体是「影院暗色」。
+ * 组件不要写死 Color(0x…)，一律走 [CatClaw.colors]；主题色可切换，
+ * 切换时只替换 brand / brandSecondary / brandPressed / brandSoft 四枚令牌。</p>
  */
 @Immutable
 data class CatClawColors(
-    /** 深色主题标记：少数需要按主题分支的绘制（渐变遮罩强度等）用它。 */
     val isDark: Boolean,
-    /** 页面底色。 */
+    /** 页面底色 */
     val background: Color,
-    /** 一级面板：卡片、输入框、顶栏。 */
+    /** 一级面板：卡片、输入框、顶栏 */
     val surface: Color,
-    /** 二级面板：弹层、悬浮控件、选中态。 */
+    /** 二级面板：弹层、悬浮控件、选中态 */
     val surfaceElevated: Color,
-    /** 下沉区域：骨架块、图片占位。 */
+    /** 下沉区域：骨架块、图片占位 */
     val surfaceSunken: Color,
-    /** 1dp 描边（分隔线、卡片外框）。 */
+    /** 1dp 发丝边 */
     val hairline: Color,
-    /** 强调描边（选中、聚焦）。 */
+    /** 强调描边 */
     val hairlineStrong: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textTertiary: Color,
-    /** 品牌色：主按钮、选中芯片、进度条。 */
+    /** 品牌主色 */
     val brand: Color,
-    /** 品牌色按压态。 */
+    /** 品牌渐变的高光端（accent-2） */
+    val brandSecondary: Color,
+    /** 品牌色按压态 */
     val brandPressed: Color,
-    /** 品牌色之上的内容色（暗底深字）。 */
+    /** 品牌色之上的内容色（亮底深字） */
     val onBrand: Color,
-    /** 品牌色的低饱和容器（选中芯片底、标记底）。 */
+    /** 品牌色的低饱和容器 */
     val brandSoft: Color,
-    /** 评分/榜单强调（暖金）。 */
     val rating: Color,
-    /** 收藏（暖玫红）。 */
     val favorite: Color,
     val success: Color,
     val warning: Color,
     val danger: Color,
-    /** 视频页遮罩（顶部/底部渐变用）。 */
     val scrim: Color,
-    /** 骨架屏基色。 */
     val skeleton: Color,
-    /** 骨架屏高光。 */
     val skeletonHighlight: Color,
 )
 
-/** 暗色（默认形态）。 */
+/** 暗色（默认也是唯一形态）。 */
 val DarkCatClawColors = CatClawColors(
     isDark = true,
-    background = Color(0xFF0B0D20),
-    surface = Color(0xFF14172B),
-    surfaceElevated = Color(0xFF1D2138),
-    surfaceSunken = Color(0xFF10132A),
-    hairline = Color(0x1FFFFFFF),
-    hairlineStrong = Color(0x334A9EFF),
-    textPrimary = Color(0xFFF1F3FA),
-    textSecondary = Color(0xFFA8AFC8),
-    textTertiary = Color(0xFF6C7492),
-    brand = Color(0xFF4A9EFF),
-    brandPressed = Color(0xFF3B84DB),
-    onBrand = Color(0xFF04121F),
-    brandSoft = Color(0xFF16304D),
-    rating = Color(0xFFFFC46B),
-    favorite = Color(0xFFFF6B8A),
-    success = Color(0xFF3DDC97),
-    warning = Color(0xFFFFB454),
-    danger = Color(0xFFFF6B6B),
-    scrim = Color(0xFF05060E),
-    skeleton = Color(0xFF1A1E36),
-    skeletonHighlight = Color(0xFF242A47),
+    background = Color(0xFF07080C),
+    surface = Color(0xFF12151D),
+    surfaceElevated = Color(0xFF181C26),
+    surfaceSunken = Color(0xFF0B0D13),
+    hairline = Color(0x14FFFFFF),
+    hairlineStrong = Color(0x24FFFFFF),
+    textPrimary = Color(0xFFF3F5F9),
+    textSecondary = Color(0xFF98A1B3),
+    textTertiary = Color(0xFF6B7487),
+    brand = Color(0xFFFF6B35),
+    brandSecondary = Color(0xFFFFB547),
+    brandPressed = Color(0xFFE85A27),
+    onBrand = Color(0xFF1A0B03),
+    brandSoft = Color(0xFF2A1912),
+    rating = Color(0xFFFFB547),
+    favorite = Color(0xFFFF6B35),
+    success = Color(0xFF38D9A9),
+    warning = Color(0xFFFFB547),
+    danger = Color(0xFFFF4D5E),
+    scrim = Color(0xFF050609),
+    skeleton = Color(0xFF181C26),
+    skeletonHighlight = Color(0xFF202634),
 )
 
-/** 亮色（跟随系统时启用）。 */
+/** 亮色（保留结构，应用默认强制暗色）。 */
 val LightCatClawColors = CatClawColors(
     isDark = false,
-    background = Color(0xFFF5F7FC),
+    background = Color(0xFFF5F6FA),
     surface = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFEDF1FA),
-    surfaceSunken = Color(0xFFE5EAF5),
+    surfaceElevated = Color(0xFFEDF0F6),
+    surfaceSunken = Color(0xFFE4E8F0),
     hairline = Color(0x14000000),
-    hairlineStrong = Color(0x331F7AE0),
-    textPrimary = Color(0xFF14172A),
+    hairlineStrong = Color(0x2E000000),
+    textPrimary = Color(0xFF141722),
     textSecondary = Color(0xFF5B6379),
     textTertiary = Color(0xFF8B93A8),
-    brand = Color(0xFF1F7AE0),
-    brandPressed = Color(0xFF1863B8),
+    brand = Color(0xFFE85A27),
+    brandSecondary = Color(0xFFFF8A3D),
+    brandPressed = Color(0xFFC94A1B),
     onBrand = Color(0xFFFFFFFF),
-    brandSoft = Color(0xFFDDEBFF),
+    brandSoft = Color(0xFFFFE9DF),
     rating = Color(0xFFB4770B),
     favorite = Color(0xFFE0456A),
     success = Color(0xFF12805A),
     warning = Color(0xFF9A5B00),
     danger = Color(0xFFD02B2B),
     scrim = Color(0xFF000000),
-    skeleton = Color(0xFFE5EAF5),
-    skeletonHighlight = Color(0xFFF1F5FC),
+    skeleton = Color(0xFFE4E8F0),
+    skeletonHighlight = Color(0xFFF2F4F9),
+)
+
+/**
+ * 可选主题色（设置页）。每项自带主色与高光色，其余令牌由 [withAccent] 推导。
+ */
+@Immutable
+data class AccentPreset(
+    val name: String,
+    val brand: Color,
+    val secondary: Color,
+)
+
+val AccentPresets = listOf(
+    AccentPreset("猫爪橙", Color(0xFFFF6B35), Color(0xFFFFB547)),
+    AccentPreset("琥珀", Color(0xFFFFB547), Color(0xFFFFD98A)),
+    AccentPreset("霓虹蓝", Color(0xFF4A9EFF), Color(0xFF8FCBFF)),
+    AccentPreset("薄荷", Color(0xFF38D9A9), Color(0xFF8CF0CF)),
+    AccentPreset("莓粉", Color(0xFFF25C9C), Color(0xFFFF9BC2)),
+    AccentPreset("星紫", Color(0xFF9B7ED8), Color(0xFFC9B4F5)),
+)
+
+/** 把主题色套到一套令牌上：按压态压暗、软底按 16% 混入面板色。 */
+fun CatClawColors.withAccent(preset: AccentPreset): CatClawColors = copy(
+    brand = preset.brand,
+    brandSecondary = preset.secondary,
+    brandPressed = preset.brand.copy(
+        red = preset.brand.red * 0.86f,
+        green = preset.brand.green * 0.86f,
+        blue = preset.brand.blue * 0.86f,
+    ),
+    // 深色底的软底：品牌色 16% 叠在 surface 上
+    brandSoft = Color(
+        red = preset.brand.red * 0.16f + surface.red * 0.84f,
+        green = preset.brand.green * 0.16f + surface.green * 0.84f,
+        blue = preset.brand.blue * 0.16f + surface.blue * 0.84f,
+    ),
+    favorite = preset.brand,
+    rating = preset.secondary,
 )
 
 val LocalCatClawColors = staticCompositionLocalOf { DarkCatClawColors }

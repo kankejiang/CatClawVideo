@@ -121,6 +121,164 @@ object SelfTest {
      * <p>这是回答「到底哪些站点能用」的唯一可靠方式 —— 单站试点容易恰好
      * 选中失效站点或漏配 ext，得出错误结论。</p>
      */
+    /** QuickJS 冒烟：直接加载本地 .js 爬虫，打印 homeContent / searchContent 原始返回。 */
+    fun runJsSpider(jsPath: String) {
+        val ctx = CatClawApp.context()
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val out = java.io.PrintWriter(
+            java.io.OutputStreamWriter(java.io.FileOutputStream(java.io.File(dir, "jstest.txt")), "UTF-8"),
+            true,
+        )
+
+        fun emit(msg: String) {
+            log(msg)
+            out.println(msg)
+        }
+
+        Thread {
+            try {
+                emit("========== JS Spider 自检 ==========")
+                emit("path=$jsPath")
+                com.catclaw.video.data.provider.SpiderJarRuntime.logger = { out.println("  $it") }
+                emit("QuickJSContext: " + runCatching {
+                    Class.forName("com.whl.quickjs.wrapper.QuickJSContext")
+                }.isSuccess)
+                try {
+                    val direct = com.github.catvod.crawler.js.JsSpider("test_direct", jsPath, null)
+                    emit("直接实例化 OK")
+                    emit("direct.home=${direct.homeContent(true)?.take(800) ?: "<null>"}")
+                    direct.destroy()
+                } catch (t: Throwable) {
+                    emit("直接实例化异常: ${t.javaClass.name}: ${t.message}")
+                    t.stackTrace.take(15).forEach { emit("  at $it") }
+                }
+                val loader = com.github.catvod.crawler.JsLoader()
+                val spider = loader.getSpider("test_js", jsPath, "", "")
+                emit("实例: ${spider.javaClass.name}")
+                val home = spider.homeContent(true)
+                emit("homeContent=${home?.take(1500) ?: "<null>"}")
+                val search = spider.searchContent("庆余年", false)
+                emit("searchContent=${search?.take(1000) ?: "<null>"}")
+                spider.destroy()
+
+                // 走一遍宿主运行时（分类 / 列表 / 详情 / 播放解析）
+                val rt = com.catclaw.video.data.provider.SpiderJarRuntime(ctx)
+                val site = com.catclaw.video.data.model.VodSite(
+                    key = "test_rt",
+                    name = "测试JS源",
+                    api = jsPath,
+                    type = 3,
+                    spiderKind = com.catclaw.video.data.model.SpiderKind.SCRIPT,
+                    declaredSearch = true,
+                )
+                emit("runtime.canHandle=${rt.canHandle(site)}")
+                val cats = rt.getCategories(site)
+                emit("runtime.categories=${cats.map { it.name }}")
+                if (cats.isNotEmpty()) {
+                    val items = rt.getItems(site, cats.first(), 1, emptyMap())
+                    emit("runtime.items=${items.map { it.title }}")
+                    if (items.isNotEmpty()) {
+                        val sources = rt.getPlaySources(site, items.first())
+                        emit("runtime.sources=${sources.map { s -> s.name + ":" + s.episodes.size }}")
+                        val ep = sources.firstOrNull()?.episodes?.firstOrNull()
+                        if (ep != null) {
+                            emit("runtime.play=${rt.resolvePlayUrl(site, items.first(), ep).url}")
+                        }
+                    }
+                }
+                emit("========== 结束 ==========")
+            } catch (t: Throwable) {
+                emit("异常: ${t.javaClass.simpleName}: ${t.message}")
+                t.stackTrace.take(10).forEach { emit("  at $it") }
+            } finally {
+                out.flush()
+            }
+        }.start()
+    }
+
+    /** 在线字幕冒烟：搜索 → 文件列表 → 下载，结果写到 subtest.txt。 */
+    fun runSubtitleSearch(title: String) {
+        val ctx = CatClawApp.context()
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val out = java.io.PrintWriter(
+            java.io.OutputStreamWriter(java.io.FileOutputStream(java.io.File(dir, "subtest.txt")), "UTF-8"),
+            true,
+        )
+
+        fun emit(msg: String) {
+            log(msg)
+            out.println(msg)
+        }
+
+        Thread {
+            try {
+                emit("========== 在线字幕自检 ==========")
+                emit("title=$title")
+                kotlinx.coroutines.runBlocking {
+                    val results = com.catclaw.video.data.subtitle.SubtitleSearch.search(title)
+                    emit("results=${results.size}")
+                    results.take(3).forEach { emit("  ${it.name}") }
+                    val first = results.firstOrNull()
+                    if (first != null) {
+                        val files = com.catclaw.video.data.subtitle.SubtitleSearch.files(first)
+                        emit("files=${files.size}")
+                        files.take(3).forEach { emit("  ${it.name}") }
+                        val file = files.firstOrNull()
+                        if (file != null) {
+                            val saved = com.catclaw.video.data.subtitle.SubtitleSearch.download(ctx, file, title)
+                            emit("downloaded=${saved.absolutePath} size=${saved.length()}")
+                        }
+                    }
+                }
+                emit("========== 结束 ==========")
+            } catch (t: Throwable) {
+                emit("异常: ${t.javaClass.simpleName}: ${t.message}")
+                t.stackTrace.take(8).forEach { emit("  at $it") }
+            } finally {
+                out.flush()
+            }
+        }.start()
+    }
+
+    /** 弹幕接口冒烟：搜索列表 + 自动匹配 + 解析，结果写到 danmaku.txt。 */
+    fun runDanmakuSearch(name: String, episode: String) {
+        val ctx = CatClawApp.context()
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val out = java.io.PrintWriter(
+            java.io.OutputStreamWriter(java.io.FileOutputStream(java.io.File(dir, "danmaku.txt")), "UTF-8"),
+            true,
+        )
+
+        fun emit(msg: String) {
+            log(msg)
+            out.println(msg)
+        }
+
+        Thread {
+            try {
+                emit("========== 弹幕自检 ==========")
+                emit("name=$name episode=$episode")
+                emit("api=${com.catclaw.video.data.danmaku.DanmakuApi.effectiveApi(ctx, null)}")
+                val list = com.catclaw.video.data.danmaku.DanmakuApi.searchList(ctx, name, episode, null)
+                emit("results=${list.size}")
+                list.take(5).forEach { emit("  ${it.name}") }
+                val content = com.catclaw.video.data.danmaku.DanmakuApi.search(ctx, name, episode, null)
+                emit("content=${content?.length ?: 0}")
+                if (!content.isNullOrBlank()) {
+                    val cues = com.catclaw.video.data.danmaku.DanmakuSource.parseAny(content)
+                    emit("cues=${cues.size}")
+                    cues.take(3).forEach { emit("  ${it.timeSec}s ${it.text}") }
+                }
+                emit("========== 结束 ==========")
+            } catch (t: Throwable) {
+                emit("异常: ${t.javaClass.simpleName}: ${t.message}")
+                t.stackTrace.take(8).forEach { emit("  at $it") }
+            } finally {
+                out.flush()
+            }
+        }.start()
+    }
+
     fun runSweep(subscriptionUrl: String) {
         val ctx = CatClawApp.context()
         val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
@@ -170,8 +328,11 @@ object SelfTest {
                     return@Thread
                 }
                 rt.vipParseFlags = parsed.vipFlags
-                val sites = parsed.sites.filter { it.spiderKind == com.catclaw.video.data.model.SpiderKind.JAR }
-                emit("共 ${parsed.sites.size} 个站点，其中 jar 爬虫 ${sites.size} 个")
+                val sites = parsed.sites.filter {
+                    it.spiderKind == com.catclaw.video.data.model.SpiderKind.JAR ||
+                        it.spiderKind == com.catclaw.video.data.model.SpiderKind.SCRIPT
+                }
+                emit("共 ${parsed.sites.size} 个站点，其中爬虫 ${sites.size} 个（jar/JS）")
 
                 var catOk = 0
                 var listOk = 0

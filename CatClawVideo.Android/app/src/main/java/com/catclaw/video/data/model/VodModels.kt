@@ -41,6 +41,8 @@ data class VodSite(
     val statusNote: String? = null,
     /** 是否声明了站内搜索接口（用于封面兜底检索） */
     val declaredSearch: Boolean = false,
+    /** 站点指定的播放器编号（TVBox `playerType`）；-1 = 跟随全局默认 */
+    val playerType: Int = -1,
 ) {
     val playable: Boolean get() = statusNote == null
 }
@@ -109,4 +111,24 @@ data class PlayRequest(
     val headers: Map<String, String> = emptyMap(),
     /** 是否需要网页嗅探（parse=1） */
     val needsSniff: Boolean = false,
+    /** 线路 flag（vod_play_from）：订阅 parse 规则按它匹配，可空 */
+    val flag: String? = null,
+)
+
+/**
+ * 订阅顶层解析规则（TVBox `parses` / `parse` 数组）。
+ *
+ * <p>[type]：0=网页嗅探（WebView），1=JSON 解析接口（GET 后返回直链）。
+ * 本项目当前实现 type=1；type=0 保留配置供后续 WebView 超级解析使用。</p>
+ */
+data class ParseRule(
+    val name: String,
+    val type: Int,
+    val url: String,
+    /** 原始 ext（JSON 文本），TVBox 用它携带 flag 列表与请求头 */
+    val ext: String = "",
+    /** ext.flag：这条规则只对哪些线路生效；空 = 全部线路 */
+    val flags: List<String> = emptyList(),
+    /** ext.header：调用解析接口时附加的请求头 */
+    val header: Map<String, String> = emptyMap(),
 )

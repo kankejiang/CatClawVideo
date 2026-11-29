@@ -65,8 +65,28 @@ class SpiderJarRuntime(private val context: Context) {
     /** 已就绪的 jar 路径（key = jar 绝对路径，value = DexClassLoader）。 */
     private val loaders = ConcurrentHashMap<String, DexClassLoader>()
 
-    fun canHandle(site: VodSite): Boolean =
-        site.type == 3 && site.api.startsWith("csp_", ignoreCase = true)
+    /** QuickJS 脚本爬虫加载器（对齐 TVBox ApiConfig.jsLoader）。 */
+    private val jsLoader = com.github.catvod.crawler.JsLoader()
+
+    fun canHandle(site: VodSite): Boolean = when (site.spiderKind) {
+        com.catclaw.video.data.model.SpiderKind.JAR ->
+            site.type == 3 && site.api.startsWith("csp_", ignoreCase = true)
+        com.catclaw.video.data.model.SpiderKind.SCRIPT -> jsApiOf(site) != null
+        else -> false
+    }
+
+    /** JS 源的脚本地址：优先 api 本身；`csp_ + jar=.js` 形态回退到 jar。 */
+    private fun jsApiOf(site: VodSite): String? {
+        val api = site.api
+        if (api.endsWith(".js", true) || api.contains(".js?", true)) return api
+        val pkg = site.jar?.substringBefore(';')?.trim()
+        if (!pkg.isNullOrBlank() &&
+            (pkg.endsWith(".js", true) || pkg.contains(".js?", true))
+        ) {
+            return pkg
+        }
+        return null
+    }
 
     fun isReady(): Boolean = true
 
@@ -96,6 +116,12 @@ class SpiderJarRuntime(private val context: Context) {
             ?: call(site, "homeContent") { it.homeContent(true) }
             ?: return emptyList()
         lastHome = HomeSnapshot(site.key, json)
+        return SpiderJsonParser.parseItems(json, site.key, site.name)
+    }
+
+    /** 首页轮播/推荐位（TVBox `homeVideoContent`，部分站点只在这里给推荐）。 */
+    fun getHomeBanner(site: VodSite): List<VodItem> {
+        val json = call(site, "homeVideoContent") { it.homeVideoContent() } ?: return emptyList()
         return SpiderJsonParser.parseItems(json, site.key, site.name)
     }
 
@@ -143,8 +169,22 @@ class SpiderJarRuntime(private val context: Context) {
         return SpiderJsonParser.parsePlaySources(json)
     }
 
-    fun resolvePlayUrl(site: VodSite, item: VodItem, episode: VodEpisode): PlayRequest {
-        val flag = episode.flag ?: ""
+    /**
+     * 操作入口（TVBox `doAction` 语义）：扫码登录 / 网盘配置 / 清除 Cookie 等。
+     *
+     * <p>这类卡片带 `action` 字段而不是播放地址，交给爬虫自己处理；加固包会
+     * 通过前台 Activity 弹出原生对话框或二维码。</p>
+     */
+    fun action(site: VodSite, actionJson: String): String? {
+        val result = call(site, "action") { spider -> spider.action(actionJson) }
+        log(
+            "[spider] ${site.name}.action(${actionJson.take(80)}) → " +
+                (result?.take(300) ?: "null")
+        )
+        return result
+    }
+
+    fun resolvePlayUrl(site: VodSite, item: VodItem, episode: VodEpisode): PlayRequest {        val flag = episode.flag ?: ""
         val json = call(site, "playerContent") { spider ->
             // 第三参是「VIP 解析器 flag 列表」，来自订阅顶层 `flags` 字段
             // （TVBox: ApiConfig.vipParseFlags）。原版实现在这里传空列表会让
@@ -156,7 +196,7 @@ class SpiderJarRuntime(private val context: Context) {
             log("[spider] ${site.name}.playerContent 为空（lineFlag=$flag, vipFlags=${vipParseFlags.size}）")
             throw IllegalStateException("这条线路没有返回可播放地址，可能需要 VIP 或解析服务；换一条线路试试")
         }
-        return SpiderJsonParser.parsePlayRequest(json, episode.name)
+        return SpiderJsonParser.parsePlayRequest(json, episode.name).copy(flag = flag)
     }
 
     /**
@@ -230,6 +270,22 @@ class SpiderJarRuntime(private val context: Context) {
     }
 
     private fun createSpider(site: VodSite): Spider {
+        // JS 脚本源：QuickJS 运行时（TVBox JsLoader）
+        if (site.spiderKind == com.catclaw.video.data.model.SpiderKind.SCRIPT) {
+            val jsApi = jsApiOf(site)
+                ?: throw IllegalStateException("该站点没有可用的 JS 脚本地址")
+            // csp_ + jar=.js 时 jar 就是脚本本身，不能再当自定义 JS API 的 dex 包加载
+            val jsApiJar = site.jar
+                ?.takeIf { !it.contains(".js", ignoreCase = true) }
+                .orEmpty()
+            log("[spider] ${site.name} 加载 JS 爬虫：${jsApi.take(100)}")
+            val spider = jsLoader.getSpider(site.key, jsApi, site.ext.orEmpty(), jsApiJar)
+            if (spider is com.github.catvod.crawler.SpiderNull) {
+                throw IllegalStateException("JS 爬虫初始化失败：${jsApi.take(80)}")
+            }
+            return spider
+        }
+
         val jarUrl = site.jar?.substringBefore(';')?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("该站点没有 spider 包地址（jar 为空）")
 
@@ -480,12 +536,19 @@ class SpiderJarRuntime(private val context: Context) {
 
     /** 释放某站点的爬虫实例（切换订阅/站点配置变化时用）。 */
     fun release(siteKey: String) {
-        instances.remove(siteKey)?.let { runCatching { it.destroy() } }
+        instances.remove(siteKey)?.let { spider ->
+            // JS 爬虫的缓存与销毁都在 JsLoader 里，避免销毁后又被缓存取回
+            if (spider !is com.github.catvod.crawler.js.JsSpider) {
+                runCatching { spider.destroy() }
+            }
+        }
+        jsLoader.remove(siteKey)
         siteGates.remove(siteKey)
     }
 
     fun releaseAll() {
         instances.keys.toList().forEach { release(it) }
+        jsLoader.clear()
         loaders.clear()
     }
 

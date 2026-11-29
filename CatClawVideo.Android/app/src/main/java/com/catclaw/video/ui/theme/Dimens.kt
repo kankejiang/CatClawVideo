@@ -35,9 +35,9 @@ object Space {
 object Radius {
     val xs: Dp = 6.dp
     val sm: Dp = 10.dp
-    val md: Dp = 14.dp
-    val lg: Dp = 20.dp
-    val xl: Dp = 28.dp
+    val md: Dp = 12.dp
+    val lg: Dp = 18.dp
+    val xl: Dp = 24.dp
 
     /** 胶囊（芯片、头像、进度条）。 */
     val pill: Dp = 999.dp
@@ -47,9 +47,9 @@ object Radius {
 object Sizes {
     val topBar: Dp = 56.dp
     val bottomBar: Dp = 60.dp
-    val button: Dp = 48.dp
-    val buttonSmall: Dp = 36.dp
-    val chip: Dp = 34.dp
+    val button: Dp = 40.dp
+    val buttonSmall: Dp = 34.dp
+    val chip: Dp = 32.dp
     val posterAspect: Float = 2f / 3f
     val backdropAspect: Float = 16f / 9f
 }
@@ -90,18 +90,18 @@ fun rememberWidthClass(): WidthClass {
     }
 }
 
-/** 海报墙列数：手机 3 列、折叠屏/平板 5 列、桌面/电视 7 列。 */
+/** 海报墙列数：手机 3 列、折叠屏/平板 5 列、桌面/电视 6 列。 */
 val WidthClass.posterColumns: Int
     get() = when (this) {
         WidthClass.Compact -> 3
         WidthClass.Medium -> 5
-        WidthClass.Expanded -> 7
+        WidthClass.Expanded -> 6
     }
 
 /** 剧集网格列数。 */
 val WidthClass.episodeColumns: Int
     get() = when (this) {
-        WidthClass.Compact -> 4
+        WidthClass.Compact -> 5
         WidthClass.Medium -> 6
         WidthClass.Expanded -> 8
     }

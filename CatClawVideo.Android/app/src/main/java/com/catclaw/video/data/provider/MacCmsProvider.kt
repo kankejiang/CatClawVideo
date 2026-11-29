@@ -218,6 +218,7 @@ class MacCmsProvider {
             url = url,
             referer = site.api.takeIf { it.isNotEmpty() },
             userAgent = ua,
+            flag = episode.flag,
         )
     }
 

@@ -2,6 +2,7 @@ package com.catclaw.video.app
 
 import android.content.Context
 import com.catclaw.video.data.db.VideoDatabase
+import com.catclaw.video.data.model.ParseRule
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodItem
@@ -28,7 +29,79 @@ import kotlinx.coroutines.withContext
  * <p>注意：这里是手写的轻量容器，不引入 Koin/Hilt——本版主链路只需要
  * 数据库、片源仓库、订阅三样东西，加 DI 框架是过度设计。</p>
  */
+/**
+ * 一次「跳到搜索页并立即搜索」的请求。
+ *
+ * <p>带 [id] 是为了让搜索页能区分同名的重复请求（否则连点两次同一部片不会触发）。</p>
+ */
+data class SearchRequest(
+    val keyword: String,
+    val id: Long = System.nanoTime(),
+)
+
+/**
+ * 手机推送事件（对应 TVBox `PushReceiver` 收到的 push:// 广播）。
+ *
+ * <p>带 [id] 是为了让连推同一个地址也能区分：StateFlow 对相等的值不会重复发射。</p>
+ */
+sealed interface PushEvent {
+    val id: Long
+
+    /** 推送视频地址（直链或网页播放页），电视端直接起播。 */
+    data class Play(
+        val url: String,
+        val title: String,
+        override val id: Long = System.nanoTime(),
+    ) : PushEvent
+
+    /** 推送片名，电视端跳到搜索页立即搜索。 */
+    data class Search(
+        val keyword: String,
+        override val id: Long = System.nanoTime(),
+    ) : PushEvent
+
+    /** 远程换订阅（TVBox `/action?do=api`）。 */
+    data class Config(
+        val url: String,
+        override val id: Long = System.nanoTime(),
+    ) : PushEvent
+
+    /** 远程设置直播源（TVBox `/action?do=liveApi`）。 */
+    data class LiveApi(
+        val url: String,
+        override val id: Long = System.nanoTime(),
+    ) : PushEvent
+
+    /** 远程设置弹幕接口（TVBox `/action?do=danmuApi`）。 */
+    data class DanmuApi(
+        val url: String,
+        override val id: Long = System.nanoTime(),
+    ) : PushEvent
+}
+
+/** 待直播页处理的远程直播源（与搜索一样需要先切标签）。 */
+data class LiveApiRequest(
+    val url: String,
+    val id: Long = System.nanoTime(),
+)
+
+/** 当前播放信息，对应 TVBox `RemoteServer /media` 的返回字段。 */
+data class MediaInfo(
+    val title: String,
+    val artist: String,
+    val artwork: String,
+    val url: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+    val buffering: Boolean,
+    val speed: Float,
+)
+
 class AppContainer(context: Context) {
+
+    /** 应用上下文：只用于轻量本地偏好（直播源同步等），不持有 Activity。 */
+    private val appContext: Context = context.applicationContext
 
     val db: VideoDatabase = VideoDatabase.get(context)
     val repo: VodRepository = VodRepository(context)
@@ -52,15 +125,163 @@ class AppContainer(context: Context) {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** 豆瓣热门 / 外部入口发起的搜索请求；搜索页消费后清空。 */
+    private val _pendingSearch = MutableStateFlow<SearchRequest?>(null)
+    val pendingSearch: StateFlow<SearchRequest?> = _pendingSearch.asStateFlow()
+
+    fun requestSearch(keyword: String) {
+        val q = keyword.trim()
+        if (q.isNotEmpty()) _pendingSearch.value = SearchRequest(q)
+    }
+
+    fun consumeSearch(id: Long) {
+        if (_pendingSearch.value?.id == id) _pendingSearch.value = null
+    }
+
+    // ── 手机推送（局域网 HTTP 服务） ─────────────────────────────
+
+    private val _pushEvents = MutableStateFlow<PushEvent?>(null)
+    val pushEvents: StateFlow<PushEvent?> = _pushEvents.asStateFlow()
+
+    /** 推送页地址（未启动为 null）；设置页弹窗显示二维码用。 */
+    private val _pushAddress = MutableStateFlow<String?>(null)
+    val pushAddress: StateFlow<String?> = _pushAddress.asStateFlow()
+
+    private val _pushStarting = MutableStateFlow(false)
+    val pushStarting: StateFlow<Boolean> = _pushStarting.asStateFlow()
+
+    fun pushPlay(url: String, title: String) {
+        val u = url.trim()
+        if (u.isNotEmpty()) _pushEvents.value = PushEvent.Play(u, title.trim())
+    }
+
+    fun pushSearch(keyword: String) {
+        val q = keyword.trim()
+        if (q.isNotEmpty()) _pushEvents.value = PushEvent.Search(q)
+    }
+
+    fun pushConfig(url: String) {
+        val u = url.trim()
+        if (u.isNotEmpty()) _pushEvents.value = PushEvent.Config(u)
+    }
+
+    fun pushLiveApi(url: String) {
+        val u = url.trim()
+        if (u.isNotEmpty()) _pushEvents.value = PushEvent.LiveApi(u)
+    }
+
+    fun pushDanmuApi(url: String) {
+        val u = url.trim()
+        _pushEvents.value = PushEvent.DanmuApi(u)
+    }
+
+    fun consumePush(id: Long) {
+        if (_pushEvents.value?.id == id) _pushEvents.value = null
+    }
+
+    // 直播源远程推送：顶栏收事件后切到直播标签，直播页再消费
+    private val _pendingLiveApi = MutableStateFlow<LiveApiRequest?>(null)
+    val pendingLiveApi: StateFlow<LiveApiRequest?> = _pendingLiveApi.asStateFlow()
+
+    fun requestLiveApi(url: String) {
+        _pendingLiveApi.value = LiveApiRequest(url)
+    }
+
+    fun consumeLiveApi(id: Long) {
+        if (_pendingLiveApi.value?.id == id) _pendingLiveApi.value = null
+    }
+
+    // ── 当前播放信息（RemoteServer /media） ─────────────────────
+
+    private val _mediaInfo = MutableStateFlow<MediaInfo?>(null)
+
+    fun updateMediaInfo(info: MediaInfo) {
+        _mediaInfo.value = info
+    }
+
+    fun clearMediaInfo() {
+        _mediaInfo.value = null
+    }
+
+    /** 组装 `/media` 的 JSON；字段与 TVBox 一致（state/speed/duration/position/url/title/artist/artwork）。 */
+    fun mediaJson(): String {
+        val m = _mediaInfo.value ?: return "{}"
+        val state = when {
+            m.buffering -> 1
+            m.playing -> 3
+            m.durationMs > 0 -> 2
+            else -> -1
+        }
+        return com.google.gson.JsonObject().apply {
+            addProperty("state", state)
+            addProperty("speed", m.speed)
+            addProperty("duration", m.durationMs)
+            addProperty("position", m.positionMs)
+            addProperty("url", m.url)
+            addProperty("title", m.title)
+            addProperty("artist", m.artist)
+            addProperty("artwork", m.artwork)
+        }.toString()
+    }
+
+    /** 启动推送服务；端口被占时自动顺延。已在运行时只更新回调（Activity 重建）。 */
+    fun startPushServer() {
+        _pushStarting.value = true
+        val listener = object : com.catclaw.video.data.push.PushServer.Listener {
+            override fun onPush(url: String, title: String) = pushPlay(url, title)
+            override fun onSearch(keyword: String) = pushSearch(keyword)
+            override fun onConfig(url: String) = pushConfig(url)
+            override fun onLiveApi(url: String) = pushLiveApi(url)
+            override fun onDanmuApi(url: String) = pushDanmuApi(url)
+            override fun mediaJson(): String = this@AppContainer.mediaJson()
+        }
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            val addr = com.catclaw.video.data.push.PushServer.start(listener)
+            _pushAddress.value = addr
+            _pushStarting.value = false
+        }
+    }
+
+    fun stopPushServer() {
+        com.catclaw.video.data.push.PushServer.stop()
+        _pushAddress.value = null
+        _pushStarting.value = false
+    }
+
     /** 剧集缓存：详情页拉过一次后播放页直接用，避免二次请求。 */
     private val playSourceCache = mutableMapOf<String, List<com.catclaw.video.data.model.VodPlaySource>>()
 
     /** 播放页待播参数（Compose 路由不适合传对象，用容器暂存）。 */
     var pendingPlay: com.catclaw.video.ui.PendingPlay? = null
 
+    /** 直播播放参数（频道名 + 播放地址）。 */
+    var pendingLive: com.catclaw.video.ui.PendingLive? = null
+
+    /**
+     * 详情页待打开的条目。
+     *
+     * <p>路由只能带 sourceKey/id，回查索引在推荐/历史等路径上不一定命中，
+     * 之前会退化成标题「影片详情」，播放页的弹幕搜索、历史记录也跟着用错标题。
+     * 打开详情前把完整条目暂存到这里，路由优先取它。</p>
+     */
+    @Volatile
+    var pendingDetail: com.catclaw.video.data.model.VodItem? = null
+
     /** 订阅顶层 `danmaku` 模板（含 {name}/{episode} 占位符）；空 = 该订阅无弹幕。 */
     @Volatile
     var danmakuTemplate: String? = null
+
+    /** 订阅顶层 `parses` / `parse`：网页播放地址的 JSON 解析接口。 */
+    @Volatile
+    var parseRules: List<ParseRule> = emptyList()
+
+    /** 订阅声明的 EPG 模板（直播节目单）；空 = 用内置默认接口。 */
+    @Volatile
+    var epgTemplate: String? = null
+
+    /** 订阅声明的首页壁纸（直接图片地址）；空 = 纯色背景。 */
+    @Volatile
+    var wallpaper: String? = null
 
     /** 当前生效的订阅地址（含 `#line=N`），源配置页用来标记「使用中」。 */
     private val _activeSubscriptionUrl = MutableStateFlow<String?>(null)
@@ -84,6 +305,9 @@ class AppContainer(context: Context) {
         // 晚起会让首次请求拿到空端口（表现为「云盘配置页打不开」）。
         runCatching { proxy.start() }
             .onFailure { _error.value = "本地代理启动失败：${it.message}" }
+        // 手机推送服务常驻（与 TVBox ControlManager 一致）：先听端口，
+        // 用户点「手机推送」时二维码里的地址就是可用的，不用等启动。
+        startPushServer()
         // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
         // 少了这一步，重装/重启后首页永远是「还没有片源」。
         restoreLastSubscription()
@@ -146,7 +370,11 @@ class AppContainer(context: Context) {
                         _activeSubscriptionUrl.value = stored
                         refreshSavedSubscriptions()
                         // 再拉分类（首页依赖它出内容）
-                        sites.firstOrNull { it.playable }?.let { selectSite(it) }
+                        // 恢复上次选中的站点；找不到（换订阅/站点下线）再退回第一个可用
+                        val savedKey = com.catclaw.video.data.prefs.Prefs.siteKey(appContext)
+                        val target = sites.firstOrNull { it.playable && it.key == savedKey }
+                            ?: sites.firstOrNull { it.playable }
+                        target?.let { selectSite(it) }
                         Result.success(sites)
                     },
                     onFailure = { e ->
@@ -181,6 +409,14 @@ class AppContainer(context: Context) {
                 repo.spiderRuntime.vipParseFlags = parsed.vipFlags
                 // 弹幕模板：订阅顶层 danmaku（Replace 见 DanmakuSource.load）
                 danmakuTemplate = parsed.danmakuUrl
+                // 解析接口：网页播放地址优先走订阅声明的 JSON 解析
+                parseRules = parsed.parseRules
+                // 直播 EPG 模板（节目单）
+                epgTemplate = parsed.epgUrls.firstOrNull()
+                // 首页壁纸
+                wallpaper = parsed.wallpaper
+                // 订阅自带直播源：直接同步到直播页，用户不必再手动粘贴一遍
+                parsed.liveUrls.forEach { com.catclaw.video.data.prefs.Prefs.addLiveUrl(appContext, it) }
                 Result.success(parsed.sites)
             }
             is TvBoxConfigParser.LoadResult.Lines -> {
@@ -203,7 +439,7 @@ class AppContainer(context: Context) {
         }
 
     /** 已保存/加载过的订阅（源配置页的订阅管理列表）。 */
-    private suspend fun refreshSavedSubscriptions() {
+    suspend fun refreshSavedSubscriptions() {
         _savedSubscriptions.value = withContext(Dispatchers.IO) {
             runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
         }
@@ -220,6 +456,7 @@ class AppContainer(context: Context) {
 
     suspend fun selectSite(site: VodSite) {
         _currentSite.value = site
+        com.catclaw.video.data.prefs.Prefs.setSiteKey(appContext, site.key)
         _loading.value = true
         _error.value = null
         try {
@@ -246,9 +483,23 @@ class AppContainer(context: Context) {
 
     // ── 观看记录（UI 用挂起函数包裹，避免在主线程直接查库） ──────────
 
+    /** 按 TVBox `HISTORY_NUM` / `HISTORY_MERGE` 读取观看记录。 */
+    private fun historyRows(limit: Int): List<VideoDatabase.HistoryRow> =
+        db.listHistory(
+            limit = limit,
+            keepMax = com.catclaw.video.data.prefs.Prefs.historyLimit(appContext),
+            mergeSameName = com.catclaw.video.data.prefs.Prefs.historyMerge(appContext),
+        )
+
     suspend fun recentHistory(limit: Int = 8): List<VideoDatabase.HistoryRow> =
         withContext(Dispatchers.IO) {
-            runCatching { db.listHistory(limit) }.getOrDefault(emptyList())
+            runCatching { historyRows(limit) }.getOrDefault(emptyList())
+        }
+
+    /** 「我的」页观看记录列表（受历史数量上限约束）。 */
+    suspend fun watchHistory(limit: Int = 200): List<VideoDatabase.HistoryRow> =
+        withContext(Dispatchers.IO) {
+            runCatching { historyRows(limit) }.getOrDefault(emptyList())
         }
 
     /** 详情页「继续观看」：拿到该影片上次的集名与进度。 */

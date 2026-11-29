@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>猫爪影视 · TVBox 风格 UI 原型</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="demo-bar">
+  <div class="demo-brand">
+    <span class="demo-paw" data-ico="paw"></span>
+    <span>猫爪影视 <b>UI 原型</b></span>
+    <span class="demo-tag">TVBox 风格 · 横竖屏</span>
+  </div>
+  <div class="demo-tools">
+    <span class="demo-hint">预览</span>
+    <div class="seg" role="group" aria-label="屏幕方向">
+      <button class="seg-btn active" data-orient="portrait">竖屏</button>
+      <button class="seg-btn" data-orient="landscape">横屏</button>
+      <button class="seg-btn" data-orient="auto">自适应</button>
+    </div>
+  </div>
+</header>
+
+<div class="stage" id="stage">
+  <div class="device portrait" id="device">
+    <div class="device-notch"></div>
+    <div class="app" id="app">
+
+      <!-- ===== 横屏顶栏（TVBox 原版式） ===== -->
+      <header class="topnav" id="topnav">
+        <a class="brand" href="#/home">
+          <span class="brand-mark" data-ico="paw"></span>
+          <span class="brand-name">猫爪影视</span>
+          <span class="brand-sub">CATCLAW</span>
+        </a>
+        <nav class="topnav-links" aria-label="主导航">
+          <a class="topnav-link" data-nav="home" href="#/home"><span data-ico="home"></span><span>首页</span></a>
+          <a class="topnav-link" data-nav="live" href="#/live"><span data-ico="tv"></span><span>直播</span></a>
+          <a class="topnav-link" data-nav="search" href="#/search"><span data-ico="search"></span><span>搜索</span></a>
+          <a class="topnav-link" data-nav="library" href="#/library"><span data-ico="user"></span><span>我的</span></a>
+        </nav>
+        <div class="topnav-right">
+          <button class="icon-btn" data-action="go-search" aria-label="搜索"><span data-ico="search"></span></button>
+          <span class="top-clock" id="top-clock">21:40</span>
+          <button class="icon-btn" data-action="open-settings" aria-label="设置"><span data-ico="settings"></span></button>
+        </div>
+      </header>
+
+      <!-- ===== 页面标题栏（由 JS 渲染内容，位置固定） ===== -->
+      <header class="appbar" id="appbar"></header>
+
+      <!-- ===== 唯一内容槽 ===== -->
+      <main class="view" id="view"></main>
+
+      <!-- ===== 竖屏底部导航 ===== -->
+      <nav class="tabbar" aria-label="主导航">
+        <a class="tab" data-nav="home" href="#/home"><span class="tab-ico" data-ico="home"></span><span class="tab-label">首页</span></a>
+        <a class="tab" data-nav="live" href="#/live"><span class="tab-ico" data-ico="tv"></span><span class="tab-label">直播</span></a>
+        <a class="tab" data-nav="search" href="#/search"><span class="tab-ico" data-ico="search"></span><span class="tab-label">搜索</span></a>
+        <a class="tab" data-nav="library" href="#/library"><span class="tab-ico" data-ico="user"></span><span class="tab-label">我的</span></a>
+      </nav>
+
+      <!-- 浮层 / 抽屉 / Toast -->
+      <div class="overlay" id="overlay"></div>
+      <div class="toast" id="toast" role="status"></div>
+    </div>
+  </div>
+</div>
+
+<script src="mock.js"></script>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

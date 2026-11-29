@@ -121,6 +121,9 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
     /**
      * 按「影片」维度的 upsert：`source_key + item_id` 命中就覆盖进度，否则插入。
      * 与原版语义一致（同一部片只留最近一条进度）。
+     *
+     * <p>TODO TVBox `HISTORY_MERGE`：开启后插入前先删掉其它站点上同名的记录；
+     * `keepMax` 为 TVBox `HISTORY_NUM` 对应的保留条数（30/50/100）。</p>
      */
     fun upsertHistory(
         item: VodItem,
@@ -128,7 +131,19 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         episodeName: String?,
         positionMs: Long,
         durationMs: Long,
+        keepMax: Int = 500,
+        mergeSameName: Boolean = false,
     ) {
+        if (mergeSameName) {
+            val name = item.title.trim()
+            if (name.isNotEmpty()) {
+                writableDatabase.delete(
+                    "play_history",
+                    "title = ? AND NOT (source_key = ? AND item_id = ?)",
+                    arrayOf(name, item.sourceKey, item.id),
+                )
+            }
+        }
         val cv = ContentValues().apply {
             put("source_key", item.sourceKey)
             put("item_id", item.id)
@@ -143,11 +158,16 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         writableDatabase.insertWithOnConflict(
             "play_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE
         )
-        // 上限 500 条，超出按最旧淘汰（原版 MaxHistoryEntries=500）
+        trimHistory(keepMax)
+    }
+
+    /** 只保留最近 [keepMax] 条记录（TVBox 的 `dao.reserver(hisNum)`）。 */
+    fun trimHistory(keepMax: Int) {
+        val limit = keepMax.coerceAtLeast(1)
         writableDatabase.execSQL(
             """
             DELETE FROM play_history WHERE id NOT IN (
-                SELECT id FROM play_history ORDER BY updated_at DESC LIMIT 500
+                SELECT id FROM play_history ORDER BY updated_at DESC LIMIT $limit
             )
             """.trimIndent()
         )
@@ -164,12 +184,23 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         val updatedAt: Long,
     )
 
-    fun listHistory(limit: Int = 100): List<HistoryRow> {
+    /**
+     * 读取观看记录。
+     *
+     * <p>与 TVBox `getAllVodRecord` 一致：先按 [keepMax] 裁剪数据库，
+     * 开启 [mergeSameName] 时同名影片只保留最新一条，最后按 [limit] 返回。</p>
+     */
+    fun listHistory(
+        limit: Int = 100,
+        keepMax: Int = 500,
+        mergeSameName: Boolean = false,
+    ): List<HistoryRow> {
+        trimHistory(keepMax)
         val out = mutableListOf<HistoryRow>()
         readableDatabase.query(
             "play_history",
             arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at"),
-            null, null, null, null, "updated_at DESC", limit.toString()
+            null, null, null, null, "updated_at DESC", keepMax.coerceAtLeast(1).toString()
         ).use { c ->
             while (c.moveToNext()) {
                 out.add(
@@ -186,7 +217,12 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                 )
             }
         }
-        return out
+        if (!mergeSameName) return out.take(limit)
+        val names = mutableSetOf<String>()
+        return out.filter { row ->
+            val name = row.title.trim()
+            name.isEmpty() || names.add(name)
+        }.take(limit)
     }
 
     /** 打开详情页时恢复续看位置。 */

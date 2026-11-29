@@ -22,6 +22,12 @@ class CatClawApp : Application(), coil.ImageLoaderFactory {
         }
         // 前台 Activity 访问器：加固包的网盘对话框需要 Activity token
         currentActivityProvider = { CurrentActivityHolder.get() }
+        // QuickJS 原生库：JS 脚本爬虫创建上下文前必须加载（对齐 TVBox App）
+        try {
+            com.whl.quickjs.android.QuickJSLoader.init()
+        } catch (t: Throwable) {
+            android.util.Log.w("CatClawApp", "QuickJS 初始化失败：${t.message}")
+        }
     }
 
     /**

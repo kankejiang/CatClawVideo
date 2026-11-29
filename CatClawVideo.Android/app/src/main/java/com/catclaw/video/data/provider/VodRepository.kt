@@ -73,6 +73,16 @@ class VodRepository(context: Context) {
         }
     }
 
+    /**
+     * 首页轮播/推荐位（`homeVideoContent`）。
+     */
+    suspend fun getHomeBanner(site: VodSite): List<VodItem> = withContext(Dispatchers.IO) {
+        when {
+            spider.canHandle(site) -> spider.getHomeBanner(site)
+            else -> emptyList()
+        }
+    }
+
     suspend fun getItems(
         site: VodSite,
         category: VodCategory,
@@ -138,8 +148,20 @@ class VodRepository(context: Context) {
         collected.toList().sortedByDescending { it.title.trim() == kw }
     }
 
-    suspend fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =
-        withContext(Dispatchers.IO) {
+    /**
+     * 执行操作入口卡（扫码登录、网盘配置等）。
+     *
+     * @return 爬虫返回的原始串；null 表示该站点不支持 action 或调用失败。
+     */
+    suspend fun runAction(site: VodSite, item: VodItem): String? = withContext(Dispatchers.IO) {
+        if (item.action.isBlank()) return@withContext null
+        when {
+            spider.canHandle(site) -> spider.action(site, item.action)
+            else -> null
+        }
+    }
+
+    suspend fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =        withContext(Dispatchers.IO) {
             when {
                 spider.canHandle(site) -> spider.getPlaySources(site, item)
                 macCms.canHandle(site) -> macCms.getPlaySources(site, item)
@@ -157,7 +179,7 @@ class VodRepository(context: Context) {
 
     /** 站点是否走爬虫运行时（UI 上用于标注）。 */
     fun isSpiderSite(site: VodSite): Boolean =
-        site.spiderKind == SpiderKind.JAR && spider.canHandle(site)
+        site.spiderKind != SpiderKind.NONE && spider.canHandle(site)
 
     companion object {
         var logger: ((String) -> Unit)? = null

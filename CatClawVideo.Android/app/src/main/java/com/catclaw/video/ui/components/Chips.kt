@@ -23,7 +23,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.catclaw.video.ui.theme.CatClaw
@@ -35,8 +38,8 @@ import com.catclaw.video.ui.theme.Space
 /**
  * 选择芯片（分类、线路、站点筛选）。
  *
- * <p>选中态靠「底色 + 描边 + 文字色」三重变化，不依赖阴影 —— 暗色下阴影几乎不可见，
- * 只靠底色会显得脏。未选中用 surface 而不是透明，保证在任意底图上都有边界。</p>
+ * <p>选中态是橙金渐变 + 深色字，未选中是暗面板 + 发丝边 —— 与原型一致，
+ * 一眼能看出「当前选的是哪一个」。</p>
  */
 @Composable
 fun CatClawChip(
@@ -48,22 +51,29 @@ fun CatClawChip(
     trailingText: String? = null,
 ) {
     val colors = CatClaw.colors
+    val shape = RoundedCornerShape(Radius.pill)
     val container by animateColorAsState(
-        targetValue = if (selected) colors.brandSoft else colors.surface,
+        targetValue = if (selected) Color.Transparent else colors.surface,
         animationSpec = tween(Motion.fast),
         label = "chip-bg",
     )
-    val content by animateColorAsState(
-        targetValue = if (selected) colors.brand else colors.textSecondary,
-        animationSpec = tween(Motion.fast),
-        label = "chip-fg",
-    )
+    val content = if (selected) colors.onBrand else colors.textSecondary
     Row(
         modifier = modifier
             .height(Sizes.chip)
-            .clip(RoundedCornerShape(Radius.pill))
-            .background(container)
-            .border(1.dp, if (selected) colors.hairlineStrong else colors.hairline, RoundedCornerShape(Radius.pill))
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.background(
+                        Brush.linearGradient(listOf(colors.brandSecondary, colors.brand)),
+                        shape,
+                    )
+                } else {
+                    Modifier.background(container, shape)
+                        .border(1.dp, colors.hairline, shape)
+                }
+            )
+            .focusRing(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = Space.md),
         verticalAlignment = Alignment.CenterVertically,
@@ -74,7 +84,7 @@ fun CatClawChip(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -82,18 +92,16 @@ fun CatClawChip(
         if (!trailingText.isNullOrBlank()) {
             Text(
                 text = trailingText,
-                style = MaterialTheme.typography.labelSmall,
-                color = content.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = content.copy(alpha = 0.72f),
             )
         }
     }
 }
 
 /**
- * 分段标签（「继续观看 / 收藏」这类二选一）。
- *
- * <p>容器下沉、选中项浮起 —— 与芯片的区别是它表示「视图切换」而不是「筛选条件」，
- * 所以整行等分、选中项必须唯一。</p>
+ * 分段标签（「继续观看 / 收藏」这类视图切换）。
+ * 容器下沉、选中项浮起，整行等分且选中唯一。
  */
 @Composable
 fun CatClawSegmentedTabs(
@@ -107,15 +115,16 @@ fun CatClawSegmentedTabs(
         modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(RoundedCornerShape(Radius.pill))
-            .background(colors.surfaceSunken)
+            .clip(RoundedCornerShape(Radius.sm))
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, RoundedCornerShape(Radius.sm))
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val bg by animateColorAsState(
-                targetValue = if (selected) colors.surfaceElevated else androidx.compose.ui.graphics.Color.Transparent,
+                targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
                 animationSpec = tween(Motion.fast),
                 label = "tab-bg",
             )
@@ -128,14 +137,15 @@ fun CatClawSegmentedTabs(
                 modifier = Modifier
                     .weight(1f)
                     .height(34.dp)
-                    .clip(RoundedCornerShape(Radius.pill))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(bg)
+                    .focusRing(RoundedCornerShape(7.dp), scaleOnFocus = false)
                     .clickable { onSelect(index) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     color = fg,
                     maxLines = 1,
                 )
@@ -149,7 +159,7 @@ fun CatClawSegmentedTabs(
 fun CountTag(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(Radius.xs))
+            .clip(RoundedCornerShape(5.dp))
             .background(CatClaw.colors.surfaceElevated)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
@@ -165,7 +175,7 @@ fun CountTag(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun StatusDot(
     text: String,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     modifier: Modifier = Modifier,
 ) {
     Row(

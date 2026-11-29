@@ -37,6 +37,12 @@ fun DanmakuLayer(
     playing: Boolean,
     modifier: Modifier = Modifier,
     maxOnScreen: Int = 40,
+    fontScale: Float = 1f,
+    opacity: Float = 1f,
+    durationSec: Float = 8f,
+    showScroll: Boolean = true,
+    showTop: Boolean = true,
+    showBottom: Boolean = true,
 ) {
     if (!enabled || cues.isEmpty()) return
 
@@ -67,7 +73,7 @@ fun DanmakuLayer(
 
     Canvas(modifier = modifier) {
         val nowSec = nowMs / 1000f
-        val windowStart = nowSec - 8f
+        val windowStart = nowSec - durationSec
 
         // 二分定位时间窗右端，避免每帧线性扫描几千条弹幕
         var lo = 0
@@ -81,7 +87,7 @@ fun DanmakuLayer(
         val from = (start + 1).coerceAtLeast(0)
         if (lo <= from) return@Canvas
 
-        val basePx = 14.sp.toPx()
+        val basePx = 14.sp.toPx() * fontScale
         val lineHeight = basePx * 1.85f
         val lanes = min(9, (size.height / lineHeight).toInt().coerceAtLeast(1))
         val end = min(lo, from + maxOnScreen)
@@ -89,14 +95,21 @@ fun DanmakuLayer(
         for (i in from until end) {
             val cue = cues[i]
             val elapsed = nowSec - cue.timeSec
-            if (elapsed < 0f || elapsed > 8f) continue
+            if (elapsed < 0f || elapsed > durationSec) continue
 
             val alpha = when {
                 elapsed < 0.2f -> elapsed / 0.2f
-                elapsed > 7.4f -> ((8f - elapsed) / 0.6f).coerceIn(0f, 1f)
+                elapsed > durationSec - 0.6f -> ((durationSec - elapsed) / 0.6f).coerceIn(0f, 1f)
                 else -> 1f
-            }
+            } * opacity
             if (alpha <= 0.02f) continue
+
+            val modeEnabled = when (cue.mode) {
+                4 -> showBottom
+                5 -> showTop
+                else -> showScroll
+            }
+            if (!modeEnabled) continue
 
             paint.textSize = basePx * when {
                 cue.fontSize >= 36 -> 1.45f
@@ -122,8 +135,8 @@ fun DanmakuLayer(
                     x = (size.width - textWidth) / 2f
                     y = lineHeight * 1.1f
                 }
-                else -> { // 滚动：8 秒从左滑到右
-                    val progress = (elapsed / 8f).coerceIn(0f, 1f)
+                else -> { // 滚动：durationSec 内从左滑到右
+                    val progress = (elapsed / durationSec).coerceIn(0f, 1f)
                     x = size.width - (size.width + textWidth) * progress
                     val lane = (cue.text.hashCode() and Int.MAX_VALUE) % lanes
                     y = lineHeight * (lane + 1)

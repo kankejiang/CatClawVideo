@@ -66,16 +66,28 @@ fun Modifier.pressScale(
 }
 
 /**
- * 焦点描边（遥控器/键盘导航时可见）。只在获得焦点时绘制，不影响触屏。
+ * 焦点描边（遥控器/键盘导航时可见）。只在获得焦点时绘制并轻微放大，不影响触屏。
+ *
+ * <p>[scaleOnFocus] 对整行宽度的条目要关掉，否则放大后会越出屏幕边缘。</p>
  */
 fun Modifier.focusRing(
     shape: Shape = CatClawShape.card,
-    width: Dp = 1.5.dp,
+    width: Dp = 2.dp,
+    scaleOnFocus: Boolean = true,
 ): Modifier = composed {
     val color = CatClaw.colors.brand
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused && scaleOnFocus) 1.04f else 1f,
+        animationSpec = tween(Motion.fast),
+        label = "focus-scale",
+    )
     this
         .onFocusChanged { focused = it.isFocused }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
         .then(
             if (focused) Modifier.border(width, color, shape) else Modifier
         )

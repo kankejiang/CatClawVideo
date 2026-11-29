@@ -111,6 +111,31 @@ object Http {
         return executeBytes(configClient(), req)
     }
 
+    /** POST 表单（弹幕搜索等接口按 TVBox 约定用 form 提交）。 */
+    fun postForm(
+        url: String,
+        params: Map<String, String>,
+        ua: String? = TVBOX_UA,
+    ): HttpResult {
+        val body = params.entries.joinToString("&") { (k, v) ->
+            "${enc(k)}=${enc(v)}"
+        }
+        val req = Request.Builder()
+            .url(url)
+            .apply {
+                if (!ua.isNullOrEmpty()) header("User-Agent", ua)
+            }
+            .post(body.toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType()))
+            .build()
+        return execute(configClient(), req)
+    }
+
+    private fun enc(s: String): String = try {
+        java.net.URLEncoder.encode(s, "UTF-8")
+    } catch (_: Throwable) {
+        s
+    }
+
     private fun execute(client: OkHttpClient, req: Request): HttpResult = try {
         client.newCall(req).execute().use { resp ->
             HttpResult(

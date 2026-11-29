@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.Icon
@@ -35,8 +37,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodItem
@@ -47,14 +52,15 @@ import com.catclaw.video.ui.theme.Sizes
 import com.catclaw.video.ui.theme.Space
 
 /**
- * 区块标题（「继续观看」「共 24 集」）。
- * 右侧动作是可选的文字按钮，只有确实有下一层页面时才出现。
+ * 区块标题（「继续观看」「片库」）。
+ * 标题后跟一个等宽英文小字（CONTINUE / LIBRARY），右侧是可选的文字动作。
  */
 @Composable
 fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    kicker: String? = null,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -63,11 +69,25 @@ fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = CatClaw.colors.textPrimary,
-            )
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = CatClaw.colors.textPrimary,
+                )
+                if (!kicker.isNullOrBlank()) {
+                    Spacer(Modifier.width(Space.sm))
+                    Text(
+                        text = kicker.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.6.sp,
+                        ),
+                        color = CatClaw.colors.textTertiary,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -83,10 +103,7 @@ fun SectionHeader(
 }
 
 /**
- * 海报卡。
- *
- * <p>结构：2:3 封面 + 底部压暗渐变（保证角标可读）+ 两行标题。
- * 封面用 `surfaceSunken` 占位，图未加载完不会闪白。</p>
+ * 海报卡（原型样式：封面铺满 + 底部渐变 + 标题压在封面上）。
  *
  * <p>交互：按压缩到 0.97、无涟漪；遥控器聚焦时出品牌色描边。</p>
  */
@@ -99,8 +116,10 @@ fun PosterCard(
 ) {
     val colors = CatClaw.colors
     val interaction = remember { MutableInteractionSource() }
-    // 只有封面**真的加载成功**才压暗；图挂了/没图时压暗层会变成一块脏灰
-    var coverLoaded by remember(item.cover) { mutableStateOf(false) }
+    val sub = listOfNotNull(
+        item.year?.takeIf { it.isNotBlank() },
+        item.remarks?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
     Column(
         modifier = modifier
             .clip(CatClawShape.card)
@@ -113,130 +132,55 @@ fun PosterCard(
                 .fillMaxWidth()
                 .aspectRatio(Sizes.posterAspect)
                 .clip(CatClawShape.poster)
+                .background(colors.surfaceElevated)
                 .border(1.dp, colors.hairline, CatClawShape.poster),
         ) {
             CoverImage(
                 url = item.cover,
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
-                onLoadedChange = { coverLoaded = it },
             )
-            // 底部压暗：角标骑在封面上都能读（仅在封面加载成功时绘制）
-            if (coverLoaded) {
-                Box(
+            // 底部压暗：保证压在封面上的标题可读
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.42f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.9f),
+                        )
+                    ),
+            )
+            if (item.score > 0) {
+                Text(
+                    text = formatScore(item.score),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = colors.brandSecondary,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.66f)),
-                            )
-                        ),
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }
             if (!item.remarks.isNullOrBlank()) {
                 Text(
                     text = item.remarks,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (coverLoaded) Color.White.copy(alpha = 0.92f) else colors.textTertiary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.onBrand,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 6.dp, bottom = 5.dp, end = 6.dp),
-                )
-            }
-            if (item.score > 0) {
-                Row(
-                    modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(Radius.xs))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Default.Star,
-                        contentDescription = null,
-                        tint = colors.rating,
-                        modifier = Modifier.size(9.dp),
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Text(
-                        text = formatScore(item.score),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.rating,
-                    )
-                }
-            }
-        }
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp),
-        )
-        if (showSource && !item.siteName.isNullOrBlank()) {
-            Text(
-                text = item.siteName,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp, start = 2.dp, end = 2.dp),
-            )
-        }
-    }
-}
-
-/**
- * 「继续观看」卡：16:9 缩略图 + 进度条。
- *
- * <p>缩略图没有真实截图（数据层只有封面），所以用封面裁切 + 深色蒙版模拟动图感，
- * 并把剧集名与进度压在上面 —— 用户要的信息是「看到哪」，不是「封面好不好看」。</p>
- */
-@Composable
-fun ContinueCard(
-    row: VideoDatabase.HistoryRow,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = CatClaw.colors
-    val interaction = remember { MutableInteractionSource() }
-    var coverLoaded by remember(row.cover) { mutableStateOf(false) }
-    Column(
-        modifier = modifier
-            .width(196.dp)
-            .clip(CatClawShape.card)
-            .pressScale(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(Sizes.backdropAspect)
-                .clip(CatClawShape.poster)
-                .border(1.dp, colors.hairline, CatClawShape.poster),
-        ) {
-            CoverImage(
-                url = row.cover,
-                contentDescription = row.title,
-                modifier = Modifier.fillMaxSize(),
-                onLoadedChange = { coverLoaded = it },
-            )
-            if (coverLoaded) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                            )
-                        ),
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(colors.brand.copy(alpha = 0.92f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
             Column(
@@ -245,41 +189,138 @@ fun ContinueCard(
                     .padding(horizontal = 8.dp, vertical = 7.dp),
             ) {
                 Text(
-                    text = row.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (coverLoaded) Color.White else colors.textPrimary,
+                    text = item.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val line = buildString {
-                    row.episodeName?.takeIf { it.isNotBlank() }?.let { append(it) }
-                    if (row.durationMs > 0) {
-                        if (isNotEmpty()) append(" · ")
-                        append(formatPosition(row.positionMs))
-                        append(" / ")
-                        append(formatPosition(row.durationMs))
-                    }
+                val meta = if (showSource && !item.siteName.isNullOrBlank()) {
+                    listOf(item.siteName, sub).filter { it.isNotBlank() }.joinToString(" · ")
+                } else {
+                    sub
                 }
-                if (line.isNotEmpty()) {
+                if (meta.isNotBlank()) {
                     Text(
-                        text = line,
+                        text = meta,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (coverLoaded) Color.White.copy(alpha = 0.78f) else colors.textSecondary,
+                        color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (row.durationMs > 0) {
-                val fraction = (row.positionMs.toFloat() / row.durationMs).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = colors.brand,
-                    trackColor = if (coverLoaded) Color.White.copy(alpha = 0.22f) else colors.surfaceElevated,
+        }
+    }
+}
+
+/**
+ * 「继续观看」卡：16:9 缩略图 + 集名/进度 + 底部进度条。
+ * 缩略图没有真实截图（数据层只有封面），用封面裁切模拟，另加播放圆点。
+ */
+@Composable
+fun ContinueCard(
+    row: VideoDatabase.HistoryRow,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CatClaw.colors
+    val fraction = if (row.durationMs > 0) {
+        (row.positionMs.toFloat() / row.durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Column(
+        modifier = modifier
+            .width(216.dp)
+            .clip(CatClawShape.card)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, CatClawShape.card)
+            .focusRing(CatClawShape.card)
+            .clickableNoRipple(onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(Sizes.backdropAspect)
+                .background(colors.surfaceElevated),
+        ) {
+            CoverImage(
+                url = row.cover,
+                contentDescription = row.title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.4f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.55f),
+                        )
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(Color.White.copy(alpha = 0.92f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = Color(0xFF0B0D13),
+                    modifier = Modifier.size(16.dp),
                 )
+            }
+        }
+        Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
+            Text(
+                text = row.title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Row {
+                Text(
+                    text = row.episodeName?.takeIf { it.isNotBlank() } ?: "正片",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "已看 ${(fraction * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                )
+            }
+            Spacer(Modifier.height(7.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(Color.White.copy(alpha = 0.12f)),
+            ) {
+                if (fraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(colors.brand, colors.brandSecondary),
+                                )
+                            ),
+                    )
+                }
             }
         }
     }
@@ -433,5 +474,15 @@ private fun formatPosition(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
-internal fun episodeLabel(name: String, index: Int): String =
-    name.ifBlank { "第${index + 1}集" }
+/**
+ * 剧集短标签：优先保留「第N集 / EPN」，普通短名原样显示；
+ * 长文件名（如 "[492MB] 431 4K.mkv"）退化为序号，避免选集格子被撑爆。
+ */
+internal fun episodeLabel(name: String, index: Int): String {
+    val raw = name.trim()
+    if (raw.isEmpty()) return "${index + 1}"
+    if (raw.length <= 6) return raw
+    Regex("第\\s*\\d+\\s*集").find(raw)?.let { return it.value.replace(" ", "") }
+    Regex("(?i)EP\\s*\\d+").find(raw)?.let { return it.value.replace(" ", "") }
+    return "${index + 1}"
+}

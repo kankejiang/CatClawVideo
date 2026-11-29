@@ -2,6 +2,8 @@
 *.iml
 .gradle/
 local.properties
+# 签名口令（keystore 本体在仓库根目录，按项目惯例保留）
+keystore.properties
 .idea/
 .kotlin/
 build/

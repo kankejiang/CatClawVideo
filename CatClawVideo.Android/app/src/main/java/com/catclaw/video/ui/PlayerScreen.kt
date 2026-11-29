@@ -1,11 +1,32 @@
 package com.catclaw.video.ui
 
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Rational
+import android.view.LayoutInflater
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,18 +40,34 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SubtitlesOff
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,43 +77,108 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.catclaw.video.MainActivity
+import com.catclaw.video.R
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.app.MediaInfo
+import com.catclaw.video.data.danmaku.DanmakuApi
+import com.catclaw.video.data.danmaku.DanmakuSource
+import com.catclaw.video.data.dlna.DlnaCast
+import com.catclaw.video.data.dlna.DlnaDevice
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
+import com.catclaw.video.data.player.AudioTrackMemory
+import com.catclaw.video.data.player.SubtitleDelay
+import com.catclaw.video.data.player.ThirdPartyPlayer
+import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.provider.PlayUrlSniffer
+import com.catclaw.video.data.provider.WebPlaybackResolver
+import com.catclaw.video.ui.components.DanmakuSearchDialog
+import com.catclaw.video.ui.components.DanmakuSettingsDialog
+import com.catclaw.video.ui.components.DlnaCastDialog
 import com.catclaw.video.ui.components.EpisodePickerSheet
+import com.catclaw.video.ui.components.SubtitleSearchDialog
+import com.catclaw.video.ui.components.focusRing
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import java.io.File
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** 画面比例循环顺序：适应 / 填充（裁切）/ 拉伸。 */
+private val ResizeModes = listOf(
+    AspectRatioFrameLayout.RESIZE_MODE_FIT,
+    AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+    AspectRatioFrameLayout.RESIZE_MODE_FILL,
+)
+private val ResizeLabels = listOf("适应", "填充", "拉伸")
+
+/** 可选倍速。 */
+private val SpeedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+
+/** 音轨 / 内嵌字幕轨选项。 */
+private data class TrackOption(
+    val group: Tracks.Group,
+    val index: Int,
+    val label: String,
+    val selected: Boolean,
+    /** 同类型中的组序号（音轨记忆用，0 起） */
+    val groupOrdinal: Int = 0,
+)
 
 /**
  * 播放页。
  *
- * <p>业务逻辑（解析 / 嗅探 / 自动换线）沿用原实现，改动集中在：</p>
+ * <p>业务逻辑（解析 / 嗅探 / 自动换线）沿用原实现；这一版把控制层换成自绘的，
+ * 才能和手势共存：</p>
  * <ul>
- *   <li><b>续播</b>：`initialPositionMs` 只在首帧 seek 一次，之后换集不会跳回起点；</li>
- *   <li><b>选集</b>：右上角/右下角都能打开选集弹层（线路 + 剧集同屏）；</li>
- *   <li><b>叠层</b>：顶栏用渐变遮罩压住画面，不再是一整条黑底横条；</li>
- *   <li><b>弹幕</b>：位置按帧插值（原来是每 5s 跳一次），暂停时停止推进。</li>
+ *   <li><b>控制层</b>：播放/暂停、进度条、倍速、画面比例、音轨/字幕、画中画、选集；</li>
+ *   <li><b>手势</b>：单击显隐控制，双击暂停/继续，长按 2 倍速；
+ *       左半屏上下拖调亮度，右半屏上下拖调音量，横向拖快进/快退；</li>
+ *   <li><b>画中画</b>：进入 PiP 后隐藏自绘控制层。</li>
  * </ul>
  */
 @Composable
@@ -87,9 +189,19 @@ fun PlayerScreen(
     initialSourceIndex: Int,
     initialEpisodeIndex: Int,
     initialPositionMs: Long = 0L,
+    /** 手机推送的直链：非空时跳过站点解析，直接起播。 */
+    directUrl: String? = null,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val activity = remember(context) { context.findActivity() }
+    val inPip = MainActivity.inPip
+    /** 影片级配置（倍速 / 画面比例 / 片头片尾 / 外挂字幕）的 key，所有集共用。 */
+    val videoKey = "${item.sourceKey}#${item.id}"
 
     var sourceIndex by remember { mutableIntStateOf(initialSourceIndex.coerceAtLeast(0)) }
     var episodeIndex by remember { mutableIntStateOf(initialEpisodeIndex.coerceAtLeast(0)) }
@@ -108,15 +220,364 @@ fun PlayerScreen(
     var danmakuCues by remember {
         mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList())
     }
-    var danmakuOn by remember { mutableStateOf(true) }
+    var danmakuOn by remember { mutableStateOf(Prefs.danmaku(context)) }
     var playing by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(false) }
     var showEpisodePicker by remember { mutableStateOf(false) }
     /** 只消费一次的续播起点。 */
     var pendingSeekMs by remember { mutableLongStateOf(initialPositionMs) }
 
+    // ── 播放控制状态 ───────────────────────────────────────────
+    // TVBox playerCfg：该影片记住上次的倍速与画面比例，新影片才用全局默认
+    var playbackSpeed by remember {
+        mutableFloatStateOf(Prefs.videoSpeed(context, videoKey) ?: Prefs.playbackSpeed(context))
+    }
+    var resizeIndex by remember {
+        mutableIntStateOf(
+            (Prefs.videoResizeMode(context, videoKey) ?: Prefs.resizeMode(context)).coerceIn(0, 2)
+        )
+    }
+    /** 解码方式（TVBox playerCfg 的 ijk）：按影片记忆，默认跟随全局设置。 */
+    var softwareDecode by remember {
+        mutableStateOf(
+            Prefs.videoSoftwareDecode(context, videoKey) ?: Prefs.softwareDecode(context)
+        )
+    }
+    var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var textTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var subtitlesEnabled by remember { mutableStateOf(false) }
+    /** 字幕时间轴偏移，正值字幕延后显示。 */
+    var subtitleDelayMs by remember { mutableIntStateOf(Prefs.subtitleDelayMs(context)) }
+    /** 字幕字号倍率 / 底部留白 / 配色（可在字幕弹窗里实时调整，对齐 TVBox SubtitleDialog）。 */
+    var subtitleScale by remember { mutableFloatStateOf(Prefs.subtitleScale(context)) }
+    var subtitlePosition by remember { mutableFloatStateOf(Prefs.subtitlePosition(context)) }
+    var subtitleStyle by remember { mutableIntStateOf(Prefs.subtitleStyle(context)) }
+
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showTrackDialog by remember { mutableStateOf(false) }
+    var showSubtitleSearch by remember { mutableStateOf(false) }
+    var showDanmakuSettings by remember { mutableStateOf(false) }
+    var showDanmakuSearch by remember { mutableStateOf(false) }
+    var showCastDialog by remember { mutableStateOf(false) }
+    var showPlayerDialog by remember { mutableStateOf(false) }
+
+    /**
+     * 播放器类型（TVBox 播放器按钮）：内置 Exo 或 MX / Reex / Kodi / VLC。
+     * 优先用该影片上次的选择（TVBox playerCfg 的 pl），其次是站点 `playerType`，
+     * 最后跟随设置里的默认播放器。
+     */
+    var playerType by remember {
+        val siteType = container.sites.value
+            .firstOrNull { it.key == item.sourceKey }?.playerType ?: -1
+        mutableIntStateOf(
+            ThirdPartyPlayer.normalize(
+                Prefs.videoPlayerType(context, videoKey)
+                    ?: if (siteType >= 0) siteType else Prefs.playerType(context)
+            )
+        )
+    }
+    /** 外部播放器模式下的居中提示；非空时覆盖在画面上。 */
+    var externalNote by remember { mutableStateOf<String?>(null) }
+    /** 最近一次已知播放位置：外部播放器期间内置 player 为空，切回时用它续播。 */
+    var lastKnownPositionMs by remember { mutableLongStateOf(initialPositionMs) }
+
+    /** 音轨记忆键：换片 / 换线路 / 换集会自然区分。 */
+    val audioMemoryKey = remember(item.sourceKey, item.id, sourceIndex, episodeIndex) {
+        val src = sourceList.getOrNull(sourceIndex)
+        val ep = src?.episodes?.getOrNull(episodeIndex) ?: src?.episodes?.firstOrNull()
+        AudioTrackMemory.key(item.sourceKey, item.id, src?.name.orEmpty(), ep?.name)
+    }
+
+    // 弹幕样式（弹幕设置弹窗改完后实时回读）
+    var danmakuFontScale by remember { mutableFloatStateOf(Prefs.danmakuFontScale(context)) }
+    var danmakuOpacity by remember { mutableFloatStateOf(Prefs.danmakuOpacity(context)) }
+    var danmakuDuration by remember { mutableFloatStateOf(Prefs.danmakuDuration(context)) }
+    var danmakuScroll by remember { mutableStateOf(Prefs.danmakuShowScroll(context)) }
+    var danmakuTop by remember { mutableStateOf(Prefs.danmakuShowTop(context)) }
+    var danmakuBottom by remember { mutableStateOf(Prefs.danmakuShowBottom(context)) }
+
+    fun reloadDanmakuStyle() {
+        danmakuFontScale = Prefs.danmakuFontScale(context)
+        danmakuOpacity = Prefs.danmakuOpacity(context)
+        danmakuDuration = Prefs.danmakuDuration(context)
+        danmakuScroll = Prefs.danmakuShowScroll(context)
+        danmakuTop = Prefs.danmakuShowTop(context)
+        danmakuBottom = Prefs.danmakuShowBottom(context)
+    }
+
+    // 外挂字幕：按影片记住用户选过的文件（SAF 持久授权）
+    // 片头片尾跳过（TVBox 播放器配置的 st / et）：按影片记忆，所有集共用
+    var skipStartMs by remember { mutableIntStateOf(Prefs.skipStartMs(context, videoKey)) }
+    var skipEndMs by remember { mutableIntStateOf(Prefs.skipEndMs(context, videoKey)) }
+    var skipEndFired by remember { mutableStateOf(false) }
+    var showSkipDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(episodeIndex, lineEpoch) { skipEndFired = false }
+    var externalSubtitleUri by remember {
+        mutableStateOf(Prefs.subtitleUri(context, videoKey))
+    }
+    val subtitlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        // 换字幕会重建播放器，先记住当前位置
+        val pos = player?.currentPosition ?: 0L
+        if (pos > 0) pendingSeekMs = pos
+        externalSubtitleUri = uri.toString()
+        Prefs.setSubtitleUri(context, videoKey, uri.toString())
+    }
+
+    // ── 自绘控制层 ─────────────────────────────────────────────
+    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsTick by remember { mutableIntStateOf(0) }
+    var hudText by remember { mutableStateOf<String?>(null) }
+    var scrubMs by remember { mutableLongStateOf(0L) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var lastTapAt by remember { mutableLongStateOf(0L) }
+    var lastTapX by remember { mutableFloatStateOf(0f) }
+    var pendingTapJob by remember { mutableStateOf<Job?>(null) }
+
+    // 遥控器 / 键盘：焦点落在播放器根节点时，方向键直接控制播放
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    var rootFocused by remember { mutableStateOf(false) }
+
+    fun showControls() {
+        controlsVisible = true
+        controlsTick++
+    }
+
+    /** 控制条出现后把焦点交给播放键，方向键才能继续在按钮间移动。 */
+    fun focusControls() {
+        showControls()
+        scope.launch {
+            delay(60)
+            runCatching { playFocus.requestFocus() }
+        }
+    }
+
+    fun togglePlayPause() {
+        val p = player ?: return
+        if (p.isPlaying) p.pause() else p.play()
+        showControls()
+    }
+
+    /** 遥控器左右键快退/快进 10 秒。 */
+    fun seekBy(deltaMs: Long) {
+        val p = player ?: return
+        val total = p.duration.takeIf { it > 0 } ?: durationMs
+        if (total <= 0) return
+        val target = (p.currentPosition + deltaMs).coerceIn(0L, total)
+        p.seekTo(target)
+        positionMs = target
+        showControls()
+        hudText = if (deltaMs >= 0) "快进 ${deltaMs / 1000} 秒"
+        else "快退 ${-deltaMs / 1000} 秒"
+    }
+
+    fun cycleResize() {
+        resizeIndex = (resizeIndex + 1) % ResizeModes.size
+        playerView?.resizeMode = ResizeModes[resizeIndex]
+        // TVBox：画面比例写进该影片的 playerCfg（sc），不影响其他影片
+        Prefs.setVideoResizeMode(context, videoKey, resizeIndex)
+        hudText = "画面比例：${ResizeLabels[resizeIndex]}"
+    }
+
+    fun selectSpeed(speed: Float) {
+        playbackSpeed = speed
+        player?.setPlaybackSpeed(speed)
+        // TVBox：倍速写进该影片的 playerCfg（sp）
+        Prefs.setVideoSpeed(context, videoKey, speed)
+        showSpeedDialog = false
+        showControls()
+    }
+
+    fun selectAudio(option: TrackOption) {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(
+                TrackSelectionOverride(option.group.mediaTrackGroup, option.index)
+            )
+            .build()
+        // 记住用户的选择，下次进入同一集自动沿用
+        AudioTrackMemory.save(audioMemoryKey, option.groupOrdinal, option.index)
+    }
+
+    fun selectText(option: TrackOption) {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(
+                TrackSelectionOverride(option.group.mediaTrackGroup, option.index)
+            )
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+    }
+
+    fun disableSubtitles() {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+    }
+
+    fun toggleSubtitles() {
+        if (subtitlesEnabled) {
+            disableSubtitles()
+        } else {
+            textTracks.firstOrNull()?.let { selectText(it) } ?: run {
+                val p = player ?: return
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .build()
+            }
+        }
+    }
+
+    /** 字幕时间轴偏移（TVBox SUBTITLE_TIME_DELAY）：正值字幕延后显示。 */
+    fun adjustSubtitleDelay(delta: Int) {
+        val next = (subtitleDelayMs + delta).coerceIn(-30_000, 30_000)
+        if (next == subtitleDelayMs) return
+        subtitleDelayMs = next
+        SubtitleDelay.setMs(next)
+        Prefs.setSubtitleDelayMs(context, next)
+    }
+
+    /** 字幕字号：50% ~ 250%，步进 10%，立即生效并持久化。 */
+    fun adjustSubtitleScale(delta: Float) {
+        val next = (subtitleScale + delta).coerceIn(0.5f, 2.5f)
+        subtitleScale = next
+        Prefs.setSubtitleScale(context, next)
+        applySubtitleStyle(playerView, next, subtitlePosition, subtitleStyle)
+    }
+
+    /** 字幕位置：0 ~ 80% 上移，步进 5%（TVBox 字幕上移/下移）。 */
+    fun adjustSubtitlePosition(delta: Float) {
+        val next = (subtitlePosition + delta).coerceIn(0f, 0.8f)
+        subtitlePosition = next
+        Prefs.setSubtitlePosition(context, next)
+        applySubtitleStyle(playerView, subtitleScale, next, subtitleStyle)
+    }
+
+    /** 字幕样式一（白）/ 样式二（黄）。 */
+    fun selectSubtitleStyle(index: Int) {
+        subtitleStyle = index
+        Prefs.setSubtitleStyle(context, index)
+        applySubtitleStyle(playerView, subtitleScale, subtitlePosition, index)
+    }
+
+    /** 片头：把当前播放位置记为起播下限（对齐 TVBox 片头按钮，只在半程前有效）。 */
+    fun markSkipStart() {
+        if (durationMs <= 0 || positionMs >= durationMs / 2) return
+        val value = positionMs.toInt()
+        skipStartMs = value
+        Prefs.setSkipStartMs(context, videoKey, value)
+        hudText = "片头 ${formatTime(value.toLong())}"
+    }
+
+    fun clearSkipStart() {
+        skipStartMs = 0
+        Prefs.setSkipStartMs(context, videoKey, 0)
+        hudText = "已清除片头"
+    }
+
+    /** 片尾：把「距离结尾的剩余时长」记为自动切下一集的阈值。 */
+    fun markSkipEnd() {
+        if (durationMs <= 0 || positionMs <= durationMs / 2) return
+        val value = (durationMs - positionMs).toInt().coerceAtLeast(0)
+        skipEndMs = value
+        skipEndFired = false
+        Prefs.setSkipEndMs(context, videoKey, value)
+        hudText = "片尾 ${formatTime(value.toLong())}"
+    }
+
+    fun clearSkipEnd() {
+        skipEndMs = 0
+        Prefs.setSkipEndMs(context, videoKey, 0)
+        hudText = "已清除片尾"
+    }
+
+    fun enterPip() {
+        val act = activity ?: return
+        if (!act.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val videoSize = player?.videoSize
+        val ratio = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+            // PiP 只接受 1:2.39 ~ 2.39:1，超出范围会让 enterPictureInPictureMode 抛异常
+            val raw = videoSize.width.toFloat() / videoSize.height
+            val clamped = raw.coerceIn(1f / 2.39f, 2.39f)
+            Rational((clamped * 1000).roundToInt(), 1000)
+        } else {
+            Rational(16, 9)
+        }
+        runCatching {
+            act.enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(ratio).build()
+            )
+        }
+    }
+
+    fun castTo(device: DlnaDevice) {
+        val req = playRequest ?: return
+        showCastDialog = false
+        showControls()
+        hudText = "正在投屏到 ${device.name}…"
+        scope.launch {
+            val result = runCatching {
+                DlnaCast.cast(device, req.url, item.title).getOrThrow()
+            }
+            if (result.isSuccess) {
+                player?.pause()
+                hudText = "已投屏到 ${device.name}"
+            } else {
+                hudText = "投屏失败：${result.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
     val currentSource = sourceList.getOrNull(sourceIndex)
     val episode: VodEpisode? = currentSource?.episodes?.getOrNull(episodeIndex)
         ?: currentSource?.episodes?.firstOrNull()
+
+    // 远程控制页 /media：把当前播放状态同步给容器
+    LaunchedEffect(
+        playRequest, positionMs, durationMs, playing, buffering,
+        playbackSpeed, episodeIndex, sourceIndex,
+    ) {
+        container.updateMediaInfo(
+            MediaInfo(
+                title = item.title,
+                artist = episode?.name.orEmpty(),
+                artwork = item.cover.orEmpty(),
+                url = playRequest?.url.orEmpty(),
+                positionMs = positionMs,
+                durationMs = durationMs,
+                playing = playing,
+                buffering = buffering,
+                speed = playbackSpeed,
+            )
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { container.clearMediaInfo() }
+    }
+
+    /** 弹幕匹配用的集名：优先「第N集/话/期」或 EPxx；网盘文件名兜底用序号。 */
+    fun danmakuEpisode(): String {
+        val raw = episode?.name.orEmpty()
+        Regex("""第\s*(\d+)\s*[集话期]""").find(raw)?.let {
+            return "第${it.groupValues[1]}集"
+        }
+        Regex("""S\d{1,2}E(\d{1,3})""", RegexOption.IGNORE_CASE).find(raw)?.let {
+            return "第${it.groupValues[1].toIntOrNull() ?: it.groupValues[1]}集"
+        }
+        Regex("""[Ee][Pp]?\s*(\d{1,4})""").find(raw)?.let {
+            return "第${it.groupValues[1].toIntOrNull() ?: it.groupValues[1]}集"
+        }
+        return "第${episodeIndex + 1}集"
+    }
 
     // onDispose 只会捕获首次组合时的局部变量；集名/线路名必须用 rememberUpdatedState
     // 才能在退出时写入正确的那一集（否则永远记成第一集）。
@@ -124,6 +585,8 @@ fun PlayerScreen(
     val latestSourceName = androidx.compose.runtime.rememberUpdatedState(currentSource?.name)
 
     fun saveProgress() {
+        // 手机推送 / 本地文件没有站点归属，写进历史点开只会是「加载失败」
+        if (item.sourceKey == "push" || item.sourceKey == "local") return
         val p = player ?: return
         val pos = p.currentPosition.coerceAtLeast(0)
         if (pos < 3_000) return
@@ -134,18 +597,126 @@ fun PlayerScreen(
                 latestEpisodeName.value,
                 pos,
                 p.duration.coerceAtLeast(0),
+                keepMax = com.catclaw.video.data.prefs.Prefs.historyLimit(context),
+                mergeSameName = com.catclaw.video.data.prefs.Prefs.historyMerge(context),
             )
         }
     }
 
+    /**
+     * 切换播放器（TVBox 播放器按钮）：内置 Exo 与 MX / Reex / Kodi / VLC 之间切换。
+     * 外部播放器由 [ThirdPartyPlayer] 拉起，切换时先保存进度并释放内置播放器。
+     * 选择按影片记忆（TVBox playerCfg 的 pl），默认值在设置页修改。
+     */
+    fun selectPlayer(type: Int) {
+        val next = ThirdPartyPlayer.normalize(type)
+        showPlayerDialog = false
+        if (next == playerType) return
+        val pos = player?.currentPosition ?: 0L
+        if (pos > 0) {
+            lastKnownPositionMs = pos
+            // 切外部播放器前落一次观看记录，退出应用后仍可续播
+            saveProgress()
+        }
+        val resume = if (pos > 0) pos else lastKnownPositionMs
+        if (resume > 0) pendingSeekMs = resume
+        player?.release()
+        player = null
+        playerView?.player = null
+        externalNote = null
+        playerType = next
+        Prefs.setVideoPlayerType(context, videoKey, next)
+        showControls()
+    }
+
+    /** 解码方式按影片记忆：切换后重建内置播放器，从当前位置继续。 */
+    fun selectDecode(soft: Boolean) {
+        if (soft == softwareDecode) return
+        val pos = player?.currentPosition ?: 0L
+        if (pos > 0) pendingSeekMs = pos
+        softwareDecode = soft
+        Prefs.setVideoSoftwareDecode(context, videoKey, soft)
+        showControls()
+    }
+
+    // 控制层自动隐藏：播放中 4s 无操作后收起；暂停时保持常显。
+    // 焦点已经移到控制按钮上时不再自动收起，否则遥控器还没选完就消失了。
+    LaunchedEffect(
+        controlsVisible, controlsTick, playing, rootFocused,
+        showSpeedDialog, showTrackDialog, showEpisodePicker, showDanmakuSettings, showCastDialog,
+        showPlayerDialog, showSkipDialog,
+    ) {
+        if (controlsVisible && playing && rootFocused && !showSpeedDialog && !showTrackDialog &&
+            !showEpisodePicker && !showDanmakuSettings && !showCastDialog && !showPlayerDialog &&
+            !showSkipDialog
+        ) {
+            delay(4000)
+            controlsVisible = false
+        }
+    }
+
+    // 画面比例这类一次性的提示，显示一会儿自动消失
+    LaunchedEffect(hudText) {
+        if (hudText != null) {
+            delay(1500)
+            hudText = null
+        }
+    }
+
+    // 画中画里不需要自绘控制层
+    LaunchedEffect(inPip) {
+        if (inPip) controlsVisible = false
+    }
+
+    // 进入播放页先拿到焦点；控制层收起后把焦点还给根节点，
+    // 否则焦点会停在一个已经隐藏的按钮上，方向键全部失效。
+    LaunchedEffect(Unit) {
+        runCatching { rootFocus.requestFocus() }
+    }
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) runCatching { rootFocus.requestFocus() }
+    }
+
+    // 遥控器返回：控制层开着时先收起，再按一次才退出播放页
+    BackHandler(enabled = controlsVisible && !inPip) {
+        controlsVisible = false
+    }
+
     fun nextUntried(from: Int): Int? =
         sourceList.indices.firstOrNull { idx -> idx != from && idx !in triedSourceIndexes }
+
+    /**
+     * 网页播放页 → 真直链。
+     *
+     * <p>解析接口 → 静态嗅探 → WebView 网页解析，统一由 [WebPlaybackResolver] 处理。</p>
+     */
+    suspend fun resolveWebPage(reqIn: PlayRequest): PlayRequest =
+        WebPlaybackResolver.resolve(context, reqIn, container.parseRules) { statusText = it }
 
     suspend fun resolveAndPrepare(autoSwitch: Boolean, resetTried: Boolean = true): Boolean {
         resolving = true
         error = null
         statusText = ""
         player?.pause()
+
+        // 手机推送的直链：没有站点可解析，必要时嗅探网页里的视频地址
+        val direct = directUrl?.trim().orEmpty()
+        if (direct.isNotEmpty()) {
+            try {
+                var req = PlayRequest(title = item.title, url = direct)
+                if (PlayUrlSniffer.looksLikeWebPage(req.url)) {
+                    req = resolveWebPage(req)
+                }
+                playRequest = req
+                resolving = false
+                return true
+            } catch (t: Throwable) {
+                error = t.message ?: t.javaClass.simpleName
+                resolving = false
+                return false
+            }
+        }
+
         if (resetTried) triedSourceIndexes = setOf(sourceIndex)
         val site = container.sites.value.firstOrNull { it.key == item.sourceKey }
         if (site == null) {
@@ -161,17 +732,9 @@ fun PlayerScreen(
             try {
                 var req = container.repo.resolvePlayUrl(site, item, ep)
 
-                // 网页型地址先嗅探真直链（/share/xxx 返回 text/html 时直接给 ExoPlayer 必挂）
+                // 网页型地址：先走订阅解析接口，再退回页面嗅探
                 if (req.url.isNotBlank() && PlayUrlSniffer.looksLikeWebPage(req.url)) {
-                    statusText = "正在从播放页嗅探直链…"
-                    val sniffed = PlayUrlSniffer.sniff(req.url)
-                    if (sniffed != null) {
-                        statusText = "已嗅探到直链"
-                        req = req.copy(url = sniffed)
-                    } else {
-                        statusText = ""
-                        throw IllegalStateException("该线路返回的是网页且未嗅探到视频直链")
-                    }
+                    req = resolveWebPage(req)
                 }
                 sourceIndex = idx
                 triedSourceIndexes = triedSourceIndexes + idx
@@ -199,46 +762,122 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(item.id, episodeIndex, lineEpoch) {
-        resolveAndPrepare(autoSwitch = true)
+        resolveAndPrepare(autoSwitch = Prefs.autoSwitch(context))
     }
 
-    // 弹幕：按订阅模板拉一次（片名 + 集名填占位符）
+    // 弹幕：优先订阅模板；取不到时走 TVBox 的弹幕接口（自定义 > 订阅 > 内置）
     LaunchedEffect(item.id, episode?.name) {
         val tpl = container.danmakuTemplate
-        if (tpl.isNullOrBlank()) return@LaunchedEffect
+        val epName = danmakuEpisode()
+        // 订阅里指向 TVBox 本机代理的模板在本项目不可用，直接走弹幕接口
+        val usableTpl = tpl?.takeIf {
+            !it.contains("127.0.0.1") && !it.contains("localhost")
+        }
         danmakuCues = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                com.catclaw.video.data.danmaku.DanmakuSource.load(
-                    tpl, item.title, episode?.name.orEmpty(),
-                )
-            }.getOrDefault(emptyList())
+            var cues = if (!usableTpl.isNullOrBlank()) {
+                runCatching { DanmakuSource.load(usableTpl, item.title, epName) }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (cues.isEmpty() && DanmakuApi.canSearch(context, tpl)) {
+                cues = runCatching {
+                    DanmakuApi.search(context, item.title, epName, tpl)
+                        ?.let { DanmakuSource.parseAny(it) }
+                        .orEmpty()
+                }.getOrDefault(emptyList())
+            }
+            cues
         }
         if (danmakuCues.isNotEmpty()) statusText = "弹幕 ${danmakuCues.size} 条"
     }
 
-    // 建/重建 player
-    LaunchedEffect(playRequest) {
+    // 建/重建 player（换集、换线、换外挂字幕、换播放器、换解码方式都会走这里）
+    LaunchedEffect(playRequest, externalSubtitleUri, playerType, softwareDecode) {
         val req = playRequest ?: return@LaunchedEffect
+        if (playerType != ThirdPartyPlayer.INTERNAL) {
+            // 外部播放器：内置播放器不建，交给第三方应用（TVBox `pl >= 10`）
+            player?.release()
+            player = null
+            playerView?.player = null
+            playing = false
+            buffering = false
+            val resume = pendingSeekMs
+            if (resume > 0) lastKnownPositionMs = resume
+            pendingSeekMs = 0L
+            val title = buildString {
+                append(item.title)
+                episode?.name?.takeIf { it.isNotBlank() }?.let { append(' ').append(it) }
+            }
+            val ok = ThirdPartyPlayer.launch(
+                context = context,
+                type = playerType,
+                req = req,
+                title = title,
+                subtitle = externalSubtitleUri?.let { Uri.parse(it) },
+                progressMs = resume,
+            )
+            externalNote = if (ok) {
+                if (playerType == ThirdPartyPlayer.REMOTE) {
+                    "已推送到 ${ThirdPartyPlayer.name(playerType)}"
+                } else {
+                    "已交给 ${ThirdPartyPlayer.name(playerType)} 播放"
+                }
+            } else {
+                if (playerType == ThirdPartyPlayer.REMOTE) {
+                    "推送失败：请先在设置里配置远程TVBox 设备"
+                } else {
+                    "调用 ${ThirdPartyPlayer.name(playerType)} 失败：未安装或被系统拒绝"
+                }
+            }
+            return@LaunchedEffect
+        }
+        externalNote = null
         player?.release()
-        val p = buildPlayer(req)
+        val p = buildPlayer(req, externalSubtitleUri, softwareDecode)
         player = p
         playerView?.player = p
+        playerView?.resizeMode = ResizeModes[resizeIndex]
+        p.setPlaybackSpeed(playbackSpeed)
         p.playWhenReady = true
-        if (pendingSeekMs > 0) {
-            p.seekTo(pendingSeekMs)
+        // 续播位置与片头跳过取较大值（TVBox getSavedProgress: max(history, st)）
+        val startAt = maxOf(pendingSeekMs, skipStartMs.toLong())
+        if (startAt > 0) {
+            p.seekTo(startAt)
             pendingSeekMs = 0L
         }
+
+        // 音轨记忆只恢复一次；换集 / 换线由新的 LaunchedEffect 重新开始
+        var audioRestored = false
 
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                audioTracks = collectTracks(tracks, C.TRACK_TYPE_AUDIO, "音轨")
+                textTracks = collectTracks(tracks, C.TRACK_TYPE_TEXT, "字幕")
+                subtitlesEnabled = textTracks.any { it.selected }
+                // 沿用上一次选中的音轨（只有多音轨时才恢复）
+                if (!audioRestored && audioTracks.size > 1) {
+                    audioRestored = true
+                    AudioTrackMemory.load(audioMemoryKey)?.let { saved ->
+                        audioTracks
+                            .firstOrNull {
+                                it.groupOrdinal == saved.first && it.index == saved.second
+                            }
+                            ?.takeIf { !it.selected }
+                            ?.let { selectAudio(it) }
+                    }
+                }
+            }
+
             override fun onPlayerError(e: PlaybackException) {
                 // 起播阶段失败最有价值；已播超过 15s 多半是网络抖动，不再连环换线
                 val playedLong = p.currentPosition > 15_000
                 val next = nextUntried(sourceIndex)
-                if (!playedLong && next != null) {
+                if (!playedLong && next != null && Prefs.autoSwitch(context)) {
                     scope.launch {
                         statusText = "播放失败（${e.errorCodeName}），正在换线…"
                         sourceIndex = next
@@ -253,9 +892,17 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     durationMs = p.duration.coerceAtLeast(0)
                     error = null
+                }
+                if (state == Player.STATE_ENDED && Prefs.autoNext(context)) {
+                    val count = sourceList.getOrNull(sourceIndex)?.episodes?.size ?: 0
+                    if (episodeIndex + 1 < count) {
+                        pendingSeekMs = 0L
+                        episodeIndex += 1
+                    }
                 }
             }
         })
@@ -266,6 +913,17 @@ fun PlayerScreen(
             if (p.playbackState != Player.STATE_IDLE) {
                 positionMs = p.currentPosition.coerceAtLeast(0)
                 if (durationMs <= 0) durationMs = p.duration.coerceAtLeast(0)
+            }
+            // 片尾跳过：剩余不足设定值时直接进下一集（TVBox skipEnd）
+            if (!skipEndFired && skipEndMs > 0 && positionMs > 0 && durationMs > 0 &&
+                positionMs + skipEndMs >= durationMs
+            ) {
+                skipEndFired = true
+                val count = sourceList.getOrNull(sourceIndex)?.episodes?.size ?: 0
+                if (episodeIndex + 1 < count) {
+                    pendingSeekMs = 0L
+                    episodeIndex += 1
+                }
             }
         }
     }
@@ -278,18 +936,68 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    // 锁屏 / 切到后台立即暂停，避免锁屏后继续出声
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        player?.pause()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(rootFocus)
+            .onFocusChanged { rootFocused = it.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // 只有焦点在播放器根节点时才接管方向键；焦点在控制按钮上时交给 Compose 导航
+                if (!rootFocused) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        seekBy(-10_000)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        seekBy(10_000)
+                        true
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        focusControls()
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                        togglePlayPause()
+                        true
+                    }
+                    Key.Back -> {
+                        if (controlsVisible) {
+                            controlsVisible = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            },
+    ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                createPlayerView(ctx).apply {
+                    // 控制层由 Compose 自绘：原生控制器会和手势抢事件
+                    useController = false
+                    resizeMode = ResizeModes[resizeIndex]
                     keepScreenOn = true
+                    // 不让原生 View 抢走遥控器焦点，方向键统一交给 Compose
+                    isFocusable = false
+                    applySubtitleStyle(this, subtitleScale, subtitlePosition, subtitleStyle)
                     playerView = this
                     player?.let { this.player = it }
                 }
+            },
+            update = { view ->
+                applySubtitleStyle(view, subtitleScale, subtitlePosition, subtitleStyle)
             },
         )
 
@@ -298,94 +1006,493 @@ fun PlayerScreen(
             cues = danmakuCues,
             enabled = danmakuOn,
             playing = playing,
+            fontScale = danmakuFontScale,
+            opacity = danmakuOpacity,
+            durationSec = danmakuDuration,
+            showScroll = danmakuScroll,
+            showTop = danmakuTop,
+            showBottom = danmakuBottom,
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 顶部渐变叠层
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent),
-                    )
-                )
-                .statusBarsPadding()
-                .padding(horizontal = Space.xs, vertical = Space.xs),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
+        // 手势层：放在控制层下面，空白区的手势不会打到按钮
+        if (!inPip) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val height = size.height.toFloat().coerceAtLeast(1f)
+                        val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            val startTime = SystemClock.uptimeMillis()
+                            var dragAxis = 0 // 1 横向 seek，2 纵向亮度/音量
+                            var longPressActive = false
+                            var consumed = false
+                            var finished = false
+
+                            var seekStartMs = 0L
+                            var seekTargetMs = 0L
+                            var startVolume = 0
+                            var startBrightness = 0f
+                            var volumeSide = false
+
+                            while (!finished) {
+                                val remaining =
+                                    viewConfiguration.longPressTimeoutMillis -
+                                        (SystemClock.uptimeMillis() - startTime)
+                                val event = if (dragAxis == 0 && !longPressActive && remaining > 0) {
+                                    withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                } else {
+                                    awaitPointerEvent()
+                                }
+
+                                // 超时仍未抬起 = 长按：临时 2 倍速
+                                if (event == null) {
+                                    longPressActive = true
+                                    consumed = true
+                                    player?.setPlaybackSpeed(2f)
+                                    hudText = "2.0x 快进中"
+                                    continue
+                                }
+
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    finished = true
+                                    break
+                                }
+
+                                if (!change.pressed) {
+                                    finished = true
+                                    if (longPressActive) {
+                                        player?.setPlaybackSpeed(playbackSpeed)
+                                    } else if (dragAxis == 1) {
+                                        if (durationMs > 0) {
+                                            player?.seekTo(seekTargetMs)
+                                            positionMs = seekTargetMs
+                                        }
+                                    } else if (dragAxis == 0) {
+                                        // 单击 / 双击
+                                        val now = SystemClock.uptimeMillis()
+                                        if (now - lastTapAt < 320 && abs(startPos.x - lastTapX) < 140f) {
+                                            pendingTapJob?.cancel()
+                                            lastTapAt = 0L
+                                            togglePlayPause()
+                                        } else {
+                                            lastTapAt = now
+                                            lastTapX = startPos.x
+                                            pendingTapJob?.cancel()
+                                            pendingTapJob = scope.launch {
+                                                delay(320)
+                                                controlsVisible = !controlsVisible
+                                                if (controlsVisible) controlsTick++
+                                            }
+                                        }
+                                    }
+                                    hudText = null
+                                    break
+                                }
+
+                                val dx = change.position.x - startPos.x
+                                val dy = change.position.y - startPos.y
+
+                                if (dragAxis == 0) {
+                                    if (abs(dx) > viewConfiguration.touchSlop ||
+                                        abs(dy) > viewConfiguration.touchSlop
+                                    ) {
+                                        dragAxis = if (abs(dx) > abs(dy)) 1 else 2
+                                        consumed = true
+                                        if (dragAxis == 1) {
+                                            seekStartMs = player?.currentPosition ?: 0L
+                                            seekTargetMs = seekStartMs
+                                        } else {
+                                            volumeSide = startPos.x >= width / 2
+                                            startVolume =
+                                                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            startBrightness = currentBrightness(context, activity)
+                                        }
+                                    }
+                                }
+
+                                if (dragAxis == 1) {
+                                    if (durationMs > 0) {
+                                        val deltaMs = (dx / width * durationMs).toLong()
+                                        seekTargetMs = (seekStartMs + deltaMs)
+                                            .coerceIn(0L, durationMs)
+                                        val diff = (seekTargetMs - seekStartMs) / 1000
+                                        hudText = buildString {
+                                            append(formatTime(seekTargetMs))
+                                            append(" / ")
+                                            append(formatTime(durationMs))
+                                            if (diff != 0L) {
+                                                append("  ")
+                                                if (diff > 0) append("+") else append("-")
+                                                append(abs(diff))
+                                                append("s")
+                                            }
+                                        }
+                                    }
+                                } else if (dragAxis == 2) {
+                                    // 向上拖为增大：dy 为负时增加
+                                    val delta = -dy / height
+                                    if (volumeSide) {
+                                        val newVolume = (startVolume + delta * maxVolume)
+                                            .roundToInt()
+                                            .coerceIn(0, maxVolume)
+                                        runCatching {
+                                            audioManager.setStreamVolume(
+                                                AudioManager.STREAM_MUSIC, newVolume, 0,
+                                            )
+                                        }
+                                        val percent = if (maxVolume > 0) {
+                                            (newVolume * 100f / maxVolume).roundToInt()
+                                        } else 0
+                                        hudText = "音量 $percent%"
+                                    } else {
+                                        val newBrightness =
+                                            (startBrightness + delta).coerceIn(0.02f, 1f)
+                                        applyBrightness(activity, newBrightness)
+                                        hudText = "亮度 ${(newBrightness * 100).roundToInt()}%"
+                                    }
+                                }
+
+                                if (consumed) change.consume()
+                            }
+
+                            if (longPressActive) player?.setPlaybackSpeed(playbackSpeed)
+                        }
+                    },
+            )
+        }
+
+        // ── 外部播放器提示 ─────────────────────────────────────
+        externalNote?.let { note ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = Color.White,
+                        Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(40.dp),
                     )
-                }
-                Column(modifier = Modifier.weight(1f)) {
+                    Spacer(Modifier.height(Space.md))
                     Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        text = note,
+                        style = MaterialTheme.typography.bodyLarge,
                         color = Color.White,
-                        maxLines = 1,
                     )
-                    Text(
-                        text = buildString {
-                            episode?.name?.takeIf { it.isNotBlank() }?.let { append(it) }
-                            currentSource?.name?.takeIf { it.isNotBlank() }?.let {
-                                if (isNotEmpty()) append(" · ")
-                                append(it)
-                            }
-                            if (durationMs > 0) {
-                                if (isNotEmpty()) append(" · ")
-                                append(formatTime(positionMs)).append(" / ").append(formatTime(durationMs))
-                            }
-                            if (statusText.isNotEmpty()) append(" · ").append(statusText)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f),
-                        maxLines = 2,
-                    )
-                }
-                if (danmakuCues.isNotEmpty()) {
-                    IconButton(onClick = { danmakuOn = !danmakuOn }) {
-                        Icon(
-                            imageVector = if (danmakuOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
-                            contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
-                            tint = if (danmakuOn) CatClaw.colors.brand else Color.White.copy(alpha = 0.6f),
+                    Spacer(Modifier.height(Space.sm))
+                    TextButton(
+                        onClick = { selectPlayer(ThirdPartyPlayer.INTERNAL) },
+                    ) {
+                        Text(
+                            "切回内置播放器",
+                            color = CatClaw.colors.brand,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
-                }
-                IconButton(onClick = { showEpisodePicker = true }) {
-                    Icon(Icons.Default.VideoLibrary, contentDescription = "选集", tint = Color.White)
                 }
             }
         }
 
-        // 右下角选集入口：单手握持时比顶栏更好点
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = Space.lg, bottom = 96.dp)
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(Color.Black.copy(alpha = 0.5f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Radius.pill))
-                .clickable { showEpisodePicker = true }
-                .padding(horizontal = Space.md, vertical = Space.sm),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.VideoLibrary,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(5.dp))
+        // ── 顶部控制 ───────────────────────────────────────────
+        if (controlsVisible && !inPip) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent),
+                        )
+                    )
+                    .statusBarsPadding()
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .padding(horizontal = Space.xs, vertical = Space.xs),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            tint = Color.White,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = buildString {
+                                episode?.name?.takeIf { it.isNotBlank() }?.let { append(it) }
+                                currentSource?.name?.takeIf { it.isNotBlank() }?.let {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(it)
+                                }
+                                if (durationMs > 0) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(formatTime(positionMs)).append(" / ")
+                                        .append(formatTime(durationMs))
+                                }
+                                if (statusText.isNotEmpty()) append(" · ").append(statusText)
+                                if (playerType != ThirdPartyPlayer.INTERNAL) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(ThirdPartyPlayer.name(playerType))
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 2,
+                        )
+                    }
+                    if (danmakuCues.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                showDanmakuSettings = true
+                                showControls()
+                            },
+                            modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                        ) {
+                            Icon(
+                                Icons.Default.Tune,
+                                contentDescription = "弹幕设置",
+                                tint = Color.White,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                danmakuOn = !danmakuOn
+                                Prefs.setDanmaku(context, danmakuOn)
+                            },
+                            modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                        ) {
+                            Icon(
+                                imageVector = if (danmakuOn) Icons.Default.Subtitles
+                                else Icons.Default.SubtitlesOff,
+                                contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                                tint = if (danmakuOn) CatClaw.colors.brand
+                                else Color.White.copy(alpha = 0.6f),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            showPlayerDialog = true
+                            showControls()
+                        },
+                        modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "切换播放器，当前 ${ThirdPartyPlayer.name(playerType)}",
+                            tint = if (playerType != ThirdPartyPlayer.INTERNAL) CatClaw.colors.brand
+                            else Color.White,
+                        )
+                    }
+                    if (activity?.packageManager?.hasSystemFeature(
+                            PackageManager.FEATURE_PICTURE_IN_PICTURE
+                        ) == true
+                    ) {
+                        IconButton(
+                            onClick = { enterPip() },
+                            modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                        ) {
+                            Icon(
+                                Icons.Default.PictureInPictureAlt,
+                                contentDescription = "画中画",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            showSkipDialog = true
+                            showControls()
+                        },
+                        modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                    ) {
+                        Icon(
+                            Icons.Default.FastForward,
+                            contentDescription = "跳过片头片尾",
+                            tint = if (skipStartMs > 0 || skipEndMs > 0) CatClaw.colors.brand
+                            else Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = { showEpisodePicker = true },
+                        modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
+                    ) {
+                        Icon(
+                            Icons.Default.VideoLibrary,
+                            contentDescription = "选集",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── 底部控制 ───────────────────────────────────────────
+        if (controlsVisible && !inPip) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .padding(horizontal = Space.md, vertical = Space.sm),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = formatTime(if (scrubbing) scrubMs else positionMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                    Slider(
+                        value = (if (scrubbing) scrubMs else positionMs)
+                            .toFloat()
+                            .coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+                        onValueChange = {
+                            scrubbing = true
+                            scrubMs = it.toLong()
+                            showControls()
+                        },
+                        onValueChangeFinished = {
+                            scrubbing = false
+                            player?.seekTo(scrubMs)
+                            positionMs = scrubMs
+                        },
+                        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = Space.sm),
+                        colors = SliderDefaults.colors(
+                            thumbColor = CatClaw.colors.brand,
+                            activeTrackColor = CatClaw.colors.brand,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                        ),
+                    )
+                    Text(
+                        text = formatTime(durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { togglePlayPause() },
+                        modifier = Modifier
+                            .focusRequester(playFocus)
+                            .focusRing(RoundedCornerShape(Radius.pill)),
+                    ) {
+                        Icon(
+                            imageVector = if (playing) Icons.Default.Pause
+                            else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) "暂停" else "播放",
+                            tint = Color.White,
+                        )
+                    }
+                    ControlChip(
+                        icon = Icons.Default.Speed,
+                        text = formatSpeed(playbackSpeed),
+                        onClick = {
+                            showSpeedDialog = true
+                            showControls()
+                        },
+                    )
+                    ControlChip(
+                        icon = Icons.Default.AspectRatio,
+                        text = ResizeLabels[resizeIndex],
+                        onClick = {
+                            cycleResize()
+                            showControls()
+                        },
+                    )
+                    ControlChip(
+                        icon = Icons.Default.Audiotrack,
+                        text = if (externalSubtitleUri != null) "音轨/外挂字幕" else "音轨/字幕",
+                        highlighted = externalSubtitleUri != null,
+                        onClick = {
+                            showTrackDialog = true
+                            showControls()
+                        },
+                    )
+                    if (textTracks.isNotEmpty()) {
+                        ControlChip(
+                            icon = if (subtitlesEnabled) Icons.Default.Subtitles
+                            else Icons.Default.SubtitlesOff,
+                            text = if (subtitlesEnabled) "字幕开" else "字幕关",
+                            highlighted = subtitlesEnabled,
+                            onClick = { toggleSubtitles() },
+                        )
+                    }
+                    ControlChip(
+                        icon = Icons.Default.Subtitles,
+                        text = if (danmakuCues.isNotEmpty()) "弹幕 ${danmakuCues.size}" else "搜索弹幕",
+                        highlighted = danmakuCues.isNotEmpty() && danmakuOn,
+                        onClick = {
+                            showDanmakuSearch = true
+                            showControls()
+                        },
+                    )
+                    ControlChip(
+                        icon = Icons.Default.Cast,
+                        text = "投屏",
+                        onClick = {
+                            showCastDialog = true
+                            showControls()
+                        },
+                    )
+                }
+            }
+        }
+
+        // ── 手势提示 / 缓冲 ─────────────────────────────────────
+        hudText?.let { text ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(Radius.md))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = Space.lg, vertical = Space.md),
+            ) {
                 Text(
-                    text = "选集 ${episodeIndex + 1}/${currentSource?.episodes?.size ?: 0}",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = Color.White,
                 )
+            }
+        }
+
+        if (buffering && !resolving && error == null) {
+            Box(
+                modifier = Modifier.align(Alignment.Center),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
             }
         }
 
@@ -449,7 +1556,11 @@ fun PlayerScreen(
                             onClick = onBack,
                             shape = RoundedCornerShape(Radius.md),
                         ) {
-                            Text("返回", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "返回",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         }
                         if (sourceList.size > 1) {
                             androidx.compose.material3.OutlinedButton(
@@ -464,7 +1575,11 @@ fun PlayerScreen(
                                 },
                                 shape = RoundedCornerShape(Radius.md),
                             ) {
-                                Text("换线", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "换线",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
                             }
                         }
                     }
@@ -492,6 +1607,593 @@ fun PlayerScreen(
             onDismiss = { showEpisodePicker = false },
         )
     }
+
+    if (showSpeedDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpeedDialog = false },
+            containerColor = CatClaw.colors.surface,
+            title = { Text("播放倍速", color = CatClaw.colors.textPrimary) },
+            text = {
+                Column {
+                    SpeedOptions.forEach { speed ->
+                        DialogRow(
+                            label = formatSpeed(speed),
+                            selected = abs(playbackSpeed - speed) < 0.001f,
+                            onClick = { selectSpeed(speed) },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSpeedDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showPlayerDialog) {
+        val entries = ThirdPartyPlayer.options(context)
+        AlertDialog(
+            onDismissRequest = { showPlayerDialog = false },
+            containerColor = CatClaw.colors.surface,
+            title = { Text("选择播放器", color = CatClaw.colors.textPrimary) },
+            text = {
+                Column {
+                    entries.forEach { entry ->
+                        DialogRow(
+                            label = when {
+                                entry.installed -> entry.name
+                                entry.type == ThirdPartyPlayer.REMOTE -> "远程TVBox（未设置）"
+                                else -> "${entry.name}（未安装）"
+                            },
+                            selected = entry.type == playerType,
+                            onClick = {
+                                if (entry.installed) selectPlayer(entry.type)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "解码方式（内置播放器）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    DialogRow(
+                        label = "硬解（优先硬件解码器）",
+                        selected = !softwareDecode,
+                        onClick = { selectDecode(false) },
+                    )
+                    DialogRow(
+                        label = "软解（兼容优先，发热更高）",
+                        selected = softwareDecode,
+                        onClick = { selectDecode(true) },
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "内置播放器支持弹幕、倍速与外挂字幕；外部播放器的进度由对方应用管理。远程TVBox 需先在设置里配置设备。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPlayerDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showTrackDialog) {
+        AlertDialog(
+            onDismissRequest = { showTrackDialog = false },
+            containerColor = CatClaw.colors.surface,
+            title = { Text("音轨与字幕", color = CatClaw.colors.textPrimary) },
+            text = {
+                Column {
+                    if (audioTracks.isNotEmpty()) {
+                        Text(
+                            text = "音轨",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CatClaw.colors.textTertiary,
+                        )
+                        audioTracks.forEach { option ->
+                            DialogRow(
+                                label = option.label,
+                                selected = option.selected,
+                                onClick = { selectAudio(option) },
+                            )
+                        }
+                    }
+                    if (textTracks.isNotEmpty()) {
+                        Spacer(Modifier.height(Space.sm))
+                        Text(
+                            text = "字幕",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CatClaw.colors.textTertiary,
+                        )
+                        DialogRow(
+                            label = "关闭字幕",
+                            selected = !subtitlesEnabled,
+                            onClick = { disableSubtitles() },
+                        )
+                        textTracks.forEach { option ->
+                            DialogRow(
+                                label = option.label,
+                                selected = option.selected && subtitlesEnabled,
+                                onClick = { selectText(option) },
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "当前视频没有内嵌字幕轨",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatClaw.colors.textSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "字幕延迟",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatClaw.colors.textPrimary,
+                            )
+                            Text(
+                                text = if (subtitleDelayMs == 0) {
+                                    "与视频同步"
+                                } else {
+                                    String.format("%+.1f 秒（正数延后）", subtitleDelayMs / 1000f)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        TextButton(onClick = { adjustSubtitleDelay(-500) }) {
+                            Text("−0.5s", color = CatClaw.colors.textPrimary)
+                        }
+                        TextButton(onClick = { adjustSubtitleDelay(500) }) {
+                            Text("+0.5s", color = CatClaw.colors.textPrimary)
+                        }
+                        if (subtitleDelayMs != 0) {
+                            TextButton(onClick = { adjustSubtitleDelay(-subtitleDelayMs) }) {
+                                Text("归零", color = CatClaw.colors.brand)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "字幕大小",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatClaw.colors.textPrimary,
+                            )
+                            Text(
+                                text = "${(subtitleScale * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        TextButton(onClick = { adjustSubtitleScale(-0.1f) }) {
+                            Text("−10%", color = CatClaw.colors.textPrimary)
+                        }
+                        TextButton(onClick = { adjustSubtitleScale(0.1f) }) {
+                            Text("+10%", color = CatClaw.colors.textPrimary)
+                        }
+                        if (abs(subtitleScale - 1f) > 0.001f) {
+                            TextButton(onClick = { adjustSubtitleScale(1f - subtitleScale) }) {
+                                Text("默认", color = CatClaw.colors.brand)
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "字幕位置",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatClaw.colors.textPrimary,
+                            )
+                            Text(
+                                text = "${(subtitlePosition * 100).roundToInt()}%（越大越靠上）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        TextButton(onClick = { adjustSubtitlePosition(0.05f) }) {
+                            Text("上移", color = CatClaw.colors.textPrimary)
+                        }
+                        TextButton(onClick = { adjustSubtitlePosition(-0.05f) }) {
+                            Text("下移", color = CatClaw.colors.textPrimary)
+                        }
+                        if (subtitlePosition > 0f) {
+                            TextButton(onClick = { adjustSubtitlePosition(-subtitlePosition) }) {
+                                Text("复位", color = CatClaw.colors.brand)
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "字幕样式",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatClaw.colors.textPrimary,
+                            )
+                            Text(
+                                text = if (subtitleStyle == 1) "高亮（黄字黑边）" else "经典（白字黑边）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        TextButton(onClick = { selectSubtitleStyle(0) }) {
+                            Text(
+                                "经典",
+                                color = if (subtitleStyle == 0) CatClaw.colors.brand
+                                else CatClaw.colors.textPrimary,
+                            )
+                        }
+                        TextButton(onClick = { selectSubtitleStyle(1) }) {
+                            Text(
+                                "高亮",
+                                color = if (subtitleStyle == 1) CatClaw.colors.brand
+                                else CatClaw.colors.textPrimary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "外挂字幕",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    DialogRow(
+                        label = externalSubtitleUri
+                            ?.let { "已加载：${subtitleFileName(it)}" }
+                            ?: "选择本地字幕文件（srt / ass / vtt）",
+                        selected = false,
+                        onClick = { subtitlePicker.launch(arrayOf("*/*")) },
+                    )
+                    if (externalSubtitleUri != null) {
+                        DialogRow(
+                            label = "移除当前外挂字幕",
+                            selected = false,
+                            onClick = {
+                                val pos = player?.currentPosition ?: 0L
+                                if (pos > 0) pendingSeekMs = pos
+                                externalSubtitleUri = null
+                                Prefs.setSubtitleUri(context, videoKey, null)
+                            },
+                        )
+                    }
+                    DialogRow(
+                        label = "搜索在线字幕（assrt）",
+                        selected = false,
+                        onClick = {
+                            showTrackDialog = false
+                            showSubtitleSearch = true
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrackDialog = false }) {
+                    Text("完成", color = CatClaw.colors.brand)
+                }
+            },
+        )
+    }
+
+    if (showSkipDialog) {
+        val canSetStart = durationMs > 0 && positionMs < durationMs / 2
+        val canSetEnd = durationMs > 0 && positionMs > durationMs / 2
+        AlertDialog(
+            onDismissRequest = { showSkipDialog = false },
+            containerColor = CatClaw.colors.surface,
+            title = { Text("跳过片头片尾", color = CatClaw.colors.textPrimary) },
+            text = {
+                Column {
+                    Text(
+                        text = "当前 ${formatTime(positionMs)} / ${formatTime(durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "片头",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (skipStartMs > 0) "起播跳过 ${formatTime(skipStartMs.toLong())}"
+                            else "未设置",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CatClaw.colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { markSkipStart() },
+                            enabled = canSetStart,
+                        ) {
+                            Text(
+                                "设为当前",
+                                color = if (canSetStart) CatClaw.colors.brand
+                                else CatClaw.colors.textTertiary,
+                            )
+                        }
+                        if (skipStartMs > 0) {
+                            TextButton(onClick = { clearSkipStart() }) {
+                                Text("清除", color = CatClaw.colors.textSecondary)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = "片尾",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (skipEndMs > 0) "剩余 ${formatTime(skipEndMs.toLong())} 自动下一集"
+                            else "未设置",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CatClaw.colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { markSkipEnd() },
+                            enabled = canSetEnd,
+                        ) {
+                            Text(
+                                "设为当前",
+                                color = if (canSetEnd) CatClaw.colors.brand
+                                else CatClaw.colors.textTertiary,
+                            )
+                        }
+                        if (skipEndMs > 0) {
+                            TextButton(onClick = { clearSkipEnd() }) {
+                                Text("清除", color = CatClaw.colors.textSecondary)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "片头在每次起播 / 换集时生效；片尾在剩余时间不足时自动切换下一集。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSkipDialog = false }) {
+                    Text("完成", color = CatClaw.colors.brand)
+                }
+            },
+        )
+    }
+
+    if (showSubtitleSearch) {
+        SubtitleSearchDialog(
+            title = item.title,
+            preferName = episode?.name ?: item.title,
+            onDismiss = { showSubtitleSearch = false },
+            onPick = { uri, _ ->
+                val pos = player?.currentPosition ?: 0L
+                if (pos > 0) pendingSeekMs = pos
+                externalSubtitleUri = uri
+                Prefs.setSubtitleUri(context, videoKey, uri)
+                showSubtitleSearch = false
+            },
+        )
+    }
+
+    if (showDanmakuSearch) {
+        DanmakuSearchDialog(
+            context = context,
+            title = item.title,
+            episode = danmakuEpisode(),
+            configTemplate = container.danmakuTemplate,
+            onDismiss = { showDanmakuSearch = false },
+            onPick = { content ->
+                scope.launch {
+                    val cues = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { DanmakuSource.parseAny(content) }.getOrDefault(emptyList())
+                    }
+                    if (cues.isNotEmpty()) {
+                        danmakuCues = cues
+                        danmakuOn = true
+                        Prefs.setDanmaku(context, true)
+                        statusText = "弹幕 ${cues.size} 条"
+                    }
+                    showDanmakuSearch = false
+                }
+            },
+        )
+    }
+
+    if (showDanmakuSettings) {
+        DanmakuSettingsDialog(
+            context = context,
+            onDismiss = { showDanmakuSettings = false },
+            onChange = { reloadDanmakuStyle() },
+        )
+    }
+
+    if (showCastDialog) {
+        DlnaCastDialog(
+            onSelect = { castTo(it) },
+            onDismiss = { showCastDialog = false },
+        )
+    }
+}
+
+/** 底部控制条上的胶囊按钮。 */
+@Composable
+private fun ControlChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(Color.Black.copy(alpha = 0.42f))
+            .border(
+                1.dp,
+                if (highlighted) CatClaw.colors.brand.copy(alpha = 0.8f)
+                else Color.White.copy(alpha = 0.18f),
+                RoundedCornerShape(Radius.pill),
+            )
+            .focusRing(RoundedCornerShape(Radius.pill))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (highlighted) CatClaw.colors.brand else Color.White,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+        )
+    }
+}
+
+/** 倍速 / 音轨弹窗里的一行。 */
+@Composable
+private fun DialogRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRing(RoundedCornerShape(Radius.sm), scaleOnFocus = false)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) CatClaw.colors.brand else CatClaw.colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = null,
+                tint = CatClaw.colors.brand,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 应用字幕样式：字号倍率 + 底部留白 + 配色。
+ *
+ * <p>ExoPlayer 默认字幕字号比例是 0.0533（`SubtitleView.DEFAULT_TEXT_SIZE_FRACTION`），
+ * 这里按倍率缩放；底部留白用 [PlayerView] 字幕视图的 fractional padding；
+ * 样式对齐 TVBox 的字幕样式一（白字黑边）与样式二（黄字黑边）。</p>
+ */
+internal fun applySubtitleStyle(
+    view: PlayerView?,
+    scale: Float,
+    position: Float,
+    style: Int = 0,
+) {
+    val subtitleView = view?.subtitleView ?: return
+    runCatching {
+        subtitleView.setFractionalTextSize(0.0533f * scale.coerceIn(0.5f, 2.5f))
+        subtitleView.setBottomPaddingFraction(position.coerceIn(0f, 0.8f))
+        val fg = if (style == 1) android.graphics.Color.YELLOW else android.graphics.Color.WHITE
+        subtitleView.setStyle(
+            androidx.media3.ui.CaptionStyleCompat(
+                fg,
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,
+                null,
+            )
+        )
+    }
+}
+
+/** 从 Tracks 里提取某一类型的可选项。 */
+private fun collectTracks(tracks: Tracks, type: Int, prefix: String): List<TrackOption> {
+    val out = mutableListOf<TrackOption>()
+    var groupOrdinal = 0
+    tracks.groups.forEach { group ->
+        if (group.type != type) return@forEach
+        for (i in 0 until group.length) {
+            val format = group.getTrackFormat(i)
+            val label = format.label?.takeIf { it.isNotBlank() }
+                ?: format.language?.takeIf { it.isNotBlank() }
+                ?: "$prefix ${out.size + 1}"
+            out.add(
+                TrackOption(
+                    group = group,
+                    index = i,
+                    label = label,
+                    selected = group.isTrackSelected(i),
+                    groupOrdinal = groupOrdinal,
+                )
+            )
+        }
+        groupOrdinal++
+    }
+    return out
+}
+
+private fun formatSpeed(speed: Float): String {
+    val value = if (abs(speed - speed.roundToInt()) < 0.01f) {
+        speed.roundToInt().toString()
+    } else {
+        "%.2f".format(speed).trimEnd('0').trimEnd('.')
+    }
+    return "${value}x"
+}
+
+/** 取窗口当前亮度；跟随系统时按系统亮度估算一个起点。 */
+private fun currentBrightness(context: Context, activity: Activity?): Float {
+    val windowValue = activity?.window?.attributes?.screenBrightness ?: -1f
+    if (windowValue >= 0f) return windowValue
+    val system = runCatching {
+        Settings.System.getInt(
+            context.contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS,
+            128,
+        )
+    }.getOrDefault(128)
+    return (system / 255f).coerceIn(0.02f, 1f)
+}
+
+private fun applyBrightness(activity: Activity?, value: Float) {
+    val act = activity ?: return
+    val attrs = act.window.attributes
+    attrs.screenBrightness = value.coerceIn(0.02f, 1f)
+    act.window.attributes = attrs
+}
+
+/** 从 ContextWrapper 链上找 Activity（PlayerScreen 拿到的是 Context）。 */
+private fun Context.findActivity(): Activity? {
+    var ctx: Context = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 /**
@@ -501,8 +2203,15 @@ fun PlayerScreen(
  * 会让 CDN 返回 400）；HLS 按「内容」而非路径后缀判定（`/proxy?do=m3u8&url=`
  * 的后缀在 query 里，DefaultMediaSourceFactory 推不出来）。</p>
  */
-private fun buildPlayer(req: PlayRequest): ExoPlayer {
+private fun buildPlayer(
+    req: PlayRequest,
+    subtitleUri: String? = null,
+    softwareDecode: Boolean = false,
+): ExoPlayer {
     val appContext = com.catclaw.video.CatClawApp.context()
+
+    // 每次建播放器同步一次字幕延迟（设置里持久化的值）
+    SubtitleDelay.load(appContext)
 
     val headers = LinkedHashMap(req.headers)
     val hasUa = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
@@ -520,19 +2229,115 @@ private fun buildPlayer(req: PlayRequest): ExoPlayer {
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
 
+    // 本地视频（content:// / file://）走 DefaultDataSource，网络地址仍由 httpFactory 处理
+    val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
+
     val player = ExoPlayer.Builder(appContext)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+        .setRenderersFactory(
+            SubtitleDelay.RenderersFactory(appContext).apply {
+                setEnableDecoderFallback(true)
+                // TVBox 的「软解」开关：优先 c2.android / OMX.google 等软件解码器
+                if (softwareDecode) {
+                    setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+                }
+            }
+        )
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
         .build()
 
-    val mediaSource: MediaSource = if (inferIsHls(req.url)) {
-        HlsMediaSource.Factory(httpFactory).createMediaSource(MediaItem.fromUri(req.url))
+    val mediaItem = MediaItem.Builder().setUri(req.url).build()
+    val baseSource: MediaSource = if (inferIsHls(req.url)) {
+        HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
     } else {
-        ProgressiveMediaSource.Factory(httpFactory).createMediaSource(MediaItem.fromUri(req.url))
+        ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+    }
+    // 外挂字幕必须自己合并：DefaultMediaSourceFactory 才会处理 SubtitleConfiguration，
+    // 这里直接 new 的 Hls/Progressive 源不会，字幕轨会静默丢失。
+    val subtitle = subtitleConfiguration(appContext, subtitleUri)
+    val mediaSource = if (subtitle != null) {
+        MergingMediaSource(
+            baseSource,
+            SingleSampleMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(subtitle, C.TIME_UNSET),
+        )
+    } else {
+        baseSource
     }
     player.setMediaSource(mediaSource)
     player.prepare()
     return player
 }
+
+/**
+ * 创建播放器 View（TVBox PLAY_RENDER）：TextureView 兼容性好，SurfaceView 性能优先。
+ * Media3 的 surface_type 只能在 inflate 时指定，所以用两份布局。
+ */
+internal fun createPlayerView(context: Context): PlayerView {
+    val layout = if (Prefs.renderTexture(context)) {
+        R.layout.view_player_texture
+    } else {
+        R.layout.view_player_surface
+    }
+    return LayoutInflater.from(context).inflate(layout, null, false) as PlayerView
+}
+
+/** 外挂字幕配置；URI 归一化 + 按真实文件名判定 MIME。 */
+private fun subtitleConfiguration(
+    context: Context,
+    subtitleUri: String?,
+): MediaItem.SubtitleConfiguration? {
+    if (subtitleUri.isNullOrBlank()) return null
+    return runCatching {
+        val uri = normalizeSubtitleUri(Uri.parse(subtitleUri))
+        val mime = subtitleMime(context, uri)
+        MediaItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mime)
+            .setLanguage("zh")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+    }.getOrNull()
+}
+
+/** SAF 部分选择器返回 `raw:/storage/...`，ExoPlayer 只认 file/content，需要归一化。 */
+private fun normalizeSubtitleUri(uri: Uri): Uri {
+    if (uri.scheme.equals("raw", ignoreCase = true)) {
+        val path = uri.schemeSpecificPart ?: return uri
+        return Uri.fromFile(File(path))
+    }
+    return uri
+}
+
+private fun subtitleMime(context: Context, uri: Uri): String {
+    // content:// 的 lastPathSegment 常是文档 ID（如 msf:1000085150），没有扩展名，
+    // 需要问 ContentResolver 要真实文件名，否则 VTT/ASS 会被当成 SRT 解析。
+    val name = runCatching {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()
+        ?: uri.lastPathSegment
+        ?: uri.toString()
+    val lower = name.lowercase()
+    return when {
+        lower.endsWith(".ass") || lower.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+        lower.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+        lower.endsWith(".ttml") || lower.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+        else -> MimeTypes.APPLICATION_SUBRIP
+    }
+}
+
+private fun subtitleFileName(uri: String): String =
+    runCatching { Uri.decode(Uri.parse(uri).lastPathSegment.orEmpty()) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: "外挂字幕"
 
 /** HLS 判定：URL 任意位置出现 m3u8（含 query 里的 do=m3u8）。 */
 private fun inferIsHls(url: String): Boolean {

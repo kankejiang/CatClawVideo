@@ -158,6 +158,7 @@ private fun SitePickerRow(site: VodSite, selected: Boolean, onClick: () -> Unit)
         modifier = Modifier
             .fillMaxWidth()
             .clip(CatClawShape.card)
+            .focusRing(CatClawShape.card, scaleOnFocus = false)
             .clickable(enabled = site.playable, onClick = onClick)
             .padding(horizontal = Space.md, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -276,6 +277,7 @@ fun EpisodePickerSheet(
                                     if (active) CatClaw.colors.brand else CatClaw.colors.hairline,
                                     RoundedCornerShape(Radius.sm),
                                 )
+                                .focusRing(RoundedCornerShape(Radius.sm))
                                 .clickable { onPick(currentSource, index) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -464,6 +466,7 @@ fun LinePickerSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(CatClawShape.card)
+                            .focusRing(CatClawShape.card, scaleOnFocus = false)
                             .clickable { onPick(index) }
                             .padding(horizontal = Space.md, vertical = Space.md),
                         verticalAlignment = Alignment.CenterVertically,

@@ -1,17 +1,25 @@
 package com.catclaw.video
 
+import android.content.res.Configuration
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.catclaw.video.ui.CatClawNavHost
 import com.catclaw.video.ui.theme.CatClawTheme
+import com.catclaw.video.ui.theme.ThemeState
 
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 恢复上次选择的主题色（设置页可改）
+        ThemeState.init(this)
         // 命令行自检
         //   订阅链路：--es selftest <订阅地址>
         //   批量扫描：--es sub <订阅地址>
@@ -30,6 +38,11 @@ class MainActivity : ComponentActivity() {
             SelfTest.runSpider(jarUrl, csp, intent?.getStringExtra("ext"))
         }
         intent?.getStringExtra("selftest")?.takeIf { it.isNotBlank() }?.let { SelfTest.run(it) }
+        intent?.getStringExtra("jsspider")?.takeIf { it.isNotBlank() }?.let { SelfTest.runJsSpider(it) }
+        intent?.getStringExtra("subtitle")?.takeIf { it.isNotBlank() }?.let { SelfTest.runSubtitleSearch(it) }
+        intent?.getStringExtra("danmaku")?.takeIf { it.isNotBlank() }?.let { name ->
+            SelfTest.runDanmakuSearch(name, intent?.getStringExtra("episode").orEmpty())
+        }
         setContent {
             CatClawTheme {
                 CatClawNavHost()
@@ -46,6 +59,11 @@ class MainActivity : ComponentActivity() {
             com.github.catvod.crawler.SpiderApi.setCurrentActivity(this)
         } catch (_: Throwable) {
         }
+        // 加固包还会反射 AppManager.currentActivity() 弹网盘配置/扫码浮层
+        try {
+            com.github.tvbox.osc.util.AppManager.getInstance().addActivity(this)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onPause() {
@@ -56,6 +74,62 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         CurrentActivityHolder.set(null)
+        try {
+            com.github.tvbox.osc.util.AppManager.getInstance().finishActivity(this)
+        } catch (_: Throwable) {
+        }
         super.onDestroy()
     }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+    }
+
+    /**
+     * 电视遥控器 CH+ / CH- 切台。
+     *
+     * <p>这些键经常被 PlayerView 的控制器吃掉，所以放在 Activity 层统一拦；
+     * 只有直播页注册了回调时才消费，其它页面保持系统默认行为。</p>
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            // 直播页优先：数字键换台、方向键切台/切源、确定键呼出频道列表
+            if (TvKeyRouter.onLiveKey?.invoke(event.keyCode) == true) {
+                return true
+            }
+            val delta = when (event.keyCode) {
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> 1
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> -1
+                else -> 0
+            }
+            if (delta != 0 && TvKeyRouter.onChannelSwitch?.invoke(delta) == true) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    companion object {
+        /** 画中画状态：播放页据此隐藏自绘控制层（Compose 状态，切换即重组）。 */
+        var inPip by mutableStateOf(false)
+            private set
+    }
+}
+
+/** 直播页与 Activity 之间的遥控器切台通道。 */
+object TvKeyRouter {
+    /** 返回 true 表示已消费该按键。 */
+    @Volatile
+    var onChannelSwitch: ((Int) -> Boolean)? = null
+
+    /**
+     * 直播页的原始按键通道（数字键 / 方向键 / 确定键）。
+     * 返回 true 表示已消费；弹窗打开时返回 false，把按键交还给 Compose 焦点系统。
+     */
+    @Volatile
+    var onLiveKey: ((Int) -> Boolean)? = null
 }

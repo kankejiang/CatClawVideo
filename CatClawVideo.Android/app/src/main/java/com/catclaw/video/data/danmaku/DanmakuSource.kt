@@ -87,6 +87,16 @@ object DanmakuSource {
         }
     }
 
+    /** 解析任意弹幕内容：bilibili XML 或弹弹play JSON。 */
+    fun parseAny(text: String): List<Cue> {
+        val body = text.trim()
+        return when {
+            body.startsWith("<") -> parseXml(body)
+            body.startsWith("{") -> parseDandanplayJson(body)
+            else -> emptyList()
+        }
+    }
+
     /** 从响应里提取第一个 http(s) 地址（纯文本、JSON 的 url 字段都能命中）。 */
     private fun extractUrl(body: String): String? =
         Regex("""https?://[^\s"'<>\\]+""").find(body)?.value
@@ -132,7 +142,11 @@ object DanmakuSource {
         try {
             val root = com.google.gson.JsonParser.parseString(json)
             if (!root.isJsonObject) return emptyList()
-            val comments = root.asJsonObject.get("comments") ?: return emptyList()
+            val obj = root.asJsonObject
+            // 弹弹play 用 comments；部分镜像 / 自建接口放在 data 里
+            val comments = obj.get("comments")
+                ?: obj.get("data")?.takeIf { it.isJsonArray }
+                ?: return emptyList()
             if (!comments.isJsonArray) return emptyList()
             for (el in comments.asJsonArray) {
                 if (!el.isJsonObject) continue

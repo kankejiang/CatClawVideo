@@ -15,6 +15,23 @@
 > ⚠️ 本 keystore 是**猫爪影视专用**，与猫爪音乐的 `catclaw.keystore` 是**两个不同的密钥**
 > （两者文件名相同、密码相同，但证书指纹不同）。两者签名不通用，勿互相覆盖。
 
+## 原生安卓版（CatClawVideo.Android）独立密钥
+
+原生 Kotlin 版包名 `com.catclaw.video.kt`，使用**独立密钥**，不与 MAUI 版共用：
+
+| 项目 | 值 |
+|------|-----|
+| 文件 | `catclaw-kt.keystore`（项目根目录） |
+| 格式 | PKCS12，2048-bit RSA（SHA384withRSA 自签名） |
+| 别名 (alias) | `catclaw-kt` |
+| 密码 | `catclaw123`（storepass = keypass） |
+| 主题 | `CN=CatClawVideo KT, OU=CatClaw, O=CatClaw, C=CN` |
+| SHA256 | `F7:D6:16:A6:E9:9C:09:44:A3:EC:E7:E2:AD:01:7A:01:3D:AF:FF:3D:12:8D:22:15:03:AC:7F:86:EF:90:E6:34` |
+| 有效期 | 2026-11-28 起 10000 天 |
+
+`CatClawVideo.Android/keystore.properties`（已 gitignore）指向该密钥，
+`./gradlew :app:assembleRelease` 直接输出已签名包。
+
 ## Release 编译命令（出签名包）
 
 ```bash

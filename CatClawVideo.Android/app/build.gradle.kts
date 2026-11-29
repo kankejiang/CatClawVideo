@@ -101,6 +101,18 @@ dependencies {
     // 爬虫桩引用的 org.json（Android 内置的是精简实现，这里用标准 org.json）
     implementation("org.json:json:20240303")
 
+    // Guard 系爬虫的扫码登录直接引用 com.google.zxing.* 生成二维码
+    implementation("com.google.zxing:core:3.5.3")
+
+    // QuickJS 脚本爬虫（对齐 TVBox 的 js 源）
+    implementation("wang.harlon.quickjs:wrapper-android:2.1.0")
+    implementation("wang.harlon.quickjs:wrapper-java:2.1.0")
+    implementation("org.jsoup:jsoup:1.18.3")
+    // assrt 字幕包可能是 rar，需要本地解包后交给播放器
+    implementation("com.github.junrar:junrar:7.5.5")
+    // 局域网推送页（手机扫码打开）
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+
     // 本地 jar：okhttp3/okio（Spider.client() 用）、thunder（迅雷 SDK 的 Java 层）
     implementation(fileTree("libs") { include("*.jar") })
 

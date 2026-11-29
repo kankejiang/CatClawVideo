@@ -1,5 +1,6 @@
 package com.catclaw.video.data.subscription
 
+import com.catclaw.video.data.model.ParseRule
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodSite
 import com.google.gson.JsonElement
@@ -35,6 +36,14 @@ object TvBoxConfigParser {
             val globalSpider: String? = null,
             /** 订阅顶层 `danmaku`：弹幕搜索接口模板（含 {name}/{episode} 占位符）。 */
             val danmakuUrl: String? = null,
+            /** 订阅顶层 `lives`：直播源地址（M3U / TVBox 直播 txt），自动同步到直播页。 */
+            val liveUrls: List<String> = emptyList(),
+            /** 直播 EPG 模板：支持 `{name}` / `{date}` 占位符，或直接是 XMLTV 地址。 */
+            val epgUrls: List<String> = emptyList(),
+            /** 首页壁纸（直接图片地址）。 */
+            val wallpaper: String? = null,
+            /** 订阅顶层 `parses` / `parse`：解析接口规则（TVBox SuperParse）。 */
+            val parseRules: List<ParseRule> = emptyList(),
         ) : LoadResult()
         /** 是多仓索引：需要先选一条线，再递归加载那条线。 */
         data class Lines(val lines: List<SubscriptionLine>, val resolvedFrom: String) : LoadResult()
@@ -91,7 +100,131 @@ object TvBoxConfigParser {
             // 弹幕模板：TVBox 的 ApiConfig.danmaku，形如
             // http://host/danmu?name={name}&episode={episode}
             danmakuUrl = obj.str("danmaku").takeIf { it.isNotEmpty() },
+            liveUrls = readLiveUrls(obj, baseUrl),
+            epgUrls = readEpgUrls(obj, baseUrl),
+            wallpaper = obj.str("wallpaper")
+                .takeIf { it.isNotBlank() }
+                ?.let { fixRelative(it, baseUrl) ?: it },
+            parseRules = readParseRules(obj, baseUrl),
         )
+    }
+
+    /**
+     * 读取订阅里的直播源地址。
+     *
+     * <p>TVBox 的 `lives` 有两种常见写法：对象数组
+     * `[{"name":"x","url":"http://...","type":0}]`，或直接一个字符串地址。
+     * 相对路径按订阅目录解析；只收 http(s)，并把去重后的顺序保留下来。</p>
+     */
+    private fun readLiveUrls(obj: JsonObject, baseUrl: String): List<String> {
+        val el = obj.get("lives") ?: obj.get("live") ?: return emptyList()
+        val out = mutableListOf<String>()
+
+        fun add(raw: String) {
+            val value = raw.trim()
+            if (value.isEmpty()) return
+            val fixed = fixRelative(value, baseUrl) ?: value
+            if (fixed.startsWith("http", ignoreCase = true) && fixed !in out) out.add(fixed)
+        }
+
+        when {
+            el.isJsonArray -> el.asJsonArray.forEach { item ->
+                when {
+                    item.isJsonPrimitive -> add(item.asString)
+                    item.isJsonObject -> {
+                        val o = item.asJsonObject
+                        val url = o.str("url").ifEmpty { o.str("api") }
+                        if (url.isNotEmpty()) add(url)
+                    }
+                }
+            }
+            el.isJsonPrimitive -> add(el.asString)
+        }
+        return out
+    }
+
+    /**
+     * 读取 EPG 模板。
+     *
+     * <p>TVBox 两种常见写法：顶层 `"epg": "http://…/{name}/{date}"`，
+     * 或直播源对象里 `{"name":"直播","url":"…","epg":"…"}`。
+     * 支持字符串、数组和 `#` 分隔的多地址。</p>
+     */
+    private fun readEpgUrls(obj: JsonObject, baseUrl: String): List<String> {
+        val out = mutableListOf<String>()
+
+        fun add(raw: String) {
+            raw.split('#').forEach { part ->
+                val value = part.trim()
+                if (value.isEmpty()) return@forEach
+                val fixed = fixRelative(value, baseUrl) ?: value
+                if (fixed !in out) out.add(fixed)
+            }
+        }
+
+        fun read(el: JsonElement?) {
+            when {
+                el == null -> Unit
+                el.isJsonPrimitive -> add(el.asString)
+                el.isJsonArray -> el.asJsonArray.forEach { read(it) }
+                el.isJsonObject -> add(el.asJsonObject.str("epg"))
+            }
+        }
+
+        read(obj.get("epg"))
+        val lives = obj.get("lives") ?: obj.get("live")
+        if (lives?.isJsonArray == true) lives.asJsonArray.forEach { read(it) }
+        return out
+    }
+
+    /**
+     * 读取订阅顶层解析规则。
+     *
+     * <p>TVBox 新版字段名是 `parses`，旧配置里也有 `parse`，两个都认。
+     * `ext` 里的 `flag` 决定规则适用的线路，`header` 是调用解析接口要带的请求头
+     * （原版把这些塞进 `cat_ext` 再在客户端还原，这里直接读出来）。</p>
+     */
+    private fun readParseRules(obj: JsonObject, baseUrl: String): List<ParseRule> {
+        val arr = obj.get("parses")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: obj.get("parse")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: return emptyList()
+
+        val out = mutableListOf<ParseRule>()
+        for (el in arr) {
+            if (!el.isJsonObject) continue
+            val o = el.asJsonObject
+            val name = o.str("name").ifBlank { "解析${out.size + 1}" }
+            val type = o.intOrNull("type") ?: 0
+            val rawUrl = o.str("url")
+            if (rawUrl.isBlank()) continue
+            val url = fixRelative(rawUrl, baseUrl) ?: rawUrl
+            val extEl = o.get("ext")
+            val ext = when {
+                extEl == null || extEl.isJsonNull -> ""
+                extEl.isJsonPrimitive -> extEl.asString
+                else -> extEl.toString()
+            }
+
+            var flags = emptyList<String>()
+            var header = emptyMap<String, String>()
+            if (ext.isNotBlank()) {
+                runCatching {
+                    val eo = JsonParser.parseString(ext)
+                    if (eo.isJsonObject) {
+                        val e = eo.asJsonObject
+                        flags = readStringList(e, "flag")
+                        val h = e.get("header")
+                        if (h != null && h.isJsonObject) {
+                            header = h.asJsonObject.entrySet().associate { (k, v) ->
+                                k to if (v.isJsonPrimitive) v.asString else v.toString()
+                            }
+                        }
+                    }
+                }
+            }
+            out.add(ParseRule(name, type, url, ext, flags, header))
+        }
+        return out
     }
 
     /** 读顶层字符串数组字段（如 `flags`）。 */
@@ -178,6 +311,8 @@ object TvBoxConfigParser {
             val ownJar = s.get("jar")?.takeIf { it.isJsonPrimitive }?.asString
             val jar = ownJar?.takeIf { it.isNotBlank() } ?: globalSpider
             val timeout = s.intOrNull("timeout")
+            // TVBox SourceBean.playerType：站点强制播放器（10 MX / 11 Reex / 12 Kodi / 14 VLC）
+            val playerType = s.intOrNull("playerType") ?: -1
 
             val spiderKind = classifySpiderKind(type, api, jar)
             // 「可用」= 宿主当前有对应实现：
@@ -194,6 +329,13 @@ object TvBoxConfigParser {
                 spiderKind == SpiderKind.JAR &&
                     api.startsWith("csp_", ignoreCase = true) &&
                     !jarPath.isNullOrEmpty() -> true
+
+                // JS 脚本源：api 或 spider 包是 .js，宿主已内置 QuickJS 运行时
+                spiderKind == SpiderKind.SCRIPT &&
+                    (api.endsWith(".js", ignoreCase = true) ||
+                        api.contains(".js?", ignoreCase = true) ||
+                        jarPath?.endsWith(".js", ignoreCase = true) == true ||
+                        jarPath?.contains(".js?", ignoreCase = true) == true) -> true
 
                 else -> false
             }
@@ -213,6 +355,7 @@ object TvBoxConfigParser {
                     spiderKind = spiderKind,
                     timeoutSeconds = timeout,
                     declaredSearch = searchable,
+                    playerType = playerType,
                     statusNote = if (supported) null else unsupportedNote(type, api, spiderKind, jarPath),
                 )
             )
@@ -226,18 +369,24 @@ object TvBoxConfigParser {
      */
     private fun classifySpiderKind(type: Int, api: String, spiderPkg: String?): SpiderKind {
         if (type != 3) return SpiderKind.NONE
-        if (api.startsWith("csp_", ignoreCase = true)) {
-            // spider 包是 .js 文件时 csp_ 站点走 JS 引擎而非 dex
-            // （格式 "url;md5;hash"，取 URL 段并剥掉 ?query 再判扩展名）
-            val pkgPath = spiderPkg?.substringBefore(';')?.substringBefore('?')
-            if (!pkgPath.isNullOrEmpty() &&
-                (pkgPath.endsWith(".js", ignoreCase = true) || pkgPath.endsWith(".drpy", ignoreCase = true))
-            ) {
-                return SpiderKind.SCRIPT
-            }
-            return SpiderKind.JAR
+        val pkgPath = spiderPkg?.substringBefore(';')?.substringBefore('?')
+        val pkgIsJs = !pkgPath.isNullOrEmpty() &&
+            (pkgPath.endsWith(".js", ignoreCase = true) ||
+                pkgPath.endsWith(".drpy", ignoreCase = true))
+
+        // TVBox getCSP：api 本身是 .js 时直接走 JS 引擎
+        if (api.endsWith(".js", ignoreCase = true) ||
+            api.contains(".js?", ignoreCase = true)
+        ) {
+            return SpiderKind.SCRIPT
         }
-        if (api.startsWith("http", ignoreCase = true)) return SpiderKind.SCRIPT
+        if (api.startsWith("csp_", ignoreCase = true)) {
+            // spider 包是 .js 时 csp_ 站点也走 JS 引擎
+            return if (pkgIsJs) SpiderKind.SCRIPT else SpiderKind.JAR
+        }
+        if (api.startsWith("http", ignoreCase = true)) {
+            return if (pkgIsJs) SpiderKind.SCRIPT else SpiderKind.JAR
+        }
         return SpiderKind.JAR
     }
 
@@ -248,7 +397,7 @@ object TvBoxConfigParser {
         kind: SpiderKind,
         jarPath: String?,
     ): String = when {
-        kind == SpiderKind.SCRIPT -> "JS 脚本源 · 需 JS 引擎（本版未接入）"
+        kind == SpiderKind.SCRIPT -> "JS 脚本源 · 脚本地址缺失或不可用"
         kind == SpiderKind.JAR && api.startsWith("csp_", ignoreCase = true) && jarPath.isNullOrEmpty() ->
             "缺少 spider 包地址（订阅未声明 jar/spider）"
         type == 3 -> "爬虫源类型不识别：${api.take(48)}"
