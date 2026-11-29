@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Replay
@@ -80,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.BuildConfig
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.danmaku.DanmakuApi
+import com.catclaw.video.data.device.DeviceProfile
 import com.catclaw.video.data.player.RemoteTvBox
 import com.catclaw.video.data.player.ThirdPartyPlayer
 import com.catclaw.video.data.transfer.ConfigBackup
@@ -165,6 +167,8 @@ fun SettingsScreen(
     var liveShowSpeed by remember { mutableStateOf(Prefs.liveShowSpeed(context)) }
     var liveShowResolution by remember { mutableStateOf(Prefs.liveShowResolution(context)) }
     var showLiveInfoDialog by remember { mutableStateOf(false) }
+    var deviceModeInput by remember { mutableIntStateOf(Prefs.deviceMode(context)) }
+    var showDeviceModeDialog by remember { mutableStateOf(false) }
 
     // 导出：SAF 让用户自选保存位置
     val exportLauncher = rememberLauncherForActivityResult(
@@ -285,6 +289,21 @@ fun SettingsScreen(
                             onClick = {
                                 historyMerge = !historyMerge
                                 Prefs.setHistoryMerge(context, historyMerge)
+                            },
+                        )
+                    }
+                }
+
+                item(key = "display") {
+                    SettingsGroup(title = "显示") {
+                        SettingRow(
+                            icon = Icons.Default.Smartphone,
+                            title = "设备设置",
+                            desc = "全屏播放时怎么转屏：手机按视频横竖切换，电视始终横屏",
+                            right = { SettingValue(DeviceProfile.currentLabel(context)) },
+                            onClick = {
+                                deviceModeInput = Prefs.deviceMode(context)
+                                showDeviceModeDialog = true
                             },
                         )
                     }
@@ -901,6 +920,94 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showHistoryNumDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showDeviceModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeviceModeDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("设备设置") },
+            text = {
+                Column {
+                    listOf(
+                        Triple(DeviceProfile.MODE_AUTO, "自动（推荐）", "按分辨率与触屏自动判断"),
+                        Triple(DeviceProfile.MODE_PHONE, "手机", "横屏视频全屏转横屏，竖屏短剧保持竖屏"),
+                        Triple(DeviceProfile.MODE_TV, "电视", "任何视频全屏都横屏显示"),
+                    ).forEach { (mode, name, desc) ->
+                        val selected = deviceModeInput == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(Radius.sm))
+                                .clickable {
+                                    deviceModeInput = mode
+                                    Prefs.setDeviceMode(context, mode)
+                                    showDeviceModeDialog = false
+                                    snackbar.show("显示方式已设为「${DeviceProfile.modeLabel(mode)}」")
+                                }
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = name,
+                                    color = if (selected) {
+                                        CatClaw.colors.brand
+                                    } else {
+                                        CatClaw.colors.textPrimary
+                                    },
+                                )
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CatClaw.colors.textTertiary,
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = CatClaw.colors.brand,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = DeviceProfile.autoSummary(context),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = "手机：全屏时按视频方向自动横竖；电视：全屏锁定横屏。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    TextButton(
+                        onClick = {
+                            Prefs.setDisplayOnboarded(context, false)
+                            showDeviceModeDialog = false
+                            snackbar.show("下次启动会重新显示首次引导")
+                        },
+                    ) {
+                        Text(
+                            text = "重新播放首次引导",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CatClaw.colors.brand,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDeviceModeDialog = false }) {
                     Text("取消", color = CatClaw.colors.textSecondary)
                 }
             },

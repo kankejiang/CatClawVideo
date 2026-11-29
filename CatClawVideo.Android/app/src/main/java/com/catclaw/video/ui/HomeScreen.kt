@@ -674,7 +674,7 @@ private fun FolderGrid(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(items, key = { "${it.sourceKey}#${it.id}" }) { item ->
+                items(items.distinctBySourceKey(), key = { "${it.sourceKey}#${it.id}" }) { item ->
                     PosterCard(item = item, onClick = { onOpen(item) })
                 }
             }
@@ -773,7 +773,7 @@ private fun HomeGrid(
                     SectionHeader(title = "推荐", kicker = "FOR YOU")
                     Spacer(Modifier.height(Space.sm))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(recommend, key = { "${it.sourceKey}#${it.id}" }) { item ->
+                        items(recommend.distinctBySourceKey(), key = { "${it.sourceKey}#${it.id}" }) { item ->
                             PosterCard(
                                 item = item,
                                 onClick = { onOpenItem(item) },
@@ -842,7 +842,7 @@ private fun HomeGrid(
                 }
             }
             else -> {
-                items(items, key = { "${it.sourceKey}#${it.id}" }) { item ->
+                items(items.distinctBySourceKey(), key = { "${it.sourceKey}#${it.id}" }) { item ->
                     PosterCard(item = item, onClick = { onOpenItem(item) })
                 }
             }

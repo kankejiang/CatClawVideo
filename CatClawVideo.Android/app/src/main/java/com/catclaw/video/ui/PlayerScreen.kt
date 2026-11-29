@@ -5,6 +5,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
@@ -100,6 +101,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -119,6 +121,7 @@ import com.catclaw.video.app.AppContainer
 import com.catclaw.video.app.MediaInfo
 import com.catclaw.video.data.danmaku.DanmakuApi
 import com.catclaw.video.data.danmaku.DanmakuSource
+import com.catclaw.video.data.device.DeviceProfile
 import com.catclaw.video.data.dlna.DlnaCast
 import com.catclaw.video.data.dlna.DlnaDevice
 import com.catclaw.video.data.model.PlayRequest
@@ -223,6 +226,8 @@ fun PlayerScreen(
     var danmakuOn by remember { mutableStateOf(Prefs.danmaku(context)) }
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    /** 当前视频是否竖屏（9:16 短剧）。null = 还没拿到画面尺寸，此时不改动屏幕方向。 */
+    var videoPortrait by remember { mutableStateOf<Boolean?>(null) }
     var showEpisodePicker by remember { mutableStateOf(false) }
     /** 只消费一次的续播起点。 */
     var pendingSeekMs by remember { mutableLongStateOf(initialPositionMs) }
@@ -564,6 +569,23 @@ fun PlayerScreen(
         onDispose { container.clearMediaInfo() }
     }
 
+    // ── 全屏朝向 ────────────────────────────────────────────────
+    // 电视/盒子：无论什么分辨率一律横屏；手机：横屏电影转横屏、竖屏短剧保持竖屏。
+    // 视频尺寸要等渲染器就绪后才有，videoPortrait 为 null 时先不动屏幕方向。
+    LaunchedEffect(videoPortrait) {
+        val act = activity ?: return@LaunchedEffect
+        val target = fullscreenOrientation(context, videoPortrait) ?: return@LaunchedEffect
+        if (act.requestedOrientation != target) {
+            act.requestedOrientation = target
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            // 退出播放页恢复系统自动旋转，别把方向锁带出播放页
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     /** 弹幕匹配用的集名：优先「第N集/话/期」或 EPxx；网盘文件名兜底用序号。 */
     fun danmakuEpisode(): String {
         val raw = episode?.name.orEmpty()
@@ -853,6 +875,13 @@ fun PlayerScreen(
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                // 拿到真实画面尺寸后再决定转屏（短剧 1080×1920 → 保持竖屏）
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoPortrait = videoSize.height > videoSize.width
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {

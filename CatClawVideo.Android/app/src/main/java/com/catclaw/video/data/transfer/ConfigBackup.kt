@@ -44,6 +44,7 @@ object ConfigBackup {
             put("historyNumIndex", Prefs.historyNumIndex(context))
             put("historyMerge", Prefs.historyMerge(context))
             put("playerType", Prefs.playerType(context))
+            put("deviceMode", Prefs.deviceMode(context))
             put("remoteTvBox", Prefs.remoteTvBox(context))
             put("subtitleScale", Prefs.subtitleScale(context).toDouble())
             put("subtitlePosition", Prefs.subtitlePosition(context).toDouble())
@@ -152,6 +153,9 @@ object ConfigBackup {
             }
             if (prefs.has("playerType")) {
                 Prefs.setPlayerType(context, prefs.optInt("playerType", 2))
+            }
+            if (prefs.has("deviceMode")) {
+                Prefs.setDeviceMode(context, prefs.optInt("deviceMode", 0))
             }
             if (prefs.has("remoteTvBox")) {
                 Prefs.setRemoteTvBox(context, prefs.optString("remoteTvBox"))

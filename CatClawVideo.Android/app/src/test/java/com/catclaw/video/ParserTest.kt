@@ -310,6 +310,9 @@ class ParserTest {
     fun `jar spider site with declared jar is playable`() {
         // 之前的判定只认 MacCMS(type=1)，把 100+ 个 csp_ 站点全标成不可播，
         // 导致首页站点列表与跨源搜索把它们整片过滤掉。
+        //
+        // 注：JS 脚本源最初没有运行时，判为不可用；接入 QuickJS（JsSpider/JsLoader）
+        // 之后这两类必须判为可用，否则首页与搜索会把它们过滤掉（本用例曾按旧语义断言失败）。
         val json = """
             {"spider":"http://x/spider.jar;md5;abc",
              "sites":[
@@ -324,10 +327,19 @@ class ParserTest {
         val sites = (r as TvBoxConfigParser.LoadResult.Sites).sites
 
         assertTrue("有 jar 的 csp_ 站点应可用", sites[0].playable)
-        assertFalse("包是 .js 的 csp_ 站点应判为不可用", sites[1].playable)
-        assertNotNull("不可用站点必须给出原因", sites[1].statusNote)
-        assertFalse("http 脚本源需要 JS 引擎", sites[2].playable)
+        assertTrue("csp_ + .js 包走 QuickJS 运行时，应可用", sites[1].playable)
+        assertNull("可用站点不应带失败原因", sites[1].statusNote)
+        assertTrue("http 脚本源走 QuickJS 运行时，应可用", sites[2].playable)
         assertTrue("MacCMS XML(type=0) 由内置适配器支持", sites[3].playable)
+
+        // csp_ 既没有站内 jar、订阅也没有全局 spider → 运行时无包可加载，判不可用
+        val noJar = TvBoxConfigParser.parse(
+            """{"sites":[{"key":"n1","name":"NoJar","type":3,"api":"csp_NoJar"}]}""",
+            "x",
+            "http://x/",
+        ) as TvBoxConfigParser.LoadResult.Sites
+        assertFalse("csp_ 且没有任何 jar 包的站点不可用", noJar.sites[0].playable)
+        assertNotNull("不可用站点必须给出原因", noJar.sites[0].statusNote)
     }
 
     @Test

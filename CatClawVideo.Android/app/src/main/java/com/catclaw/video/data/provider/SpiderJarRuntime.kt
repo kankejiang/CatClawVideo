@@ -3,6 +3,7 @@ package com.catclaw.video.data.provider
 import android.content.Context
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodDetail
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
@@ -137,7 +138,7 @@ class SpiderJarRuntime(private val context: Context) {
         page: Int,
         filter: Map<String, String>,
     ): List<VodItem> {
-        val json = call(site, "categoryContent") { spider ->
+        val block: (Spider) -> String? = { spider ->
             // 参数语义对齐 TVBox SourceViewModel:500 — `sp.categoryContent(id, page, true, filterMap)`。
             // 第三个参数在原版**恒为 true**（表示「请求带筛选能力」），不是「本次是否筛选」；
             // 传 false 会让部分爬虫走「不支持筛选」分支直接返回空列表。
@@ -147,8 +148,21 @@ class SpiderJarRuntime(private val context: Context) {
                 true,
                 HashMap(filter),
             )
-        } ?: return emptyList()
-        return SpiderJsonParser.parseItems(json, site.key, site.name)
+        }
+        fun fetchOnce(): List<VodItem> {
+            val json = call(site, "categoryContent", block) ?: return emptyList()
+            return SpiderJsonParser.parseItems(json, site.key, site.name)
+        }
+
+        val first = fetchOnce()
+        if (first.isNotEmpty()) return first
+
+        // ★ 加固包/慢站点偶发「首次空、重进就有」（实测玩偶哥哥「电影」）。
+        //   两种失败形态都要重试：返回空表，以及 call 超时/抛异常返回 null。
+        //   只在首屏（page=1 且无筛选）重试，翻页空结果属于正常语义。
+        if (page != 1 || filter.isNotEmpty()) return first
+        log("[spider] ${site.name}.categoryContent 首次为空/超时（tid=${category.id}），重试一次")
+        return fetchOnce()
     }
 
     fun search(site: VodSite, keyword: String): List<VodItem> {
@@ -161,13 +175,29 @@ class SpiderJarRuntime(private val context: Context) {
         return SpiderJsonParser.parseItems(json, site.key, site.name)
     }
 
-    fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> {
-        val json = call(site, "detailContent") { spider ->
+    fun getDetail(site: VodSite, item: VodItem): VodDetail {
+        val block: (Spider) -> String? = { spider ->
             // detailContent 收的是 List<String>，必须传真正的列表而不是把 id 包成字符串
             spider.detailContent(listOf(item.id))
-        } ?: return emptyList()
-        return SpiderJsonParser.parsePlaySources(json)
+        }
+        fun fetchOnce(): VodDetail {
+            val json = call(site, "detailContent", block) ?: return VodDetail()
+            return SpiderJsonParser.parseDetail(json)
+        }
+
+        val first = fetchOnce()
+        if (first.sources.isNotEmpty()) return first
+
+        // 加固包首访偶发空（真机实测：冷启动后第一次进详情常报「没有可播放线路」，
+        // 重试/重进即好）。详情是播放唯一入口，这里补一次重试。
+        log("[spider] ${site.name}.detailContent 首次为空（id=${item.id}），重试一次")
+        return fetchOnce().let { retry ->
+            if (retry.sources.isNotEmpty() || retry.content != null) retry else first
+        }
     }
+
+    fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =
+        getDetail(site, item).sources
 
     /**
      * 操作入口（TVBox `doAction` 语义）：扫码登录 / 网盘配置 / 清除 Cookie 等。
@@ -300,6 +330,9 @@ class SpiderJarRuntime(private val context: Context) {
             val className = resolveClassName(site, loader)
 
             val clazz = loader.loadClass(className)
+            // 加固壳的构造函数会读 Init 单例并进 native：状态不对时这里是 SIGABRT 现场，
+            // 所以先打一行把「哪个类、壳有没有 native、jar 文件名」留在日志里。
+            log("[spider] ${site.name} 实例化 $className（guardNative=${detector.lastJarHasGuardNative}）")
             val spider = clazz.getDeclaredConstructor().newInstance() as Spider
 
             // 顺序严格对齐 TVBox JarLoader.getSpider：
@@ -442,7 +475,11 @@ class SpiderJarRuntime(private val context: Context) {
         }
 
         val isProtected = detector.isProtected(jarFile.absolutePath)
-        if (isProtected) {
+        // dex 特征可能漏判；只要 jar 里带 DexNative 就按加固包处理。
+        // 漏判的代价是走普通 Init.init() 后 newInstance() 在 native 层 abort（不可捕获）。
+        val hasDexNative = detector.hasDexNative(loader)
+        log("[spider] ${jarFile.name} 加固判定：isProtected=$isProtected hasDexNative=$hasDexNative")
+        if (isProtected || hasDexNative) {
             log("[spider] ${jarFile.name} 是加固包，走 ProtectedInitJar 流程")
             if (!detector.init(initClass)) {
                 throw IllegalStateException(
@@ -632,8 +669,21 @@ class SpiderJarRuntime(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "CatClawSpider"
+
         var logger: ((String) -> Unit)? = null
-        private fun log(msg: String) = logger?.invoke(msg)
+
+        /**
+         * 诊断日志：同时进 logcat 与可选出口。
+         *
+         * <p>之前只走 `logger`，而生产路径没人设置它 ⇒ 真机排障时一条 `[spider]`
+         * 都看不到（0.3.1 的教训：没有日志只能靠猜）。现在固定打 logcat，
+         * 用 `adb logcat -s CatClawSpider` 就能看到。</p>
+         */
+        private fun log(msg: String) {
+            android.util.Log.i(TAG, msg)
+            logger?.invoke(msg)
+        }
 
         /**
          * 单次协议调用超时（秒）。TVBox 用站点自己的 `playTimeoutSeconds`，

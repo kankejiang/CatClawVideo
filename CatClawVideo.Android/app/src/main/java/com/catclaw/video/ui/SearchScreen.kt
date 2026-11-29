@@ -609,7 +609,7 @@ fun SearchScreen(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(Space.sm),
                             ) {
-                                items(folderItems, key = { "${it.sourceKey}#${it.id}" }) { item ->
+                                items(folderItems.distinctBySourceKey(), key = { "${it.sourceKey}#${it.id}" }) { item ->
                                     SearchResultRow(item = item, onClick = { openResult(item) })
                                 }
                             }
@@ -641,11 +641,14 @@ fun SearchScreen(
 
                 results.isNotEmpty() -> {
                     val resultGroups = results.groupBy { it.sourceKey }
-                    val visibleResults = if (resultSiteKey == null) {
-                        results
-                    } else {
-                        results.filter { it.sourceKey == resultSiteKey }
-                    }
+                    // 去重：跨源聚合时同一站点可能给出重复条目，Lazy key 冲突会直接崩
+                    val visibleResults = (
+                        if (resultSiteKey == null) {
+                            results
+                        } else {
+                            results.filter { it.sourceKey == resultSiteKey }
+                        }
+                        ).distinctBySourceKey()
                     Column(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier

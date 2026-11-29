@@ -1,5 +1,6 @@
-﻿package com.catclaw.video.ui
+package com.catclaw.video.ui
 
+import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1551,6 +1552,24 @@ fun LivePlayerScreen(
     var liveClock by remember { mutableStateOf(formatLiveClock()) }
     var liveSpeedBps by remember { mutableLongStateOf(0L) }
     var liveVideoSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // 全屏朝向：电视/盒子恒横屏；手机按直播画面方向（频道基本都是横屏 → 转横屏）
+    val liveActivity = remember(context) { context.findHostActivity() }
+    LaunchedEffect(liveVideoSize) {
+        val act = liveActivity ?: return@LaunchedEffect
+        val portrait = if (liveVideoSize.width > 0 && liveVideoSize.height > 0) {
+            liveVideoSize.height > liveVideoSize.width
+        } else {
+            null
+        }
+        val target = fullscreenOrientation(context, portrait) ?: return@LaunchedEffect
+        if (act.requestedOrientation != target) act.requestedOrientation = target
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            liveActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
 
     // 数字键 2.5s 后生效（TVBox numericKeyDown），超范围回到当前频道
     LaunchedEffect(numberBuffer) {

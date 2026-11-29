@@ -404,6 +404,26 @@ object Prefs {
         editor.apply()
     }
 
+    // ── 显示 / 设备形态 ───────────────────────────────────
+
+    /**
+     * 设备模式：0=自动 / 1=手机 / 2=电视。
+     *
+     * <p>决定全屏播放时的屏幕方向：手机按视频横竖切换，电视恒横屏。
+     * 取值常量见 `DeviceProfile`，这里不引用它以免 Prefs 与识别逻辑互相依赖。</p>
+     */
+    fun deviceMode(context: Context): Int = sp(context).getInt("display.deviceMode", 0)
+
+    fun setDeviceMode(context: Context, value: Int) =
+        sp(context).edit().putInt("display.deviceMode", value.coerceIn(0, 2)).apply()
+
+    /** 首次启动的「显示方式」引导是否已完成（未完成时先引导、后进主界面）。 */
+    fun displayOnboarded(context: Context): Boolean =
+        sp(context).getBoolean("display.onboarded", false)
+
+    fun setDisplayOnboarded(context: Context, value: Boolean) =
+        sp(context).edit().putBoolean("display.onboarded", value).apply()
+
     // ── 列表存储（换行分隔，URL 内不会出现换行） ─────────────
 
     private fun readList(context: Context, key: String): List<String> =

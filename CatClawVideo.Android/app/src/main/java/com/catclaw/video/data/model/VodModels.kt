@@ -83,6 +83,8 @@ data class VodItem(
     val action: String = "",
     /** vod_tag：folder/cover 表示这是一层目录，点进去要重新拉列表 */
     val tag: String = "",
+    /** vod_content：剧情简介（多数站点只在详情接口返回；HTML 已清洗成纯文本） */
+    val content: String? = null,
 )
 
 /** 播放线路（一条线路含全部剧集）。 */
@@ -97,6 +99,17 @@ data class VodEpisode(
     val url: String,
     /** 线路 flag（vod_play_from 的值；spider 常按它分支解析） */
     val flag: String? = null,
+)
+
+/**
+ * 详情接口（`detailContent` / `ac=videolist&ids=`）的返回：线路 + 简介。
+ *
+ * <p>简介单独成字段而不是塞回 [VodItem]：详情页拿到的是**这一集条目**的实时结果，
+ * 而 [VodItem] 可能来自列表/历史/收藏（那些地方通常没有 `vod_content`）。</p>
+ */
+data class VodDetail(
+    val sources: List<VodPlaySource> = emptyList(),
+    val content: String? = null,
 )
 
 /** 播放请求（进入播放页的统一参数）。 */

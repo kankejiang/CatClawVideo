@@ -58,9 +58,11 @@ class ProtectedJarDetector(private val context: Context) {
     fun init(clazz: Class<*>): Boolean {
         val init = try {
             clazz.getMethod("get").invoke(null)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            log("[protected] Init.get() 调用失败：${t.javaClass.simpleName}: ${t.message}")
             null
         }
+        log("[protected] Init 单例：${if (init == null) "null（后续绑定必然失败）" else init.javaClass.name}")
 
         bindContext(clazz, init)
         if (!bindDexLoader(clazz, init)) return false
@@ -69,7 +71,22 @@ class ProtectedJarDetector(private val context: Context) {
         invokeNoArg(clazz, "saveConfig")
         invokeNoArg(clazz, "replaceCloudDiskNames")
         invokeStartGoProxy(clazz)
+        dumpInitState(clazz, init)
         return true
+    }
+
+    /**
+     * jar 里是否有 `com.github.catvod.spider.DexNative`（= Guard 壳的标志类）。
+     *
+     * <p>dex 特征扫描（找 `Init` + `killProcess` + 白名单）会漏判某些壳，
+     * 漏判的后果是走普通 `Init.init()` → 之后 `newInstance()` 时壳内部
+     * 把 null 传给 native，**ART 直接 abort**（不可捕获）。所以用「类是否存在」
+     * 再做一道兜底判定：只要 jar 带 DexNative，就按加固包流程初始化。</p>
+     */
+    fun hasDexNative(loader: ClassLoader): Boolean = try {
+        loader.loadClass("com.github.catvod.spider.DexNative") != null
+    } catch (_: Throwable) {
+        false
     }
 
     /**
@@ -94,18 +111,23 @@ class ProtectedJarDetector(private val context: Context) {
         try {
             clazz.getDeclaredField("c").apply {
                 isAccessible = true
-                set(init, uiContext)
+                if (java.lang.reflect.Modifier.isStatic(modifiers)) set(null, uiContext) else set(init, uiContext)
             }
+            log("[protected] Context → 字段 c")
             return
         } catch (_: Throwable) {
         }
 
-        // ② 按类型可赋值性向上遍历继承链
+        // ② 按类型可赋值性向上遍历继承链。
+        //    ★ 静态字段也必须绑：部分壳把 Context 声明成 `private static Context`，
+        //    只绑实例字段会让壳内部的 mContext 恒为 null。而壳的 getSpider 会把
+        //    这个 Context 作为第一个参数传给 native DexNative.getSpider(...)，
+        //    native 拿 null 去 CallObjectMethod 就是 ART abort
+        //    （实测 SeedhubGuard 搜索时闪退：obj == null in call to CallObjectMethod）。
         var type: Class<*>? = clazz
         while (type != null) {
             for (field in type.declaredFields) {
                 try {
-                    if (java.lang.reflect.Modifier.isStatic(field.modifiers)) continue
                     if (!Context::class.java.isAssignableFrom(field.type)) continue
                     // 声明类型是 Application → 只能绑 Application
                     val value: Any = if (field.type == android.app.Application::class.java) {
@@ -113,9 +135,15 @@ class ProtectedJarDetector(private val context: Context) {
                     } else {
                         uiContext
                     }
+                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
                     field.isAccessible = true
-                    field.set(init, value)
-                } catch (_: Throwable) {
+                    if (isStatic) field.set(null, value) else field.set(init, value)
+                    log(
+                        "[protected] Context → ${type.simpleName}.${field.name}" +
+                            "（${if (isStatic) "static " else ""}${field.type.simpleName}）"
+                    )
+                } catch (t: Throwable) {
+                    log("[protected] 绑 Context 到 ${field.name} 失败：${t.javaClass.simpleName}")
                 }
             }
             type = type.superclass
@@ -136,6 +164,7 @@ class ProtectedJarDetector(private val context: Context) {
 
             val loader = nativeClass.getMethod("getLoader", Any::class.java)
                 .invoke(null, context)
+            log("[protected] DexNative.getLoader → ${loader?.javaClass?.name ?: "null"}")
             if (loader !is DexClassLoader) {
                 // 这一段失败必须留痕：loader 没绑上时，下一个阶段（Guard 构造函数读单例）
                 // 会直接 ART abort 且没有任何 Java 异常可捕获（MAUI 版 2026-09-19 真机实测）。
@@ -147,11 +176,19 @@ class ProtectedJarDetector(private val context: Context) {
             var type: Class<*>? = clazz
             while (type != null) {
                 for (field in type.declaredFields) {
-                    if (java.lang.reflect.Modifier.isStatic(field.modifiers)) continue
                     if (!DexClassLoader::class.java.isAssignableFrom(field.type)) continue
-                    field.isAccessible = true
-                    field.set(init, loader)
-                    bound = true
+                    try {
+                        val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
+                        field.isAccessible = true
+                        if (isStatic) field.set(null, loader) else field.set(init, loader)
+                        bound = true
+                        log(
+                            "[protected] loader → ${type.simpleName}.${field.name}" +
+                                "（${if (isStatic) "static " else ""}${field.type.simpleName}）"
+                        )
+                    } catch (t: Throwable) {
+                        log("[protected] 绑 loader 到 ${field.name} 失败：${t.javaClass.simpleName}")
+                    }
                 }
                 type = type.superclass
             }
@@ -186,13 +223,47 @@ class ProtectedJarDetector(private val context: Context) {
         }
     }
 
+    /**
+     * 初始化完成后把 Init 的字段状态打进日志（只看 null / 非 null，不打印内容）。
+     *
+     * <p>壳内部把某个字段当参数传给 `DexNative.*`，那个字段为 null 就是 abort 的
+     * 直接原因。下次排障看这一行即可判断是 Context 没绑上、还是 loader 没绑上。</p>
+     */
+    private fun dumpInitState(clazz: Class<*>, init: Any?) {
+        if (init == null) return
+        var type: Class<*>? = clazz
+        while (type != null) {
+            for (field in type.declaredFields) {
+                try {
+                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
+                    field.isAccessible = true
+                    val value = field.get(if (isStatic) null else init)
+                    log(
+                        "[protected] Init 字段 ${type.simpleName}.${field.name}" +
+                            "（${if (isStatic) "static " else ""}${field.type.simpleName}）" +
+                            " = ${if (value == null) "null" else "非空"}"
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+            type = type.superclass
+        }
+    }
+
     // ── dex 扫描 ────────────────────────────────────────────────
 
     companion object {
+        private const val TAG = "CatClawGuard"
+
         private val DEX_MAGIC = byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte())
 
         var logger: ((String) -> Unit)? = null
-        private fun log(msg: String) = logger?.invoke(msg)
+
+        /** 同时进 logcat，避免生产路径没有出口时排障只能靠猜。 */
+        private fun log(msg: String) {
+            android.util.Log.i(TAG, msg)
+            logger?.invoke(msg)
+        }
 
         /** 扫 jar 内所有 dex，任一命中加固特征即判定为加固包。 */
         private fun scan(jarPath: String, packageName: String): Boolean {

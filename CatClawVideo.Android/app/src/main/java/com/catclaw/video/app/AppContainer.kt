@@ -251,6 +251,9 @@ class AppContainer(context: Context) {
     /** 剧集缓存：详情页拉过一次后播放页直接用，避免二次请求。 */
     private val playSourceCache = mutableMapOf<String, List<com.catclaw.video.data.model.VodPlaySource>>()
 
+    /** 详情缓存：线路 + 简介，回退到详情页时不必再请求一次。 */
+    private val detailCache = mutableMapOf<String, com.catclaw.video.data.model.VodDetail>()
+
     /** 播放页待播参数（Compose 路由不适合传对象，用容器暂存）。 */
     var pendingPlay: com.catclaw.video.ui.PendingPlay? = null
 
@@ -480,6 +483,14 @@ class AppContainer(context: Context) {
 
     fun cachedPlaySources(key: String): List<com.catclaw.video.data.model.VodPlaySource>? =
         playSourceCache[key]
+
+    /** 缓存详情（线路 + 简介）；同时刷新线路缓存，两个入口读到的是同一份数据。 */
+    fun cacheDetail(key: String, detail: com.catclaw.video.data.model.VodDetail) {
+        detailCache[key] = detail
+        playSourceCache[key] = detail.sources
+    }
+
+    fun cachedDetail(key: String): com.catclaw.video.data.model.VodDetail? = detailCache[key]
 
     // ── 观看记录（UI 用挂起函数包裹，避免在主线程直接查库） ──────────
 

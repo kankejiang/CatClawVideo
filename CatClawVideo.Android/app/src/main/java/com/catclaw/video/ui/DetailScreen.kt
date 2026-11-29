@@ -1,5 +1,6 @@
 package com.catclaw.video.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,14 +22,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
@@ -35,6 +37,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -55,11 +59,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +76,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -85,7 +92,6 @@ import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.provider.PlayUrlSniffer
 import com.catclaw.video.data.provider.WebPlaybackResolver
-import com.catclaw.video.ui.components.CatClawChip
 import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.CatClawTopBar
 import com.catclaw.video.ui.components.CoverImage
@@ -130,6 +136,9 @@ fun DetailScreen(
     val widthClass = rememberWidthClass()
     val wide = widthClass != com.catclaw.video.ui.theme.WidthClass.Compact
     val columns = widthClass.episodeColumns
+    /** 横屏走「左播放器 + 右信息/选集」分区布局，竖屏保持单列。 */
+    val landscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var sources by remember { mutableStateOf<List<VodPlaySource>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -138,19 +147,25 @@ fun DetailScreen(
     var favorite by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf<VideoDatabase.HistoryRow?>(null) }
     var resumeEpisodeIndex by remember { mutableIntStateOf(-1) }
+    /** 剧情简介：详情接口的 `vod_content`，清洗成纯文本后展示。 */
+    var intro by remember { mutableStateOf<String?>(null) }
     /** 详情页内嵌播放器当前选中的集。 */
     var selectedEpisodeIndex by remember { mutableIntStateOf(0) }
     /** 每次点播放/换集自增，驱动内嵌播放器起播。 */
     var playSignal by remember { mutableIntStateOf(0) }
+    /** 自动连播切集计数：让内嵌播放器知道这次起播是自动的（不要弹出控制条）。 */
+    var autoNextSignal by remember { mutableIntStateOf(0) }
 
     val currentSource = sources.getOrNull(selectedSourceIndex)
     val episodes = currentSource?.episodes.orEmpty()
-    val resumeEpisode = episodes.getOrNull(resumeEpisodeIndex)
 
     /**
      * 选集/播放：开预览时起内嵌播放器，关预览（TVBox SHOW_PREVIEW=false）时直接进全屏。
+     *
+     * @param autoNext true = 上一集播完自动切过来的，新视频起播时保持控制条隐藏
      */
-    fun playSelected(index: Int, startPositionMs: Long = 0L) {
+    fun playSelected(index: Int, startPositionMs: Long = 0L, autoNext: Boolean = false) {
+        if (autoNext) autoNextSignal++
         selectedEpisodeIndex = index.coerceAtLeast(0)
         if (Prefs.showPreview(context)) {
             playSignal++
@@ -171,16 +186,20 @@ fun DetailScreen(
             return
         }
         val key = "${item.sourceKey}#${item.id}"
-        val loaded = container.cachedPlaySources(key)
-            ?: runCatching { container.repo.getPlaySources(site, item) }
+        val cached = container.cachedDetail(key)
+        val detail = cached
+            ?: runCatching { container.repo.getDetail(site, item) }
                 .getOrElse {
                     message = "拉取详情失败：${it.message ?: it.javaClass.simpleName}"
-                    emptyList()
+                    com.catclaw.video.data.model.VodDetail()
                 }
-        if (container.cachedPlaySources(key) == null && loaded.isNotEmpty()) {
-            container.cachePlaySources(key, loaded)
+        if (cached == null && detail.sources.isNotEmpty()) {
+            container.cacheDetail(key, detail)
         }
+        val loaded = detail.sources
         sources = loaded
+        // 简介优先用详情接口的；列表/历史里带过就直接兜底
+        intro = detail.content ?: item.content
         val history = container.resumeFor(item)
         resume = history
         resumeEpisodeIndex = -1
@@ -255,127 +274,273 @@ fun DetailScreen(
 
             else -> {
                 val source = currentSource
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        modifier = Modifier.widthIn(max = 1200.dp).fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = Space.xxl),
-                        horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                        verticalArrangement = Arrangement.spacedBy(Space.sm),
-                    ) {
-                        // TVBox SHOW_PREVIEW：关闭后详情页不再加载/显示内嵌播放器
-                        if (Prefs.showPreview(context)) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "player") {
-                                DetailPlayer(
-                                    container = container,
+                val resumeLine = resume?.let {
+                    "上次看到 ${it.episodeName.orEmpty()} · ${formatPosition(it.positionMs)}"
+                }
+                val startPos = if (selectedEpisodeIndex == resumeEpisodeIndex) {
+                    resume?.positionMs ?: 0L
+                } else {
+                    0L
+                }
+                val onFullscreen: (Int, Long) -> Unit = { index, positionMs ->
+                    episodes.getOrNull(index)?.let { ep ->
+                        onPlay(item, source, ep, index, positionMs)
+                    }
+                }
+                if (landscape) {
+                    DetailLandscape(
+                        container = container,
+                        item = item,
+                        source = source,
+                        sources = sources,
+                        episodes = episodes,
+                        selectedSourceIndex = selectedSourceIndex,
+                        selectedEpisodeIndex = selectedEpisodeIndex,
+                        playSignal = playSignal,
+                        startPositionMs = startPos,
+                        resumeText = resumeLine,
+                        intro = intro,
+                        favorite = favorite,
+                        showPreview = Prefs.showPreview(context),
+                        onToggleFavorite = { toggleFavorite() },
+                        onSelectSource = {
+                            selectedSourceIndex = it
+                            selectedEpisodeIndex = 0
+                        },
+                        onPlayEpisode = { playSelected(it) },
+                        autoNextSignal = autoNextSignal,
+                        onAutoNextEpisode = { playSelected(it, autoNext = true) },
+                        onFullscreen = onFullscreen,
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            modifier = Modifier.widthIn(max = 1200.dp).fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = Space.xxl),
+                            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                            verticalArrangement = Arrangement.spacedBy(Space.sm),
+                        ) {
+                            // TVBox SHOW_PREVIEW：关闭后详情页不再加载/显示内嵌播放器
+                            if (Prefs.showPreview(context)) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "player") {
+                                    DetailPlayer(
+                                        container = container,
+                                        item = item,
+                                        source = source,
+                                        episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                                        playSignal = playSignal,
+                                        startPositionMs = startPos,
+                                        wide = wide,
+                                        autoNextSignal = autoNextSignal,
+                                        onFullscreen = onFullscreen,
+                                        onEnded = {
+                                            // 自动连播：交给父层判断有没有下一集
+                                            if (selectedEpisodeIndex + 1 < episodes.size) {
+                                                playSelected(selectedEpisodeIndex + 1, autoNext = true)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
+                                DetailHero(
                                     item = item,
-                                    source = source,
-                                    episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
-                                    playSignal = playSignal,
-                                    startPositionMs = if (selectedEpisodeIndex == resumeEpisodeIndex) {
-                                        resume?.positionMs ?: 0L
-                                    } else {
-                                        0L
-                                    },
                                     wide = wide,
-                                    onFullscreen = { index, positionMs ->
-                                        episodes.getOrNull(index)?.let { ep ->
-                                            onPlay(item, source, ep, index, positionMs)
-                                        }
-                                    },
+                                    intro = intro,
+                                    resumeText = resumeLine,
+                                    favorite = favorite,
+                                    onToggleFavorite = { toggleFavorite() },
                                 )
                             }
-                        }
 
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
-                            DetailHero(
-                                item = item,
-                                wide = wide,
-                                resumeText = resume?.let {
-                                    "上次看到 ${it.episodeName.orEmpty()} · ${formatPosition(it.positionMs)}"
-                                },
-                                episodeName = episodes.getOrNull(
-                                    if (resumeEpisode != null) resumeEpisodeIndex else 0
-                                )?.name,
-                                favorite = favorite,
-                                onToggleFavorite = { toggleFavorite() },
-                                onPlay = {
-                                    val epIndex = if (resumeEpisode != null) resumeEpisodeIndex else 0
-                                    val start = if (epIndex == resumeEpisodeIndex) {
-                                        resume?.positionMs ?: 0L
-                                    } else {
-                                        0L
-                                    }
-                                    playSelected(epIndex, start)
-                                },
-                            )
-                        }
-
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "episodes-title") {
-                            Column(
-                                modifier = Modifier.padding(
-                                    start = Space.screenH,
-                                    end = Space.screenH,
-                                    top = Space.md,
-                                ),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "选集",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                        ),
-                                        color = colors.textPrimary,
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "episodes-title") {
+                                Column(
+                                    modifier = Modifier.padding(
+                                        start = Space.screenH,
+                                        end = Space.screenH,
+                                        top = Space.md,
+                                    ),
+                                ) {
+                                    EpisodesHeader(
+                                        episodesCount = episodes.size,
+                                        sources = sources,
+                                        selectedSourceIndex = selectedSourceIndex,
+                                        onSelectSource = {
+                                            selectedSourceIndex = it
+                                            selectedEpisodeIndex = 0
+                                        },
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "共 ${episodes.size} 集",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textTertiary,
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        text = source.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 128.dp),
-                                    )
-                                }
-                                if (sources.size > 1) {
                                     Spacer(Modifier.height(6.dp))
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                                        listItemsIndexed(sources) { index, source ->
-                                            CatClawChip(
-                                                text = source.name,
-                                                selected = index == selectedSourceIndex,
-                                                trailingText = "${source.episodes.size}集",
-                                                onClick = {
-                                                    selectedSourceIndex = index
-                                                    selectedEpisodeIndex = 0
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
-                                Spacer(Modifier.height(6.dp))
                             }
-                        }
 
-                        itemsIndexed(episodes, key = { index, ep -> "$selectedSourceIndex#$index#${ep.name}" }) { index, ep ->
-                            Box(modifier = Modifier.padding(horizontal = 6.dp)) {
-                                EpisodeCell(
-                                    text = episodeLabel(ep.name, index),
-                                    highlighted = index == selectedEpisodeIndex,
-                                    onClick = {
-                                        playSelected(index)
-                                    },
-                                )
+                            itemsIndexed(episodes, key = { index, ep -> "$selectedSourceIndex#$index#${ep.name}" }) { index, ep ->
+                                Box(modifier = Modifier.padding(horizontal = 6.dp)) {
+                                    EpisodeCell(
+                                        text = episodeLabel(ep.name, index),
+                                        highlighted = index == selectedEpisodeIndex,
+                                        onClick = {
+                                            playSelected(index)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 选集头：标题 + 集数 + 线路下拉框（竖屏/横屏共用）。
+ */
+@Composable
+private fun EpisodesHeader(
+    episodesCount: Int,
+    sources: List<VodPlaySource>,
+    selectedSourceIndex: Int,
+    onSelectSource: (Int) -> Unit,
+) {
+    val colors = CatClaw.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "选集",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = colors.textPrimary,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "共 $episodesCount 集",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textTertiary,
+        )
+        Spacer(Modifier.weight(1f))
+        // 线路选择：原来的一排芯片在 4 条以上会横向溢出，改成下拉框
+        SourceDropdown(
+            sources = sources,
+            selectedIndex = selectedSourceIndex,
+            onSelect = onSelectSource,
+        )
+    }
+}
+
+/**
+ * 横屏详情页：左侧 16:9 播放器 + 右侧信息/线路/选集。
+ *
+ * <p>竖屏是「通栏播放器 + 信息 + 选集」的单列垂直流；直接把 340dp 高的播放器
+ * 拉到整屏宽会把标题和选集全部推出首屏（实测横屏打开只看得见一个播放器）。
+ * 横屏改成左右分区：左边看画面、右边选集，选集用自适应列宽铺满右栏，
+ * 不再出现 3 集只占 3/8 宽、右边留一大片空的情况。</p>
+ */
+@Composable
+private fun DetailLandscape(
+    container: AppContainer,
+    item: VodItem,
+    source: VodPlaySource,
+    sources: List<VodPlaySource>,
+    episodes: List<VodEpisode>,
+    selectedSourceIndex: Int,
+    selectedEpisodeIndex: Int,
+    playSignal: Int,
+    startPositionMs: Long,
+    resumeText: String?,
+    intro: String?,
+    favorite: Boolean,
+    showPreview: Boolean,
+    onToggleFavorite: () -> Unit,
+    onSelectSource: (Int) -> Unit,
+    onPlayEpisode: (Int) -> Unit,
+    autoNextSignal: Int,
+    onAutoNextEpisode: (Int) -> Unit,
+    onFullscreen: (Int, Long) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = Space.screenH, vertical = Space.xs),
+        horizontalArrangement = Arrangement.spacedBy(Space.md),
+    ) {
+        // 左：播放器（宽屏优先，垂直居中；关掉预览时退回封面大图，保持版面不塌）
+        Box(
+            modifier = Modifier
+                .weight(1.15f)
+                .align(Alignment.CenterVertically)
+                .clip(RoundedCornerShape(Radius.md))
+                .background(Color.Black),
+        ) {
+            if (showPreview) {
+                DetailPlayer(
+                    container = container,
+                    item = item,
+                    source = source,
+                    episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                    playSignal = playSignal,
+                    startPositionMs = startPositionMs,
+                    wide = false,
+                    autoNextSignal = autoNextSignal,
+                    onFullscreen = onFullscreen,
+                    onEnded = {
+                        if (selectedEpisodeIndex + 1 < episodes.size) {
+                            onAutoNextEpisode(selectedEpisodeIndex + 1)
+                        }
+                    },
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                    CoverImage(
+                        url = item.cover,
+                        contentDescription = item.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+        }
+
+        // 右：信息 + 线路 + 选集（整栏可滚动，选集自适应列宽）
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 84.dp),
+            modifier = Modifier
+                .weight(0.85f)
+                .fillMaxHeight(),
+            contentPadding = PaddingValues(bottom = Space.lg),
+            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
+                DetailHero(
+                    item = item,
+                    wide = false,
+                    intro = intro,
+                    resumeText = resumeText,
+                    favorite = favorite,
+                    onToggleFavorite = onToggleFavorite,
+                    padH = 0.dp,
+                )
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }, key = "episodes-title") {
+                Column(modifier = Modifier.padding(top = Space.xs)) {
+                    EpisodesHeader(
+                        episodesCount = episodes.size,
+                        sources = sources,
+                        selectedSourceIndex = selectedSourceIndex,
+                        onSelectSource = onSelectSource,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+
+            itemsIndexed(episodes, key = { index, ep -> "$selectedSourceIndex#$index#${ep.name}" }) { index, ep ->
+                EpisodeCell(
+                    text = episodeLabel(ep.name, index),
+                    highlighted = index == selectedEpisodeIndex,
+                    onClick = { onPlayEpisode(index) },
+                )
             }
         }
     }
@@ -414,11 +579,12 @@ private fun ActionEntryState(title: String, onBack: () -> Unit) {
 private fun DetailHero(
     item: VodItem,
     wide: Boolean,
+    intro: String?,
     resumeText: String?,
-    episodeName: String?,
     favorite: Boolean,
     onToggleFavorite: () -> Unit,
-    onPlay: () -> Unit,
+    /** 左右内边距：竖屏整页用 screenH；横屏右栏已经由外层留白，传 0 避免双重缩进。 */
+    padH: Dp = Space.screenH,
 ) {
     val colors = CatClaw.colors
     val posterWidth = if (wide) 96.dp else 76.dp
@@ -426,7 +592,7 @@ private fun DetailHero(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.screenH, vertical = Space.sm),
+            .padding(horizontal = padH, vertical = Space.sm),
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Box(
@@ -445,13 +611,27 @@ private fun DetailHero(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    // 收藏从原来的「播放按钮行」挪到标题右侧：大播放按钮已去掉
+                    RoundIconButton(
+                        icon = if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (favorite) "取消收藏" else "收藏",
+                        onClick = onToggleFavorite,
+                        tint = if (favorite) colors.brand else Color.White,
+                        containerColor = Color(0x66000000),
+                        bordered = true,
+                        size = 34.dp,
+                    )
+                }
                 val meta = listOfNotNull(
                     item.year?.takeIf { it.isNotBlank() },
                     item.area?.takeIf { it.isNotBlank() },
@@ -511,30 +691,139 @@ private fun DetailHero(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // 海报右侧的空白区放剧情简介（详情接口 vod_content）
+                if (!intro.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    IntroBlock(text = intro, wide = wide)
+                }
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            PrimaryButton(
-                text = buildString {
-                    append(if (resumeText.isNullOrBlank()) "播放" else "继续观看")
-                    episodeName?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
-                },
-                icon = Icons.Default.PlayArrow,
-                onClick = onPlay,
-                modifier = Modifier.weight(1f),
+/**
+ * 剧情简介：默认折叠 3~4 行，溢出时才给「展开 / 收起」。
+ *
+ * <p>简介长度差异极大（有的站点只有一句话，有的两三千字），所以按钮只在
+ * 真正被截断时出现，短简介不会多一行无意义文字。</p>
+ */
+@Composable
+private fun IntroBlock(text: String, wide: Boolean) {
+    val colors = CatClaw.colors
+    var expanded by remember { mutableStateOf(false) }
+    var overflow by remember { mutableStateOf(false) }
+    val collapsedLines = if (wide) 4 else 3
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                if (!expanded) overflow = result.hasVisualOverflow
+            },
+        )
+        if (overflow) {
+            Text(
+                text = if (expanded) "收起" else "展开",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.brand,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .focusRing(RoundedCornerShape(4.dp), scaleOnFocus = false)
+                    .clickableNoRipple { expanded = !expanded }
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            RoundIconButton(
-                icon = if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = if (favorite) "取消收藏" else "收藏",
-                onClick = onToggleFavorite,
-                tint = if (favorite) colors.brand else Color.White,
-                containerColor = Color(0x66000000),
-                bordered = true,
-                size = 44.dp,
+        }
+    }
+}
+
+/**
+ * 线路选择下拉框（替代原来的一排线路芯片）。
+ *
+ * <p>线路多的订阅（实测有 6~8 条）芯片会横向溢出并把「共 N 集」挤出去；
+ * 折叠成一个按钮后宽度恒定。只有一条线路时按钮不可点，也不显示箭头。</p>
+ */
+@Composable
+private fun SourceDropdown(
+    sources: List<VodPlaySource>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = CatClaw.colors
+    var expanded by remember { mutableStateOf(false) }
+    val current = sources.getOrNull(selectedIndex) ?: sources.firstOrNull() ?: return
+    val switchable = sources.size > 1
+
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(Radius.pill))
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, RoundedCornerShape(Radius.pill))
+                .then(if (switchable) Modifier.focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false) else Modifier)
+                .clickableNoRipple { if (switchable) expanded = true }
+                .padding(start = 12.dp, end = if (switchable) 8.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "线路",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
             )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = current.name,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 112.dp),
+            )
+            if (switchable) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = "切换线路",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(colors.surfaceElevated),
+        ) {
+            sources.forEachIndexed { index, source ->
+                val selected = index == selectedIndex
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "${source.name} · ${source.episodes.size}集",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) colors.brand else colors.textPrimary,
+                        )
+                    },
+                    trailingIcon = {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = colors.brand,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(index)
+                    },
+                )
+            }
         }
     }
 }
@@ -551,7 +840,11 @@ private fun DetailPlayer(
     playSignal: Int,
     startPositionMs: Long,
     wide: Boolean,
+    /** 自动连播计数：变化说明本次起播是上一集播完自动切的，控制条保持隐藏。 */
+    autoNextSignal: Int,
     onFullscreen: (Int, Long) -> Unit,
+    /** 当前集播完时的回调（父层决定是否有下一集；是否连播由 Prefs.autoNext 控制）。 */
+    onEnded: () -> Unit,
 ) {
     val colors = CatClaw.colors
     val context = LocalContext.current
@@ -566,6 +859,10 @@ private fun DetailPlayer(
     var durationMs by remember { mutableLongStateOf(0L) }
     var startSignal by remember { mutableIntStateOf(0) }
     var retrySignal by remember { mutableIntStateOf(0) }
+    /** 上次看到的自动连播计数：用来区分「用户点的起播」和「播完自动切的」。 */
+    var lastAutoSignal by remember { mutableIntStateOf(autoNextSignal) }
+    /** 视频宽高比（w/h）；null = 还没拿到画面尺寸。竖屏视频用它撑大预览窗口。 */
+    var videoAspect by remember { mutableStateOf<Float?>(null) }
 
     val episode = source.episodes.getOrNull(episodeIndex)
     val targetKey = "${source.name}#$episodeIndex"
@@ -588,6 +885,9 @@ private fun DetailPlayer(
 
     LaunchedEffect(targetKey, playSignal, startSignal, retrySignal) {
         if (playSignal == 0 && startSignal == 0 && retrySignal == 0) return@LaunchedEffect
+        // 自动连播切过来的这一集：起播时不要弹出控制条（像主流播放器那样直接看画面）
+        val autoStarted = autoNextSignal != lastAutoSignal
+        lastAutoSignal = autoNextSignal
         val ep = source.episodes.getOrNull(episodeIndex) ?: return@LaunchedEffect
         val existing = player
         if (existing != null && preparedKey == targetKey) {
@@ -602,6 +902,8 @@ private fun DetailPlayer(
         }
         resolving = true
         error = null
+        // 自动连播：起播前就把控制条藏掉，避免新视频一出来就弹进度条
+        controlsVisible = !autoStarted
         try {
             var req = container.repo.resolvePlayUrl(site, item, ep)
             if (req.url.isNotBlank() && PlayUrlSniffer.looksLikeWebPage(req.url)) {
@@ -618,9 +920,19 @@ private fun DetailPlayer(
                     playing = isPlaying
                 }
 
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoAspect = videoSize.width.toFloat() / videoSize.height
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
                         durationMs = p.duration.coerceAtLeast(0)
+                    }
+                    // 内嵌预览也要自动连播（以前只有全屏 PlayerScreen 处理 ENDED）
+                    if (playbackState == Player.STATE_ENDED && Prefs.autoNext(context)) {
+                        onEnded()
                     }
                 }
 
@@ -647,15 +959,38 @@ private fun DetailPlayer(
         }
     }
 
-    // 内嵌预览窗口位置固定，控制条常显，避免播放中无法暂停 / 进全屏
+    // 播放中 4 秒后自动隐藏控制条（与全屏播放器一致）；触摸画面可再次唤出
+    LaunchedEffect(controlsVisible, playing) {
+        if (controlsVisible && playing) {
+            delay(4000)
+            controlsVisible = false
+        }
+    }
+
+    // ── 预览窗口尺寸 ────────────────────────────────────────────
+    // 横屏视频：维持 16:9（宽屏设备压到 340dp）。
+    // 比 16:9 更"窄"的视频（短剧 9:16、1:1、4:3…）：像主流播放器那样按
+    // 视频比例给高度 —— 最多占屏幕 62%，宽度铺满、左右留黑边，
+    // 避免把竖屏画面塞进 16:9 的小框里看不清。
+    val config = LocalConfiguration.current
+    val screenW = config.screenWidthDp.dp
+    val screenH = config.screenHeightDp.dp
+    val aspect = videoAspect
+    val adaptFrame = config.orientation == Configuration.ORIENTATION_PORTRAIT &&
+        aspect != null && aspect < 16f / 9f
+    val frame = when {
+        adaptFrame && aspect != null -> {
+            val h = minOf(screenH * 0.62f, screenW / aspect)
+            Modifier.height(h)
+        }
+        wide -> Modifier.height(340.dp)
+        else -> Modifier.aspectRatio(16f / 9f)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (wide) Modifier.height(340.dp)
-                else Modifier.aspectRatio(16f / 9f)
-            )
+            .then(frame)
             .background(Color.Black),
     ) {
         if (player != null) {
@@ -695,7 +1030,9 @@ private fun DetailPlayer(
                 .clickableNoRipple { controlsVisible = !controlsVisible },
         )
 
-        if (episode != null) {
+        // 顶部信息条 / 全屏入口都跟着控制条一起显示隐藏：播放中只留画面，
+        // 触摸一下画面（或暂停）才出现，避免像以前那样一直挂着挡画面。
+        if (episode != null && (controlsVisible || !playing)) {
             Text(
                 text = "${source.name} · ${episode.name}",
                 style = MaterialTheme.typography.labelSmall,
@@ -715,33 +1052,34 @@ private fun DetailPlayer(
             )
         }
 
-        // 常驻全屏入口：控制条会随播放自动隐藏，遥控器也要随时能进全屏
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 8.dp)
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(Color.Black.copy(alpha = 0.55f))
-                .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
-                .clickableNoRipple {
-                    player?.pause()
-                    onFullscreen(episodeIndex, positionMs)
-                }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Default.Fullscreen,
-                contentDescription = "全屏播放",
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = "全屏",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-            )
+        if (controlsVisible || !playing) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 8.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
+                    .clickableNoRipple {
+                        player?.pause()
+                        onFullscreen(episodeIndex, positionMs)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fullscreen,
+                    contentDescription = "全屏播放",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "全屏",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
         }
 
         when {

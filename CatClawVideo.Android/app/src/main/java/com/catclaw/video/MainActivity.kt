@@ -8,8 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.ui.CatClawNavHost
+import com.catclaw.video.ui.DisplaySetupScreen
 import com.catclaw.video.ui.theme.CatClawTheme
 import com.catclaw.video.ui.theme.ThemeState
 
@@ -45,7 +48,15 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             CatClawTheme {
-                CatClawNavHost()
+                // 首次启动先选「显示方式」（手机 / 电视决定全屏转屏策略），选完才能进主界面
+                var displayReady by remember {
+                    mutableStateOf(Prefs.displayOnboarded(this@MainActivity))
+                }
+                if (displayReady) {
+                    CatClawNavHost()
+                } else {
+                    DisplaySetupScreen { displayReady = true }
+                }
             }
         }
     }

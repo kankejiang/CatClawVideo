@@ -2,6 +2,7 @@ package com.catclaw.video.data.provider
 
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodDetail
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodFilterGroup
 import com.catclaw.video.data.model.VodFilterValue
@@ -110,6 +111,10 @@ object SpiderJsonParser {
             if (!el.isJsonObject) return@mapNotNull null
             parseItem(el.asJsonObject, sourceKey, siteName)
         }
+            // ★ 站点偶发返回重复条目（同一 vod_id 出现两次）。UI 列表用
+            //   "sourceKey#id" 当 Lazy 列表 key，重复 key 会让 Compose 直接抛
+            //   IllegalArgumentException 崩进程（实测「爱刷」站点必现）。
+            .distinctBy { it.id }
     }
 
     private fun parseItem(o: JsonObject, sourceKey: String, siteName: String?): VodItem? {
@@ -128,11 +133,61 @@ object SpiderJsonParser {
             // map 形态的字段（红牛等）会给出 action / tag
             action = o.looseStr("action"),
             tag = o.looseStr("vod_tag"),
+            // 列表接口偶尔也带简介（多数站点留空），有就直接用，省一次详情请求
+            content = htmlToText(o.looseStr("vod_content")).ifEmpty { null },
         )
     }
 
-    fun parsePlaySources(json: String): List<VodPlaySource> {
-        val root = parseObj(json) ?: return emptyList()
+    fun parsePlaySources(json: String): List<VodPlaySource> = parseDetail(json).sources
+
+    /**
+     * `detailContent` → 线路 + 简介。
+     *
+     * <p>简介字段名各站不一：标准是 `vod_content`，部分用 `vod_blurb`（一句话简介）；
+     * 两者都可能是 HTML 片段，统一交给 [htmlToText] 清洗。</p>
+     */
+    fun parseDetail(json: String): VodDetail {
+        val root = parseObj(json) ?: return VodDetail()
+        return VodDetail(sourcesFrom(root), contentFrom(root))
+    }
+
+    private fun contentFrom(root: JsonObject): String? {
+        val list = root.get("list") ?: return null
+        if (!list.isJsonArray || list.asJsonArray.size() == 0) return null
+        val first = list.asJsonArray[0]
+        if (!first.isJsonObject) return null
+        val o = first.asJsonObject
+        return htmlToText(o.looseStr("vod_content"))
+            .ifEmpty { htmlToText(o.looseStr("vod_blurb")) }
+            .ifEmpty { null }
+    }
+
+    /**
+     * `vod_content` 常是 `<p>` + `<br>` 的 HTML 片段：去标签、还原常见实体、折叠空白。
+     * 纯文本站点上这个函数原样返回，不会破坏内容。
+     */
+    fun htmlToText(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+            .replace(Regex("(?i)<br\\s*/?>|</p>|</div>|</li>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            // &nbsp; / 全角空格在中文简介里常被当缩进用，统一成普通空格再折叠
+            .replace(Regex("[\\u00A0\\u3000]"), " ")
+            .replace(Regex("[ \\t\\u000B\\f\\r]+"), " ")
+            .replace(Regex(" ?\\n ?"), "\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun sourcesFrom(root: JsonObject): List<VodPlaySource> {
         val list = root.get("list") ?: return emptyList()
         if (!list.isJsonArray || list.asJsonArray.size() == 0) return emptyList()
         val it = list.asJsonArray[0]

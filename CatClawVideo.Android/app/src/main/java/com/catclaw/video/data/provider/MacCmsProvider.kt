@@ -2,6 +2,7 @@ package com.catclaw.video.data.provider
 
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodDetail
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
@@ -143,7 +144,8 @@ class MacCmsProvider {
                 )
             }
             providerLog("[items] ${site.name} 解析到 ${items.size} 条")
-            items
+            // 去重：重复 vod_id 会让 UI 的 Lazy 列表 key 冲突直接崩进程
+            items.distinctBy { it.id }
         } catch (e: Throwable) {
             providerLog("[items] ${site.name} 解析失败：${e.message}")
             emptyList()
@@ -152,16 +154,27 @@ class MacCmsProvider {
 
     // ── 详情 / 线路 ─────────────────────────────────────────────
 
-    fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> {
+    fun getDetail(site: VodSite, item: VodItem): VodDetail {
+        val first = fetchDetailOnce(site, item)
+        if (first.sources.isNotEmpty()) return first
+        // MacCMS 站点偶发超时/返回空体；详情是播放唯一入口，补一次重试
+        providerLog("[detail] ${site.name} 首次为空（id=${item.id}），重试一次")
+        val retry = fetchDetailOnce(site, item)
+        return if (retry.sources.isNotEmpty() || retry.content != null) retry else first
+    }
+
+    private fun fetchDetailOnce(site: VodSite, item: VodItem): VodDetail {
         val raw = getJson(site, "ac=videolist&ids=" + enc(item.id))
-        if (raw.isBlank()) return emptyList()
-        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parsePlaySources(raw)
+        if (raw.isBlank()) return VodDetail()
+        if (MacCmsXml.looksLikeXml(raw)) {
+            return VodDetail(MacCmsXml.parsePlaySources(raw), MacCmsXml.parseIntro(raw))
+        }
         return try {
             val root = JsonParser.parseString(raw).asJsonObject
             val list = root.get("list")
-            if (list == null || !list.isJsonArray || list.asJsonArray.size() == 0) return emptyList()
+            if (list == null || !list.isJsonArray || list.asJsonArray.size() == 0) return VodDetail()
             val it = list.asJsonArray[0]
-            if (!it.isJsonObject) return emptyList()
+            if (!it.isJsonObject) return VodDetail()
             val o = it.asJsonObject
             val from = o.looseStr("vod_play_from")
             val playUrl = o.looseStr("vod_play_url")
@@ -188,12 +201,18 @@ class MacCmsProvider {
                 if (eps.isNotEmpty()) out.add(VodPlaySource(names[i], eps))
                 i++
             }
-            out
+            val intro = SpiderJsonParser.htmlToText(o.looseStr("vod_content"))
+                .ifEmpty { SpiderJsonParser.htmlToText(o.looseStr("vod_blurb")) }
+                .ifEmpty { null }
+            VodDetail(out, intro)
         } catch (e: Throwable) {
             providerLog("[detail] ${site.name} 解析失败：${e.message}")
-            emptyList()
+            VodDetail()
         }
     }
+
+    fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =
+        getDetail(site, item).sources
 
     // ── 播放地址 ────────────────────────────────────────────────
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodCategory
+import com.catclaw.video.data.model.VodDetail
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
@@ -161,13 +162,16 @@ class VodRepository(context: Context) {
         }
     }
 
-    suspend fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =        withContext(Dispatchers.IO) {
-            when {
-                spider.canHandle(site) -> spider.getPlaySources(site, item)
-                macCms.canHandle(site) -> macCms.getPlaySources(site, item)
-                else -> emptyList()
-            }
+    suspend fun getDetail(site: VodSite, item: VodItem): VodDetail = withContext(Dispatchers.IO) {
+        when {
+            spider.canHandle(site) -> spider.getDetail(site, item)
+            macCms.canHandle(site) -> macCms.getDetail(site, item)
+            else -> VodDetail()
         }
+    }
+
+    suspend fun getPlaySources(site: VodSite, item: VodItem): List<VodPlaySource> =
+        getDetail(site, item).sources
 
     suspend fun resolvePlayUrl(site: VodSite, item: VodItem, episode: VodEpisode): PlayRequest =
         withContext(Dispatchers.IO) {

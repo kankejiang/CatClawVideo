@@ -71,15 +71,16 @@ object MacCmsXml {
         return out
     }
 
-    /** `list/video` → 影片条目（字段在属性上）。 */
+    /** `list/video` → 影片条目（字段在属性上）。重复 id 去重，避免 UI 列表 key 冲突。 */
     fun parseItems(raw: String, sourceKey: String): List<VodItem> {
         val out = mutableListOf<VodItem>()
         val doc = parse(raw) ?: return out
         val nodes = doc.getElementsByTagName("video")
+        val seen = HashSet<String>()
         for (i in 0 until nodes.length) {
             val el = nodes.item(i) as? Element ?: continue
             val id = el.getAttribute("id")?.trim().orEmpty()
-            if (id.isEmpty()) continue
+            if (id.isEmpty() || !seen.add(id)) continue
             fun a(name: String) = el.getAttribute(name)?.trim().orEmpty()
             out.add(
                 VodItem(
@@ -96,6 +97,18 @@ object MacCmsXml {
             )
         }
         return out
+    }
+
+    /**
+     * `<video><des>剧情简介</des></video>` → 纯文本简介。
+     * 详情响应里 `des` 通常只有一个；取不到返回 null（列表响应一般没有它）。
+     */
+    fun parseIntro(raw: String): String? {
+        val doc = parse(raw) ?: return null
+        val nodes = doc.getElementsByTagName("des")
+        if (nodes.length == 0) return null
+        val el = nodes.item(0) as? Element ?: return null
+        return SpiderJsonParser.htmlToText(el.textContent ?: "").ifEmpty { null }
     }
 
     /**
