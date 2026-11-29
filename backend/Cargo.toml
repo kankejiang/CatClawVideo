@@ -1,5 +1,5 @@
 [workspace]
-members = ["catclaw-core"]
+members = ["catclaw-core", "art-host"]
 resolver = "2"
 
 [profile.release]

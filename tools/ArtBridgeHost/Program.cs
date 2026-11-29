@@ -34,6 +34,9 @@ try
     try { w.Dispose(); r.Dispose(); } catch { /* 让出单客户端端口给父进程 */ }
 
     Console.WriteLine($"PORT={guest.BridgePort}");
+    // 爬虫回的播放地址写的是它自己 /proxy 的 guest 回环端口（9978），
+    // 宿主必须换成 hostfwd 隧道端口才连得上。没有隧道就报 0，父进程按原样用。
+    Console.WriteLine($"TUNNELS=proxy={guest.ProxyTunnelPort};goproxy={guest.GoProxyTunnelPort}");
     Console.Out.Flush();
     Log($"[art] ready port={guest.BridgePort} mem={memMb}MB");
 

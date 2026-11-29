@@ -31,6 +31,8 @@ public static class SpiderUiHost
     private static ContentDialog? _dialog;
     private static bool _suppressClose;
     private static bool _answered;
+    /// <summary>当前对话框事件来自哪条桥：true=ART guest（ui-result 必须写回 ART 通道）。</summary>
+    private static volatile bool _dialogFromArt;
     private static TextBlock? _status;
     private static string _title = "";
 
@@ -46,10 +48,12 @@ public static class SpiderUiHost
         Log("initialized dispatcher=" + (_dispatcher is not null));
     }
 
-    private static void OnUiEvent(object? sender, JsonElement ev)
+    private static void OnUiEvent(object? sender, TvBoxRuntime.UiEventPayload payload)
     {
+        var ev = payload.Event;
+        _dialogFromArt = payload.FromArt;
         var name = GetString(ev, "ev");
-        Log("OnUiEvent " + name + " seq=" + GetInt(ev, "seq", -1));
+        Log("OnUiEvent " + name + " seq=" + GetInt(ev, "seq", -1) + " fromArt=" + payload.FromArt);
         var dispatcher = _dispatcher;
         if (dispatcher is null)
         {
@@ -172,7 +176,7 @@ public static class SpiderUiHost
             }
             if (!_answered && _seq == seq)
             {
-                _ = TvBoxRuntime.Instance.SendUiResultAsync(seq, -2);
+                _ = TvBoxRuntime.Instance.SendUiResultAsync(seq, -2, _dialogFromArt);
             }
             if (ReferenceEquals(_dialog, dialog))
             {
@@ -267,7 +271,7 @@ public static class SpiderUiHost
         _answered = true;
         try
         {
-            await TvBoxRuntime.Instance.SendUiResultAsync(seq, which);
+            await TvBoxRuntime.Instance.SendUiResultAsync(seq, which, _dialogFromArt);
         }
         catch (Exception ex)
         {
@@ -773,7 +777,7 @@ public static class SpiderUiHost
                 if (_seq == seq)
                 {
                     _answered = true;
-                    await TvBoxRuntime.Instance.SendUiResultAsync(seq, idx);
+                    await TvBoxRuntime.Instance.SendUiResultAsync(seq, idx, _dialogFromArt);
                     HideCurrent();
                 }
             };

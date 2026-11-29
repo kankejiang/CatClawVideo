@@ -557,11 +557,29 @@ public sealed class TvBoxRuntime : IDisposable
     private volatile bool _artReady;
     private TcpClient? _artClient;
 
+    // guest 里爬虫的 /proxy 与 GoProxy 都绑在 guest 回环，宿主经 hostfwd 隧道才可达。
+    // 端口由 ArtBridgeHost 的 TUNNELS= 行给出（每次起 VM 动态分配）。
+    private volatile int _artProxyPort;
+    private volatile int _artGoProxyPort;
+
     /// <summary>
     /// JavaBridge 上行事件（ui-dialog / ui-qr / ui-rows / ui-dismiss / ui-toast）。
     /// 这些事件没有 id，不能当请求响应处理；由 SpiderUiHost 渲染成 WinUI 原生对话框。
     /// </summary>
-    public event EventHandler<JsonElement>? UiEventReceived;
+    public event EventHandler<UiEventPayload>? UiEventReceived;
+
+    /// <summary>上行 UI 事件 + 它来自哪条桥（false=.NET/JRE 桥 stdin，true=ART guest 桥）。</summary>
+    public sealed class UiEventPayload : EventArgs
+    {
+        public JsonElement Event { get; }
+        public bool FromArt { get; }
+
+        public UiEventPayload(JsonElement ev, bool fromArt)
+        {
+            Event = ev;
+            FromArt = fromArt;
+        }
+    }
 
     private TvBoxRuntime()
     {
@@ -741,6 +759,18 @@ public sealed class TvBoxRuntime : IDisposable
             }
             psi.Environment["ART_MEM_MB"] = Environment.GetEnvironmentVariable("CATCLAW_ART_MEM_MB") ?? "8192";
 
+            // 发布版：QemuGuest 与 exe 同目录。Rust 宿主的 cwd 不一定是安装目录，
+            // 所以显式给 ART_RUNTIME_DIR（显式 CATCLAW_ART_RUNTIME 优先）。
+            if (string.IsNullOrWhiteSpace(runtimeDir))
+            {
+                var bundledGuest = Path.Combine(AppContext.BaseDirectory, "QemuGuest");
+                if (Directory.Exists(bundledGuest))
+                {
+                    psi.Environment["ART_RUNTIME_DIR"] = bundledGuest;
+                }
+            }
+            psi.WorkingDirectory = AppContext.BaseDirectory;
+
             _artHost = Process.Start(psi) ?? throw new InvalidOperationException("ART 桥进程启动失败");
             _ = Task.Run(() => DrainArtErrorAsync(_artHost));
 
@@ -753,6 +783,31 @@ public sealed class TvBoxRuntime : IDisposable
                 throw new InvalidOperationException($"ART 桥没有给出端口（首行：{portLine ?? "(null)"}）");
             }
 
+            // 可选第二行 TUNNELS=proxy=<宿主端口>;goproxy=<宿主端口>；旧版 exe 没有这行。
+            _artProxyPort = 0;
+            _artGoProxyPort = 0;
+            try
+            {
+                var tunnelLine = await _artHost.StandardOutput.ReadLineAsync()
+                    .WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+                if (tunnelLine is not null && tunnelLine.StartsWith("TUNNELS=", StringComparison.Ordinal))
+                {
+                    foreach (var part in tunnelLine[8..].Split(';', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var kv = part.Split('=', 2);
+                        if (kv.Length != 2 || !int.TryParse(kv[1], out var pp) || pp <= 0)
+                        {
+                            continue;
+                        }
+                        if (kv[0] == "proxy") _artProxyPort = pp;
+                        else if (kv[0] == "goproxy") _artGoProxyPort = pp;
+                    }
+                }
+            }
+            catch (TimeoutException)
+            {
+            }
+
             var client = new TcpClient { NoDelay = true };
             await client.ConnectAsync("127.0.0.1", port).ConfigureAwait(false);
             _artClient = client;
@@ -761,7 +816,7 @@ public sealed class TvBoxRuntime : IDisposable
             var reader = new StreamReader(stream, Encoding.UTF8);
             _ = Task.Run(() => ReadLoopAsync(reader));
             _artReady = true;
-            LoadLog($"ART 桥就绪 port={port}");
+            LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort}");
         }
         finally
         {
@@ -794,10 +849,42 @@ public sealed class TvBoxRuntime : IDisposable
     private static string ResolveArtHostExe()
     {
         var env = Environment.GetEnvironmentVariable("CATCLAW_ART_HOST");
+        var rustCandidates = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "catclaw-art-host.exe"),
+            @"D:\Code\CatClawVideo\backend\target\release\catclaw-art-host.exe",
+        };
+
+        // 1) 直接给路径
         if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
         {
             return env;
         }
+        var forceDotnet = string.Equals(env, "dotnet", StringComparison.OrdinalIgnoreCase);
+        var forceRust = string.Equals(env, "rust", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(env) && !forceDotnet && !forceRust)
+        {
+            throw new FileNotFoundException($"CATCLAW_ART_HOST 指向的文件不存在：{env}");
+        }
+
+        // 2) 默认优先 Rust 宿主；CATCLAW_ART_HOST=dotnet 强制回退 .NET。
+        if (!forceDotnet)
+        {
+            foreach (var candidate in rustCandidates)
+            {
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            if (forceRust)
+            {
+                throw new FileNotFoundException(
+                    "CATCLAW_ART_HOST=rust，但找不到 catclaw-art-host.exe（先跑 tools\\build-art-host.bat）");
+            }
+        }
+
+        // 3) .NET 回退
         var roots = new[] { AppContext.BaseDirectory, @"D:\Code\CatClawVideo\tools\ArtBridgeHost\bin\Release\net11.0" };
         foreach (var root in roots)
         {
@@ -807,7 +894,7 @@ public sealed class TvBoxRuntime : IDisposable
                 return p;
             }
         }
-        throw new FileNotFoundException("找不到 ArtBridgeHost.exe（ART 通道）");
+        throw new FileNotFoundException("找不到 ART 宿主（catclaw-art-host.exe / ArtBridgeHost.exe）");
     }
 
     private static void LoadLog(string text)
@@ -862,13 +949,39 @@ public sealed class TvBoxRuntime : IDisposable
         return await CallAsync(site.Key, "action", action);
     }
 
-    /// <summary>回传原生对话框的用户操作（which：列表下标≥0，按钮 -1/-2/-3）。</summary>
-    public async Task SendUiResultAsync(int seq, int which)
+    /// <summary>
+    /// 回传原生对话框的用户操作（which：列表下标≥0，按钮 -1/-2/-3）。
+    /// <para>必须写回**产生该 ui 事件的那条桥**：ART guest 的对话框事件来自
+    /// <c>_artOut</c>，JRE 桥的来自 <c>_stdin</c>。以前只写 <c>_stdin</c>，
+    /// ART 站点上就表现为「弹窗点按钮没反应」（结果被静默丢弃）。</para>
+    /// </summary>
+    public async Task SendUiResultAsync(int seq, int which, bool useArt = false)
     {
-        if (_stdin is null || _process is null || _process.HasExited)
+        StreamWriter? writer;
+        if (useArt)
         {
+            if (!_artReady || _artOut is null || _artHost is not { HasExited: false })
+            {
+                LogUiResult($"ART 通道未就绪，丢弃 ui-result seq={seq} which={which}");
+                return;
+            }
+            writer = _artOut;
+        }
+        else if (_stdin is not null && _process is { HasExited: false })
+        {
+            writer = _stdin;
+        }
+        else if (_artReady && _artOut is not null && _artHost is { HasExited: false })
+        {
+            // 兜底：事件源未标注时，ART 在跑就用 ART（当前产品默认就是 ART 通道）。
+            writer = _artOut;
+        }
+        else
+        {
+            LogUiResult($"没有可用通道，丢弃 ui-result seq={seq} which={which}");
             return;
         }
+
         var line = new JsonObject
         {
             ["id"] = -1,
@@ -879,12 +992,26 @@ public sealed class TvBoxRuntime : IDisposable
         await _writeGate.WaitAsync();
         try
         {
-            await _stdin.WriteLineAsync(line);
-            await _stdin.FlushAsync();
+            await writer.WriteLineAsync(line);
+            await writer.FlushAsync();
+            LogUiResult($"sent ui-result seq={seq} which={which} art={ReferenceEquals(writer, _artOut)}");
         }
         finally
         {
             _writeGate.Release();
+        }
+    }
+
+    private static void LogUiResult(string text)
+    {
+        try
+        {
+            File.AppendAllText(
+                Path.Combine(DataDir(), "ui-host.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
+        }
+        catch
+        {
         }
     }
 
@@ -1035,6 +1162,32 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// guest 里的爬虫把播放地址写成它自己的回环端口（/proxy=9978、GoProxy=5266），
+    /// 宿主侧换成 QEMU hostfwd 隧道端口。只改这两个端点，其余原样。
+    /// </summary>
+    private string RewriteArtEndpoints(string line)
+    {
+        if (_artProxyPort > 0)
+        {
+            line = line.Replace("127.0.0.1:9978", "127.0.0.1:" + _artProxyPort, StringComparison.Ordinal)
+                       .Replace("localhost:9978", "127.0.0.1:" + _artProxyPort, StringComparison.Ordinal);
+            // 壳的本地流中转（Art.java GUEST_STREAM_PORT：guest 内 6678..6686，play URL 形如
+            // http://127.0.0.1:6678/proxy/play/<盘>/<文件>）宿主直接连不到；必须也走 proxy 隧道，
+            // Art 的 9978 /proxy 服务会把 /proxy/play/ 原样透传给壳流服务（含 gp= 与 66xx 扫描）。
+            line = System.Text.RegularExpressions.Regex.Replace(
+                line,
+                @"(?:127\.0\.0\.1|localhost):66(?:7[89]|8[0-6])",
+                "127.0.0.1:" + _artProxyPort);
+        }
+        if (_artGoProxyPort > 0)
+        {
+            line = line.Replace("127.0.0.1:5266", "127.0.0.1:" + _artGoProxyPort, StringComparison.Ordinal)
+                       .Replace("localhost:5266", "127.0.0.1:" + _artGoProxyPort, StringComparison.Ordinal);
+        }
+        return line;
+    }
+
     /// <summary>ART 通道（TCP）读取循环，与进程版共用同一套消息分发。</summary>
     private async Task ReadLoopAsync(StreamReader reader)
     {
@@ -1047,7 +1200,7 @@ public sealed class TvBoxRuntime : IDisposable
                 {
                     break;
                 }
-                DispatchLine(line);
+                DispatchLine(RewriteArtEndpoints(line), fromArt: true);
             }
         }
         catch
@@ -1059,7 +1212,7 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    private void DispatchLine(string line)
+    private void DispatchLine(string line, bool fromArt = false)
     {
         if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith("{"))
         {
@@ -1076,7 +1229,7 @@ public sealed class TvBoxRuntime : IDisposable
                 {
                     try
                     {
-                        UiEventReceived?.Invoke(this, root.Clone());
+                        UiEventReceived?.Invoke(this, new UiEventPayload(root.Clone(), fromArt));
                     }
                     catch
                     {
@@ -1130,7 +1283,13 @@ public sealed class TvBoxRuntime : IDisposable
         {
             return candidate;
         }
-        return @"D:\Code\.jretest";
+        // 发布版：bridgeRoot 是安装目录\JavaBridge，上两级可能不可写/不存在；
+        // 工作目录必须存在，统一落到用户可写的 LocalAppData。
+        var local = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "CatClawVideo", "jretest");
+        Directory.CreateDirectory(local);
+        return local;
     }
 
     private static string? ResolveArmRuntimeFile(string runtimeDir, string name, string envName)

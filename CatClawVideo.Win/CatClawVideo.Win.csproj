@@ -43,6 +43,22 @@
     </Content>
   </ItemGroup>
 
+  <!-- Rust ART 宿主（catclaw-art-host.exe，可选替代 .NET ArtBridgeHost） -->
+  <Target Name="CopyRustArtHost" AfterTargets="Build"
+          Condition="Exists('..\backend\target\release\catclaw-art-host.exe')">
+    <Copy SourceFiles="..\backend\target\release\catclaw-art-host.exe"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- dotnet publish 时 $(OutDir) 不是 publish 目录，需要单独再拷一份。 -->
+  <Target Name="CopyRustArtHostToPublish" AfterTargets="Publish"
+          Condition="Exists('..\backend\target\release\catclaw-art-host.exe')">
+    <Copy SourceFiles="..\backend\target\release\catclaw-art-host.exe"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
   <!-- Rust cdylib：先由 build-win.ps1 或 cargo build（release）产出，再拷到输出目录。 -->
   <Target Name="CopyRustCore" AfterTargets="Build">
     <Copy SourceFiles="..\backend\target\release\catclaw_core.dll"

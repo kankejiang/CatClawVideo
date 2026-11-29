@@ -1,0 +1,12 @@
+[package]
+name = "catclaw-art-host"
+version = "0.1.0"
+edition = "2021"
+description = "Rust host backend for the x86_64 ART guest (Android 13 ART + libndk_translation native bridge)"
+publish = false
+
+[[bin]]
+name = "catclaw-art-host"
+path = "src/main.rs"
+
+[dependencies]
