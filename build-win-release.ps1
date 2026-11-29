@@ -100,6 +100,63 @@ if (-not (Test-Path $pri)) {
 }
 
 Write-Host ""
+Write-Host "[2.5/3] 拷贝安卓运行时（QemuGuest）与 JavaBridge…" -ForegroundColor Yellow
+$guestSrc = Join-Path $root "QemuGuest"
+$javaSrc = Join-Path $root "JavaBridge"
+$guestRequired = @(
+    "qemu-system-x86_64.exe",
+    "x86guest\art_initrd_x64.gz",
+    "x86guest\vmlinuz-6.1.0-50-amd64"
+)
+foreach ($rel in $guestRequired) {
+    if (-not (Test-Path (Join-Path $guestSrc $rel))) {
+        Write-Host "缺少安卓运行时文件：QemuGuest\$rel" -ForegroundColor Red
+        Pause-And-Exit 1
+    }
+}
+$javaRequired = @(
+    "jre\bin\java.exe",
+    "bridge.jar",
+    "vendor\deps\org-json.jar",
+    "vendor\dex2jar"
+)
+foreach ($rel in $javaRequired) {
+    if (-not (Test-Path (Join-Path $javaSrc $rel))) {
+        Write-Host "缺少 JavaBridge 文件：JavaBridge\$rel" -ForegroundColor Red
+        Pause-And-Exit 1
+    }
+}
+if (-not (Test-Path (Join-Path $publishDir "catclaw-art-host.exe"))) {
+    Write-Host "发布产物缺少 catclaw-art-host.exe（先跑 tools\build-art-host.bat）" -ForegroundColor Red
+    Pause-And-Exit 1
+}
+
+$guestDst = Join-Path $publishDir "QemuGuest"
+if (Test-Path $guestDst) {
+    Remove-Item $guestDst -Recurse -Force -ErrorAction SilentlyContinue
+}
+# 只带运行时，不带开发期的日志/缓存；QemuGuest 里现在只有 qemu + share + x86guest。
+& robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) {
+    Write-Host "拷贝 QemuGuest 失败（robocopy exit=$LASTEXITCODE）" -ForegroundColor Red
+    Pause-And-Exit 1
+}
+
+$javaDst = Join-Path $publishDir "JavaBridge"
+if (Test-Path $javaDst) {
+    Remove-Item $javaDst -Recurse -Force -ErrorAction SilentlyContinue
+}
+New-Item -ItemType Directory -Force -Path $javaDst | Out-Null
+Copy-Item (Join-Path $javaSrc "bridge.jar") (Join-Path $javaDst "bridge.jar") -Force
+& robocopy (Join-Path $javaSrc "jre") (Join-Path $javaDst "jre") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\jre 失败" -ForegroundColor Red; Pause-And-Exit 1 }
+& robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "vendor") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
+
+$pubSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
+Write-Host ("  发布目录: {0} MB（含 QemuGuest + JavaBridge）" -f [math]::Round($pubSize / 1MB, 1))
+
+Write-Host ""
 Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
 & $iscc "/DMyAppVersion=$ver" "/DMyPublishDir=$publishDir" $issFile
 if ($LASTEXITCODE -ne 0) {

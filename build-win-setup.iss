@@ -1,4 +1,4 @@
-; 猫爪影视 Windows 安装程序（Inno Setup 6/7）
+﻿; 猫爪影视 Windows 安装程序（Inno Setup 6/7）
 ; 用法: build-win-release.ps1 会先 publish，再调用本文件。
 ;       也可手工: ISCC.exe /DMyAppVersion=0.3.5 /DMyPublishDir=CatClawVideo.Win\bin\win-release\publish build-win-setup.iss
 ; 发布目录: WinUI 3 + Rust cdylib + libmpv 的自包含绿色目录。
@@ -57,6 +57,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}(&R)";
 ; 从旧 MAUI 版升级时清掉旧入口；用户数据在 %LOCALAPPDATA%\CatClawVideo，不在这里。
 Type: files; Name: "{app}\CatClawVideo.Maui.*"
 Type: filesandordirs; Name: "{app}\QemuGuest"
+Type: filesandordirs; Name: "{app}\JavaBridge"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
