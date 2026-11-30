@@ -1,7 +1,12 @@
 package com.catclaw.video.app
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.catclaw.video.data.db.VideoDatabase
+import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.model.ParseRule
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodCategory
@@ -109,6 +114,14 @@ class AppContainer(context: Context) {
     /** 本地代理（爬虫 /proxy 回调、网盘配置页、防盗链取流都依赖它）。 */
     val proxy: com.catclaw.video.data.provider.LocalProxyServer =
         com.catclaw.video.data.provider.LocalProxyServer(repo.spiderRuntime)
+
+    init {
+        // 诊断日志出口：站点/爬虫/代理/弹幕日志统一走 AppLog（DEBUG 级别），
+        // 设置页打开「诊断日志」后才会真正落盘，否则只进 logcat 与内存环形缓冲。
+        VodRepository.logger = { AppLog.d("Provider", it) }
+        proxy.logger = { AppLog.d("Proxy", it) }
+        com.catclaw.video.data.danmaku.DanmakuSource.logger = { AppLog.d("Danmaku", it) }
+    }
 
     private val _sites = MutableStateFlow<List<VodSite>>(emptyList())
     val sites: StateFlow<List<VodSite>> = _sites.asStateFlow()
@@ -342,6 +355,46 @@ class AppContainer(context: Context) {
         }
     }
 
+    // ── 首页列表会话状态 ────────────────────────────────────────
+    // Compose 导航在进入详情页时会销毁首页组合，普通 remember 全部丢失。
+    // 这些状态放到容器里：返回详情页/切底部标签后能恢复原分类、已加载页与滚动位置，
+    // 也不会因为重新组合而重复打站点接口（玩偶这类慢站点会因此频繁「加载失败」）。
+
+    var homeSiteKey: String? = null
+    /** 状态对象公开给首页直接 `by` 委托：组合销毁后值仍然在容器里。 */
+    val homeCategoryIdState = mutableStateOf<String?>(null)
+    var homeCategoryId by homeCategoryIdState
+    val homeFiltersState = mutableStateOf<Map<String, Map<String, String>>>(emptyMap())
+    var homeFilters by homeFiltersState
+    val homeItemsState = mutableStateOf<List<VodItem>>(emptyList())
+    var homeItems by homeItemsState
+    val homePageState = mutableIntStateOf(1)
+    var homePage by homePageState
+    val homeHasMoreState = mutableStateOf(false)
+    var homeHasMore by homeHasMoreState
+    val homeScrollIndexState = mutableIntStateOf(0)
+    var homeScrollIndex by homeScrollIndexState
+    /** 站点 + 分类 + 筛选的指纹；命中时首页直接用缓存，不再请求。 */
+    var homeCacheKey: String? = null
+    /** 首页推荐位（homeVideoContent + homeContent.list），同样跨页面保留。 */
+    val homeFeedState = mutableStateOf<List<VodItem>>(emptyList())
+    var homeFeed by homeFeedState
+    var homeFeedSiteKey: String? = null
+
+    /** 切站/换订阅时清空首页缓存。 */
+    fun resetHomeState() {
+        homeSiteKey = null
+        homeCategoryId = null
+        homeFilters = emptyMap()
+        homeItems = emptyList()
+        homePage = 1
+        homeHasMore = false
+        homeScrollIndex = 0
+        homeCacheKey = null
+        homeFeed = emptyList()
+        homeFeedSiteKey = null
+    }
+
     fun findItem(sourceKey: String, itemId: String): VodItem? = itemIndex["$sourceKey#$itemId"]
 
     val playableSites: List<VodSite> get() = _sites.value.filter { it.playable }
@@ -355,6 +408,8 @@ class AppContainer(context: Context) {
      */
     suspend fun loadSubscription(rawUrl: String, lineIndex: Int = -1): Result<List<VodSite>> =
         withContext(Dispatchers.IO) {
+            // 换订阅：首页旧分类/列表全部作废，避免新订阅首屏还挂着上一个订阅的内容
+            resetHomeState()
             _loading.value = true
             _error.value = null
             try {
@@ -410,6 +465,10 @@ class AppContainer(context: Context) {
                 // 把订阅声明的 VIP 解析器 flags 下发给爬虫运行时
                 // （playerContent 第三参；缺了它很多网盘/VIP 源返回空）
                 repo.spiderRuntime.vipParseFlags = parsed.vipFlags
+                // Python 源依赖别名（getDependence）需要整份配置里的 api->ext 映射
+                runCatching {
+                    com.undcover.freedom.pyramid.PythonLoader.getInstance().setConfig(decoded)
+                }
                 // 弹幕模板：订阅顶层 danmaku（Replace 见 DanmakuSource.load）
                 danmakuTemplate = parsed.danmakuUrl
                 // 解析接口：网页播放地址优先走订阅声明的 JSON 解析
@@ -458,6 +517,12 @@ class AppContainer(context: Context) {
     // ── 站点与分类 ──────────────────────────────────────────────
 
     suspend fun selectSite(site: VodSite) {
+        // 换站才清首页缓存；同站刷新（分类补拉/下拉刷新）要保留已加载的分页
+        if (_currentSite.value?.key != site.key) {
+            resetHomeState()
+            // 先清空旧站分类，首页会等 loading 结束再取首屏，避免拿旧分类发一次请求
+            _categories.value = emptyList()
+        }
         _currentSite.value = site
         com.catclaw.video.data.prefs.Prefs.setSiteKey(appContext, site.key)
         _loading.value = true

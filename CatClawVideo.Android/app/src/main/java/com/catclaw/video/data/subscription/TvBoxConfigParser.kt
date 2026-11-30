@@ -337,6 +337,9 @@ object TvBoxConfigParser {
                         jarPath?.endsWith(".js", ignoreCase = true) == true ||
                         jarPath?.contains(".js?", ignoreCase = true) == true) -> true
 
+                // Python 脚本源：api 为 .py，宿主内置 Chaquopy + pyramid（TVBox python flavor）
+                spiderKind == SpiderKind.PYTHON -> true
+
                 else -> false
             }
             // TVBox 的约定是「默认都参与搜索，站点可用 searchable=0 关掉」，
@@ -380,6 +383,13 @@ object TvBoxConfigParser {
         ) {
             return SpiderKind.SCRIPT
         }
+        // TVBox python flavor：type=3 + .py 交给 Chaquopy PythonSpider
+        if (api.endsWith(".py", ignoreCase = true) ||
+            api.contains(".py?", ignoreCase = true) ||
+            pkgPath?.endsWith(".py", ignoreCase = true) == true
+        ) {
+            return SpiderKind.PYTHON
+        }
         if (api.startsWith("csp_", ignoreCase = true)) {
             // spider 包是 .js 时 csp_ 站点也走 JS 引擎
             return if (pkgIsJs) SpiderKind.SCRIPT else SpiderKind.JAR
@@ -398,6 +408,7 @@ object TvBoxConfigParser {
         jarPath: String?,
     ): String = when {
         kind == SpiderKind.SCRIPT -> "JS 脚本源 · 脚本地址缺失或不可用"
+        kind == SpiderKind.PYTHON -> "Python 脚本源 · 脚本地址缺失或运行时未就绪"
         kind == SpiderKind.JAR && api.startsWith("csp_", ignoreCase = true) && jarPath.isNullOrEmpty() ->
             "缺少 spider 包地址（订阅未声明 jar/spider）"
         type == 3 -> "爬虫源类型不识别：${api.take(48)}"

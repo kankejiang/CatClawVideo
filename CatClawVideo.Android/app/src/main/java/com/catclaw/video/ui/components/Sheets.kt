@@ -192,6 +192,7 @@ private fun SitePickerRow(site: VodSite, selected: Boolean, onClick: () -> Unit)
 internal fun typeLabel(site: VodSite): String = when {
     site.spiderKind == SpiderKind.JAR -> "jar 爬虫"
     site.spiderKind == SpiderKind.SCRIPT -> "脚本源"
+    site.spiderKind == SpiderKind.PYTHON -> "python 源"
     site.type == 0 -> "MacCMS XML"
     site.type == 1 -> "MacCMS JSON"
     else -> "type ${site.type}"

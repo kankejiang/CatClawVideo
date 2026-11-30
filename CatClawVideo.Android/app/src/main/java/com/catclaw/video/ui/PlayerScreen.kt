@@ -586,6 +586,14 @@ fun PlayerScreen(
         }
     }
 
+    // 播放页全屏：状态栏和导航栏都收起（滑动可临时唤出）；退出后按横竖屏策略恢复
+    DisposableEffect(Unit) {
+        (activity as? com.catclaw.video.MainActivity)?.setImmersivePlayer(true)
+        onDispose {
+            (activity as? com.catclaw.video.MainActivity)?.setImmersivePlayer(false)
+        }
+    }
+
     /** 弹幕匹配用的集名：优先「第N集/话/期」或 EPxx；网盘文件名兜底用序号。 */
     fun danmakuEpisode(): String {
         val raw = episode?.name.orEmpty()

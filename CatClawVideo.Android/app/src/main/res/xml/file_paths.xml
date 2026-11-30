@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 诊断包导出：zip 生成在 cacheDir 下，通过 FileProvider 分享 -->
+<paths>
+    <cache-path name="diag_cache" path="." />
+</paths>

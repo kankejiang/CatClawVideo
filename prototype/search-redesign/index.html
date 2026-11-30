@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>猫爪影视 · 搜索页改版原型</title>
+<style>
+  :root{
+    --bg:#07080c;
+    --surface:#12151d;
+    --surface-2:#181c26;
+    --sunken:#0b0d13;
+    --line:rgba(255,255,255,.08);
+    --line-strong:rgba(255,255,255,.14);
+    --text:#f3f5f9;
+    --text-2:#98a1b3;
+    --text-3:#6b7487;
+    --brand:#ff6b35;
+    --brand-2:#ffb547;
+    --brand-soft:#2a1912;
+    --danger:#ff4d5e;
+    --radius:14px;
+    --mono:"SF Mono",ui-monospace,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#0a0b0f;color:var(--text);font-family:var(--sans)}
+  body{padding:22px 18px 60px;display:flex;flex-direction:column;align-items:center;gap:18px}
+  .demo-bar{width:min(100%,900px);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--text-2)}
+  .brand b{color:var(--text);font-size:15px}
+  .paw{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ffb547,#ff6b35 70%);box-shadow:0 0 18px rgba(255,107,53,.35)}
+  .tag{font-size:11px;color:var(--text-3);border:1px solid var(--line);padding:3px 8px;border-radius:999px}
+  .seg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:3px;gap:2px}
+  .seg button{all:unset;cursor:pointer;font-size:12.5px;color:var(--text-2);padding:7px 16px;border-radius:999px;transition:.18s}
+  .seg button.active{background:var(--brand);color:#1a0b03;font-weight:700}
+  .hint{font-size:12px;color:var(--text-3);width:100%;text-align:center;margin-top:-6px}
+
+  .stage{display:flex;gap:36px;flex-wrap:wrap;justify-content:center;align-items:flex-start}
+  .device{position:relative;background:#000;border-radius:38px;padding:10px;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.08)}
+  .device.portrait{width:400px;height:846px}
+  .device.landscape{width:858px;height:406px;border-radius:28px;padding:8px}
+  .screen{position:relative;width:100%;height:100%;border-radius:30px;overflow:hidden;background:var(--bg)}
+  .device.landscape .screen{border-radius:22px}
+
+  /* ============ 竖屏 ============ */
+  .portrait-app{position:absolute;inset:0;display:flex;flex-direction:column;background:
+    radial-gradient(120% 40% at 50% -10%,rgba(255,107,53,.10),transparent 60%),var(--bg)}
+  .statusbar{height:30px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:11px;color:var(--text-2);font-family:var(--mono)}
+  .statusbar .right{display:flex;gap:7px;align-items:center}
+  .page-head{padding:8px 20px 12px}
+  .page-head h1{margin:0;font-size:27px;letter-spacing:.5px}
+  .page-head p{margin:5px 0 0;font-size:12.5px;color:var(--text-3)}
+  .page-head p b{color:var(--brand-2);font-weight:600}
+
+  .searchwrap{padding:0 16px}
+  .searchbox{display:flex;align-items:center;gap:10px;height:52px;padding:0 10px 0 16px;border-radius:16px;background:var(--surface-2);border:1px solid var(--line-strong);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+  .searchbox svg{flex:none;color:var(--text-3)}
+  .searchbox input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font-size:16px;font-family:var(--sans)}
+  .searchbox input::placeholder{color:var(--text-3)}
+  .icon-btn{all:unset;cursor:pointer;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--text-2)}
+  .icon-btn:hover{background:rgba(255,255,255,.06)}
+  .clear-btn{background:rgba(255,255,255,.06);width:26px;height:26px}
+
+  .resultbar{display:flex;align-items:center;gap:8px;padding:16px 16px 10px}
+  .result-count{font-size:12.5px;color:var(--text-2);white-space:nowrap}
+  .result-count b{color:var(--text);font-size:14px;margin:0 2px}
+  .spacer{flex:1}
+  .chip-btn{all:unset;cursor:pointer;display:flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:999px;font-size:12.5px;color:var(--text);background:var(--surface);border:1px solid var(--line-strong);transition:.16s;white-space:nowrap}
+  .chip-btn:hover{border-color:rgba(255,107,53,.55)}
+  .chip-btn.active{border-color:rgba(255,107,53,.6);background:var(--brand-soft);color:var(--brand-2)}
+  .chip-btn .caret{transition:.2s}
+  .chip-btn.open .caret{transform:rotate(180deg)}
+  .view-btn{all:unset;cursor:pointer;font-size:12.5px;color:var(--text-2);padding:0 4px;white-space:nowrap}
+  .view-btn:hover{color:var(--brand-2)}
+
+  /* 下拉框 */
+  .dropdown{position:absolute;left:16px;right:16px;top:196px;z-index:30;background:#141822;border:1px solid var(--line-strong);border-radius:18px;box-shadow:0 26px 60px rgba(0,0,0,.65);overflow:hidden;transform-origin:top right;display:none}
+  .dropdown.show{display:block;animation:pop .18s ease-out}
+  @keyframes pop{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
+  .dd-head{padding:12px 14px 8px;display:flex;align-items:center;justify-content:space-between}
+  .dd-title{font-size:13px;font-weight:700}
+  .dd-sub{font-size:11px;color:var(--text-3);font-family:var(--mono)}
+  .dd-search{margin:0 12px 8px;display:flex;align-items:center;gap:8px;height:36px;border-radius:10px;background:var(--sunken);border:1px solid var(--line);padding:0 10px}
+  .dd-search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font-size:13px}
+  .dd-list{max-height:286px;overflow:auto;padding:4px 6px 10px}
+  .dd-list::-webkit-scrollbar{width:6px}
+  .dd-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:6px}
+  .site-opt{width:100%;all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;color:var(--text-2);font-size:13px}
+  .site-opt:hover{background:rgba(255,255,255,.05)}
+  .site-opt.active{background:var(--brand-soft);color:var(--brand-2)}
+  .site-dot{width:7px;height:7px;border-radius:50%;background:var(--line-strong);flex:none}
+  .site-opt.active .site-dot{background:var(--brand);box-shadow:0 0 10px rgba(255,107,53,.7)}
+  .site-opt .n{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--text-3)}
+  .site-opt.active .n{color:var(--brand-2)}
+  .dd-foot{border-top:1px solid var(--line);padding:8px 14px;font-size:11px;color:var(--text-3);display:flex;justify-content:space-between}
+
+  .scrim{position:absolute;inset:0;background:rgba(0,0,0,.45);z-index:20;display:none}
+  .scrim.show{display:block}
+
+  /* 结果 */
+  .results{flex:1;min-height:0;overflow-y:auto;padding:2px 16px 92px;scrollbar-width:none}
+  .results::-webkit-scrollbar{display:none}
+  .row{display:flex;gap:12px;padding:9px;border-radius:14px;background:var(--surface);border:1px solid var(--line);margin-bottom:9px;transition:border-color .16s}
+  .row:hover{border-color:rgba(255,107,53,.4)}
+  .poster{width:58px;height:82px;border-radius:9px;object-fit:cover;background:linear-gradient(160deg,#2a1a14,#12151d);flex:none}
+  .row-main{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:5px}
+  .row-title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row-meta{font-size:11.5px;color:var(--text-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .badge{font-size:10.5px;padding:2px 7px;border-radius:999px;border:1px solid rgba(255,107,53,.35);color:var(--brand-2);background:rgba(255,107,53,.08);white-space:nowrap}
+  .badge.dim{border-color:var(--line-strong);color:var(--text-2);background:transparent}
+  .row-note{font-size:11px;color:var(--text-3)}
+
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .card{min-width:0}
+  .card .poster{width:100%;height:auto;aspect-ratio:2/3}
+  .card-title{margin-top:6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card-sub{margin-top:2px;font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  .empty-note{margin:18px 0;padding:18px 14px;border-radius:14px;border:1px dashed var(--line-strong);color:var(--text-3);font-size:12.5px;text-align:center;line-height:1.7}
+
+  .bottomnav{position:absolute;left:0;right:0;bottom:0;height:76px;display:flex;align-items:center;justify-content:space-around;background:rgba(10,12,17,.94);border-top:1px solid var(--line);backdrop-filter:blur(14px)}
+  .nav-item{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:var(--text-3)}
+  .nav-item.on{color:var(--brand)}
+  .nav-item svg{width:22px;height:22px}
+
+  /* ============ 横屏 ============ */
+  .landscape-app{position:absolute;inset:0;display:flex;flex-direction:column;background:
+    radial-gradient(80% 120% at 0% 0%,rgba(255,107,53,.08),transparent 55%),var(--bg)}
+  .topnav{height:58px;flex:none;display:flex;align-items:center;gap:24px;padding:0 20px;border-bottom:1px solid var(--line)}
+  .logo{display:flex;align-items:center;gap:9px;font-weight:800;letter-spacing:.3px;font-size:15px}
+  .logo small{font-size:9px;color:var(--text-3);font-weight:500;letter-spacing:2px}
+  .toplinks{display:flex;gap:6px;margin-left:8px}
+  .toplink{font-size:12.5px;color:var(--text-2);padding:7px 14px;border-radius:9px}
+  .toplink.on{color:var(--brand-2);background:var(--brand-soft)}
+  .topright{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--text-3);font-family:var(--mono)}
+  .avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(160deg,#ffb547,#ff6b35);opacity:.9}
+
+  .landscape-body{flex:1;min-height:0;display:flex}
+  .side{width:262px;flex:none;border-right:1px solid var(--line);padding:14px 12px 12px;display:flex;flex-direction:column;min-height:0;background:rgba(18,21,29,.55)}
+  .side-search{display:flex;align-items:center;gap:8px;height:38px;border-radius:11px;background:var(--surface-2);border:1px solid var(--line-strong);padding:0 10px;margin-bottom:14px}
+  .side-search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font-size:12.5px}
+  .side-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 8px}
+  .side-head b{font-size:12.5px}
+  .side-head span{font-size:10.5px;color:var(--text-3);font-family:var(--mono)}
+  .side-list{flex:1;min-height:0;overflow-y:auto;padding-right:2px}
+  .side-list::-webkit-scrollbar{width:5px}
+  .side-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:5px}
+  .side-list .site-opt{padding:7px 9px;font-size:12px;border-radius:8px;margin-bottom:2px}
+  .side-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:10.5px;color:var(--text-3);line-height:1.6}
+
+  .landscape-main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .main-bar{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--line)}
+  .main-title{font-size:14px;font-weight:700}
+  .main-title b{color:var(--brand-2);margin:0 3px}
+  .main-sub{font-size:11px;color:var(--text-3)}
+  .landscape-main .grid{grid-template-columns:repeat(5,1fr);gap:13px;padding:16px 18px 18px;overflow-y:auto;align-content:start}
+  .landscape-main .grid::-webkit-scrollbar{width:6px}
+  .landscape-main .grid::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:6px}
+  .landscape-main .card .poster{border-radius:10px}
+  .landscape-main .card-title{font-size:12px}
+  .landscape-main .card-sub{font-size:10px}
+  .landscape-main .row{margin-bottom:8px}
+
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:#1b202b;border:1px solid var(--line-strong);color:var(--text);font-size:12.5px;padding:10px 16px;border-radius:999px;opacity:0;pointer-events:none;transition:.25s;z-index:99}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .hidden{display:none!important}
+
+  @media (max-width:900px){
+    body{padding:12px 8px 40px}
+    .stage{gap:20px}
+    .device.portrait{transform:scale(.9);transform-origin:top center;margin-bottom:-80px}
+    .device.landscape{transform:scale(.72);transform-origin:top center;margin-bottom:-110px}
+  }
+</style>
+</head>
+<body>
+
+<header class="demo-bar">
+  <div class="brand">
+    <span class="paw"></span>
+    <span><b>猫爪影视</b> · 搜索页改版原型</span>
+    <span class="tag">竖屏下拉框 · 横屏侧边栏</span>
+  </div>
+  <div class="seg" role="group" aria-label="屏幕方向">
+    <button class="active" data-orient="portrait">竖屏</button>
+    <button data-orient="landscape">横屏</button>
+  </div>
+</header>
+<div class="hint">竖屏：站点结果筛选收进「全部站点 ▾」下拉框；横屏：筛选固定在左侧栏，结果区不再被挤压</div>
+
+<main class="stage">
+
+  <!-- ================= 竖屏 ================= -->
+  <section class="device portrait" id="devicePortrait">
+    <div class="screen">
+      <div class="portrait-app">
+        <div class="statusbar">
+          <span>10:15</span>
+          <span class="right"><span>HD</span><span>5G</span><span>59</span></span>
+        </div>
+
+        <header class="page-head">
+          <h1>搜索</h1>
+          <p>在 <b>152</b> 个站点中搜索</p>
+        </header>
+
+        <div class="searchwrap">
+          <div class="searchbox">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="keyword" value="大宋提刑官" placeholder="输入片名">
+            <button class="icon-btn" title="键盘">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
+            </button>
+            <button class="icon-btn clear-btn" title="清空" onclick="clearKeyword()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="resultbar">
+          <span class="result-count" id="pCount">找到 <b>164</b> 个结果</span>
+          <span class="spacer"></span>
+          <button class="chip-btn" id="siteBtn" onclick="toggleDropdown(event)">
+            <span id="siteBtnText">全部站点</span>
+            <svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button class="view-btn" id="pViewBtn" onclick="toggleView()">缩略图</button>
+        </div>
+
+        <div class="scrim" id="scrim" onclick="closeDropdown()"></div>
+        <div class="dropdown" id="dropdown">
+          <div class="dd-head">
+            <span class="dd-title">按站点筛选结果</span>
+            <span class="dd-sub" id="ddSub">23 个站点</span>
+          </div>
+          <div class="dd-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="ddFilter" placeholder="筛选站点" oninput="renderDropdown()">
+          </div>
+          <div class="dd-list" id="ddList"></div>
+          <div class="dd-foot"><span>结果按站点汇总</span><span>点击选择</span></div>
+        </div>
+
+        <div class="results" id="pResults"></div>
+
+        <nav class="bottomnav">
+          <div class="nav-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5"/></svg>
+            <span>首页</span>
+          </div>
+          <div class="nav-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="m10 10 4 2-4 2z" fill="currentColor" stroke="none"/></svg>
+            <span>直播</span>
+          </div>
+          <div class="nav-item on">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span>搜索</span>
+          </div>
+          <div class="nav-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>
+            <span>我的</span>
+          </div>
+        </nav>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 横屏 ================= -->
+  <section class="device landscape hidden" id="deviceLandscape">
+    <div class="screen">
+      <div class="landscape-app">
+        <header class="topnav">
+          <div class="logo"><span class="paw" style="width:20px;height:20px"></span> 猫爪影视 <small>CATCLAW</small></div>
+          <nav class="toplinks">
+            <span class="toplink">首页</span>
+            <span class="toplink">直播</span>
+            <span class="toplink on">搜索</span>
+            <span class="toplink">我的</span>
+          </nav>
+          <div class="topright"><span>152 SOURCES</span><span class="avatar"></span></div>
+        </header>
+
+        <div class="landscape-body">
+          <aside class="side">
+            <div class="side-search">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="keywordL" value="大宋提刑官" placeholder="输入片名" onkeydown="if(event.key==='Enter')doSearch()">
+            </div>
+            <div class="side-head"><b>站点筛选</b><span id="sideSub">23 个站点</span></div>
+            <div class="side-list" id="sideList"></div>
+            <div class="side-foot">选中的站点只影响结果展示，不会重新发起搜索。</div>
+          </aside>
+
+          <section class="landscape-main">
+            <div class="main-bar">
+              <span class="main-title">搜索结果 <b id="lCount">164</b></span>
+              <span class="main-sub" id="lScope">全部站点</span>
+              <span class="spacer"></span>
+              <button class="view-btn" onclick="toggleView()" id="lViewBtn">缩略图</button>
+            </div>
+            <div class="grid" id="lResults"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const POSTERS = [
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20historical%20detective%20drama%20poster%2C%20Song%20dynasty%20official%20in%20dark%20red%20robe%2C%20moody%20cinematic%20lighting%2C%20vertical%2C%20no%20text&image_size=portrait_16_9",
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20ancient%20palace%20intrigue%20drama%20poster%2C%20ornate%20golden%20hall%2C%20dramatic%20shadows%2C%20vertical%2C%20no%20text&image_size=portrait_16_9",
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20wuxia%20swordswoman%20poster%2C%20ink%20painting%20style%2C%20misty%20mountains%2C%20vertical%2C%20no%20text&image_size=portrait_16_9",
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20ancient%20town%20at%20night%2C%20lanterns%2C%20rain%2C%20cinematic%20mystery%20poster%2C%20vertical%2C%20no%20text&image_size=portrait_16_9",
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20historical%20general%20in%20armor%20poster%2C%20battlefield%20dust%2C%20epic%20lighting%2C%20vertical%2C%20no%20text&image_size=portrait_16_9",
+  "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=Chinese%20period%20drama%20poster%2C%20scholar%20in%20white%20robe%20by%20lake%2C%20ethereal%20light%2C%20vertical%2C%20no%20text&image_size=portrait_16_9"
+];
+
+// 截图里的站点与数量
+const SITES = [
+  ["玩偶 | 4K", 2], ["剧透 | 4K", 1], ["快影 | 4K", 1], ["虎斑 | 4K", 1],
+  ["盘迷 | 4K", 3], ["蜗牛 | 4K", 2], ["木偶 | 4K", 1], ["文才 | 秒播", 2],
+  ["观影 | 4K", 4], ["盘库 | 4K", 1], ["哔哩 | 合集", 20], ["虎牙 | 直播", 1],
+  ["爱看 | 采集", 10], ["瓜子 | 秒播", 2], ["漫剧 | 小龙", 9], ["漫短 | 小红", 6],
+  ["师兄 | 秒播", 6], ["漫剧 | 小猫", 10], ["漫短 | 小马", 16], ["短剧 | 小猫", 10],
+  ["闪电 | 秒播", 20], ["短剧 | 小薇", 20], ["小红 | 听书", 16]
+];
+
+const RESULTS = [
+  { t: "大宋提刑官2", s: "玩偶 | 4K", p: 0, meta: "2026 · 古装 / 悬疑", note: "更新至 12 集" },
+  { t: "大宋提刑官", s: "玩偶 | 4K", p: 1, meta: "2005 · 古装 / 探案", note: "全 52 集" },
+  { t: "大宋提刑官 4K 修复版", s: "剧透 | 4K", p: 0, meta: "2005 · 古装 / 探案", note: "全 52 集" },
+  { t: "大宋提刑官", s: "快影 | 4K", p: 2, meta: "2005 · 古装 / 探案", note: "高清" },
+  { t: "大宋提刑官", s: "虎斑 | 4K", p: 3, meta: "2005 · 古装 / 探案", note: "国语中字" },
+  { t: "大宋提刑官2", s: "盘迷 | 4K", p: 1, meta: "2026 · 古装 / 悬疑", note: "网盘" },
+  { t: "大宋提刑官", s: "蜗牛 | 4K", p: 4, meta: "2005 · 古装 / 探案", note: "全 52 集" },
+  { t: "大宋提刑官2", s: "观影 | 4K", p: 5, meta: "2026 · 古装 / 悬疑", note: "更新至 12 集" },
+  { t: "大宋提刑官 高清合集", s: "哔哩 | 合集", p: 2, meta: "2005 · 古装 / 探案", note: "合集 20P" },
+  { t: "大宋提刑官 解说", s: "爱看 | 采集", p: 3, meta: "解说 · 12 分钟", note: "全集解说" },
+  { t: "大宋提刑官 名场面", s: "漫剧 | 小龙", p: 4, meta: "漫剧 · 9 集", note: "漫剧" },
+  { t: "大宋提刑官 短剧版", s: "短剧 | 小薇", p: 5, meta: "短剧 · 20 集", note: "短剧" }
+];
+
+let activeSite = "all";
+let grid = false;
+let keyword = "大宋提刑官";
+
+const $ = (id) => document.getElementById(id);
+const totalAll = SITES.reduce((n, s) => n + s[1], 0);
+
+function siteCount(name) {
+  const hit = SITES.find(s => s[0] === name);
+  return hit ? hit[1] : 0;
+}
+function resultTotal() {
+  return activeSite === "all" ? totalAll : siteCount(activeSite);
+}
+function visibleResults() {
+  return activeSite === "all" ? RESULTS : RESULTS.filter(r => r.s === activeSite);
+}
+function esc(v) {
+  return String(v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+
+/* ---------- 竖屏下拉框 ---------- */
+function renderDropdown() {
+  const q = ($("ddFilter")?.value || "").trim().toLowerCase();
+  const list = SITES.filter(([name]) => !q || name.toLowerCase().includes(q));
+  let html = `
+    <button class="site-opt ${activeSite === "all" ? "active" : ""}" onclick="pickSite('all')">
+      <span class="site-dot"></span><span>全部站点</span><span class="n">${totalAll}</span>
+    </button>`;
+  html += list.map(([name, n]) => `
+    <button class="site-opt ${activeSite === name ? "active" : ""}" onclick="pickSite('${esc(name).replace(/'/g, "\\'")}')">
+      <span class="site-dot"></span><span>${esc(name)}</span><span class="n">${n}</span>
+    </button>`).join("");
+  $("ddList").innerHTML = html;
+  $("ddSub").textContent = `${list.length} 个站点`;
+}
+function toggleDropdown(e) {
+  if (e) e.stopPropagation();
+  const open = $("dropdown").classList.toggle("show");
+  $("scrim").classList.toggle("show", open);
+  $("siteBtn").classList.toggle("open", open);
+  if (open) renderDropdown();
+}
+function closeDropdown() {
+  $("dropdown").classList.remove("show");
+  $("scrim").classList.remove("show");
+  $("siteBtn").classList.remove("open");
+}
+document.addEventListener("click", (e) => {
+  if (!$("dropdown").contains(e.target) && !$("siteBtn").contains(e.target)) closeDropdown();
+});
+
+/* ---------- 横屏侧栏 ---------- */
+function renderSidebar() {
+  const html = `
+    <button class="site-opt ${activeSite === "all" ? "active" : ""}" onclick="pickSite('all')">
+      <span class="site-dot"></span><span>全部站点</span><span class="n">${totalAll}</span>
+    </button>` +
+    SITES.map(([name, n]) => `
+      <button class="site-opt ${activeSite === name ? "active" : ""}" onclick="pickSite('${esc(name).replace(/'/g, "\\'")}')">
+        <span class="site-dot"></span><span>${esc(name)}</span><span class="n">${n}</span>
+      </button>`).join("");
+  $("sideList").innerHTML = html;
+  $("sideSub").textContent = `${SITES.length} 个站点`;
+}
+
+/* ---------- 选择站点 ---------- */
+function pickSite(name) {
+  activeSite = name;
+  closeDropdown();
+  renderAll();
+}
+
+function renderAll() {
+  const n = resultTotal();
+  const label = activeSite === "all" ? "全部站点" : activeSite;
+  $("siteBtnText").textContent = label;
+  $("siteBtn").classList.toggle("active", activeSite !== "all");
+  $("pCount").innerHTML = `找到 <b>${n}</b> 个结果`;
+  $("lCount").textContent = n;
+  $("lScope").textContent = label;
+  renderDropdown();
+  renderSidebar();
+  renderResults();
+}
+
+function renderResults() {
+  const items = visibleResults();
+  const note = items.length === 0
+    ? `<div class="empty-note">该站点共 ${resultTotal()} 条结果<br>原型仅展开部分示例，实际列表会完整显示</div>`
+    : "";
+  const rows = items.map(r => `
+    <article class="row">
+      <img class="poster" src="${POSTERS[r.p]}" alt="" loading="lazy">
+      <div class="row-main">
+        <div class="row-title">${esc(r.t)}</div>
+        <div class="row-meta"><span class="badge">${esc(r.s)}</span><span>${esc(r.meta)}</span></div>
+        <div class="row-note">${esc(r.note)}</div>
+      </div>
+    </article>`).join("");
+  const cards = items.map(r => `
+    <article class="card">
+      <img class="poster" src="${POSTERS[r.p]}" alt="" loading="lazy">
+      <div class="card-title">${esc(r.t)}</div>
+      <div class="card-sub">${esc(r.s)} · ${esc(r.note)}</div>
+    </article>`).join("");
+
+  $("pResults").innerHTML = note + (grid
+    ? `<div class="grid">${cards}</div>`
+    : rows);
+  $("lResults").innerHTML = note + cards;
+  $("pViewBtn").textContent = grid ? "列表" : "缩略图";
+  $("lViewBtn").textContent = grid ? "列表" : "缩略图";
+}
+
+function toggleView() {
+  grid = !grid;
+  renderResults();
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+function doSearch() {
+  const kw = ($("keyword")?.value || $("keywordL")?.value || "").trim();
+  if (!kw) { toast("请输入片名"); return; }
+  keyword = kw;
+  activeSite = "all";
+  toast(`原型演示：搜索「${kw}」`);
+  renderAll();
+}
+
+function clearKeyword() {
+  $("keyword").value = "";
+  $("keyword").focus();
+}
+
+["keyword", "keywordL"].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") doSearch(); });
+});
+
+/* ---------- 方向切换 ---------- */
+document.querySelectorAll(".seg button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".seg button").forEach(b => b.classList.toggle("active", b === btn));
+    const portrait = btn.dataset.orient === "portrait";
+    $("devicePortrait").classList.toggle("hidden", !portrait);
+    $("deviceLandscape").classList.toggle("hidden", portrait);
+    closeDropdown();
+  });
+});
+
+/* 初始 */
+renderSidebar();
+renderAll();
+</script>
+</body>
+</html>

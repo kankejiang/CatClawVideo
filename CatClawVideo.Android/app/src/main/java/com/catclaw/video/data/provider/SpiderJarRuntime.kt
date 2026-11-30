@@ -73,6 +73,10 @@ class SpiderJarRuntime(private val context: Context) {
         com.catclaw.video.data.model.SpiderKind.JAR ->
             site.type == 3 && site.api.startsWith("csp_", ignoreCase = true)
         com.catclaw.video.data.model.SpiderKind.SCRIPT -> jsApiOf(site) != null
+        // Python 源：宿主已内置 Chaquopy + TVBox pyramid 运行时
+        com.catclaw.video.data.model.SpiderKind.PYTHON ->
+            site.api.endsWith(".py", ignoreCase = true) ||
+                site.api.contains(".py?", ignoreCase = true)
         else -> false
     }
 
@@ -94,14 +98,43 @@ class SpiderJarRuntime(private val context: Context) {
     // ── 对外 API ────────────────────────────────────────────────
 
     fun getCategories(site: VodSite): List<VodCategory> {
-        val json = call(site, "homeContent") { spider ->
-            // 对齐 TVBox SourceViewModel:281 —— 恒传 true。
-            // 传 false 时不少爬虫会跳过「加载完整分类 + 筛选器」分支，
-            // 表现为分类表为空或只有一级分类。
-            spider.homeContent(true)
-        } ?: return emptyList()
-        lastHome = HomeSnapshot(site.key, json)
-        return SpiderJsonParser.parseCategories(json)
+        val gate = homeGates.getOrPut(site.key) { java.util.concurrent.locks.ReentrantLock() }
+        gate.lock()
+        try {
+            fun fetchOnce(): Pair<String, List<VodCategory>>? {
+                val json = call(site, "homeContent") { spider ->
+                    // 对齐 TVBox SourceViewModel:281 —— 恒传 true。
+                    // 传 false 时不少爬虫会跳过「加载完整分类 + 筛选器」分支，
+                    // 表现为分类表为空或只有一级分类。
+                    spider.homeContent(true)
+                } ?: return null
+                return json to SpiderJsonParser.parseCategories(json)
+            }
+
+            val first = fetchOnce()
+            first?.let { lastHome = HomeSnapshot(site.key, it.first) }
+            if (first != null && first.second.isNotEmpty()) {
+                log("[spider] ${site.name}.homeContent 分类 ${first.second.size} 个")
+                return first.second
+            }
+
+            // 冷启动首访偶发超时/空分类（真机实测玩偶类站点），与 detailContent 一样补一次重试。
+            log(
+                "[spider] ${site.name}.homeContent 首次为空（" +
+                    (if (first == null) "超时/异常" else "无分类") + "），重试一次",
+            )
+            val retry = fetchOnce()
+            retry?.let { lastHome = HomeSnapshot(site.key, it.first) }
+            val cats = retry?.second.orEmpty()
+            if (cats.isEmpty()) {
+                log("[spider] ${site.name}.homeContent 仍无分类，站点接口可能已失效")
+            } else {
+                log("[spider] ${site.name}.homeContent 重试成功，分类 ${cats.size} 个")
+            }
+            return cats
+        } finally {
+            gate.unlock()
+        }
     }
 
     /**
@@ -113,11 +146,17 @@ class SpiderJarRuntime(private val context: Context) {
     fun getHomeRecommend(site: VodSite): List<VodItem> {
         // 缓存必须带 siteKey：首页/详情会并发拉多个站点，只按「最近一次」取会把
         // A 站的首页内容当成 B 站的展示出来。
-        val json = lastHome?.takeIf { it.siteKey == site.key }?.json
-            ?: call(site, "homeContent") { it.homeContent(true) }
-            ?: return emptyList()
-        lastHome = HomeSnapshot(site.key, json)
-        return SpiderJsonParser.parseItems(json, site.key, site.name)
+        val gate = homeGates.getOrPut(site.key) { java.util.concurrent.locks.ReentrantLock() }
+        gate.lock()
+        try {
+            val json = lastHome?.takeIf { it.siteKey == site.key }?.json
+                ?: call(site, "homeContent") { it.homeContent(true) }
+                ?: return emptyList()
+            lastHome = HomeSnapshot(site.key, json)
+            return SpiderJsonParser.parseItems(json, site.key, site.name)
+        } finally {
+            gate.unlock()
+        }
     }
 
     /** 首页轮播/推荐位（TVBox `homeVideoContent`，部分站点只在这里给推荐）。 */
@@ -131,6 +170,17 @@ class SpiderJarRuntime(private val context: Context) {
 
     @Volatile
     private var lastHome: HomeSnapshot? = null
+
+    /**
+     * 每个站点一把 homeContent 锁。
+     *
+     * <p>冷启动时「拉分类」「首页推荐」「首屏列表」三处会并发触发 homeContent，
+     * 同一个 jar 爬虫被同一条线路并行调三次，慢站点（玩偶类）经常前两次空/超时，
+     * 表现就是首屏「加载失败」。这里串行化并复用 [lastHome]：后来的调用等前一个
+     * 拿到结果后直接读缓存。</p>
+     */
+    private val homeGates =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
 
     fun getItems(
         site: VodSite,
@@ -155,7 +205,10 @@ class SpiderJarRuntime(private val context: Context) {
         }
 
         val first = fetchOnce()
-        if (first.isNotEmpty()) return first
+        if (first.isNotEmpty()) {
+            log("[spider] ${site.name}.categoryContent 第 $page 页 ${first.size} 条")
+            return first
+        }
 
         // ★ 加固包/慢站点偶发「首次空、重进就有」（实测玩偶哥哥「电影」）。
         //   两种失败形态都要重试：返回空表，以及 call 超时/抛异常返回 null。
@@ -192,6 +245,7 @@ class SpiderJarRuntime(private val context: Context) {
         // 重试/重进即好）。详情是播放唯一入口，这里补一次重试。
         log("[spider] ${site.name}.detailContent 首次为空（id=${item.id}），重试一次")
         return fetchOnce().let { retry ->
+            log("[spider] ${site.name}.detailContent 重试结果：线路 ${retry.sources.size} 条")
             if (retry.sources.isNotEmpty() || retry.content != null) retry else first
         }
     }
@@ -300,6 +354,20 @@ class SpiderJarRuntime(private val context: Context) {
     }
 
     private fun createSpider(site: VodSite): Spider {
+        // Python 脚本源：直接复用 TVBoxOSC python flavor 的 PythonLoader/PythonSpider
+        if (site.spiderKind == com.catclaw.video.data.model.SpiderKind.PYTHON) {
+            log("[spider] ${site.name} 加载 Python 爬虫：${site.api.take(100)}")
+            val app = context as? android.app.Application
+                ?: (context.applicationContext as android.app.Application)
+            val loader = com.undcover.freedom.pyramid.PythonLoader.getInstance()
+                .setApplication(app)
+            val spider = loader.getSpider(site.key, site.api, site.ext.orEmpty())
+            if (spider is com.github.catvod.crawler.SpiderNull) {
+                throw IllegalStateException("Python 爬虫初始化失败：${site.api.take(80)}")
+            }
+            return spider
+        }
+
         // JS 脚本源：QuickJS 运行时（TVBox JsLoader）
         if (site.spiderKind == com.catclaw.video.data.model.SpiderKind.SCRIPT) {
             val jsApi = jsApiOf(site)

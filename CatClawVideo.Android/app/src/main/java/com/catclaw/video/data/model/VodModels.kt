@@ -15,6 +15,9 @@ enum class SpiderKind {
 
     /** 脚本爬虫（api 为 http(s) .js / drp 地址） */
     SCRIPT,
+
+    /** Python 爬虫（api 为 .py，走 Chaquopy + TVBox pyramid 运行时） */
+    PYTHON,
 }
 
 /** 影视站点（订阅解析后的统一描述，跨 TVBox / 影视仓多仓格式）。 */

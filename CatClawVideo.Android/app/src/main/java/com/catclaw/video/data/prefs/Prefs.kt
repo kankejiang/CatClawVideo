@@ -268,6 +268,15 @@ object Prefs {
     fun liveConnectTimeoutSeconds(context: Context): Int =
         (liveConnectTimeoutIndex(context) + 1) * 5
 
+    // ── 诊断日志 ──────────────────────────────────────────
+
+    /** 诊断日志落盘开关（默认关）；关闭时仍然打 logcat 与内存环形缓冲。 */
+    fun diagnosticLogEnabled(context: Context): Boolean =
+        sp(context).getBoolean("diagnostic.enabled", false)
+
+    fun setDiagnosticLogEnabled(context: Context, value: Boolean) =
+        sp(context).edit().putBoolean("diagnostic.enabled", value).apply()
+
     // ── 直播收藏 ──────────────────────────────────────────
 
     fun liveFavorites(context: Context): List<String> = readList(context, "live.favorites")

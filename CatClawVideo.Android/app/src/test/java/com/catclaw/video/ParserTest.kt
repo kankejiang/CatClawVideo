@@ -399,4 +399,21 @@ class ParserTest {
             SubscriptionRef.withLine("http://a.com/sub.json#line=2", 0),
         )
     }
+
+    // ── 订阅 JSON 注释（clun.top 的 // 注释头） ──────────────────
+
+    @Test
+    fun `subscription json comments are stripped without breaking urls`() {
+        val raw = "\uFEFF// box.json\n// 自动添加注释\n" +
+            "{\"sites\":[{\"api\":\"https://x.com/a?b=1\"}]} // tail\n"
+        val cleaned = SubscriptionDecoder.stripJsonComments(raw)
+        assertTrue(cleaned.trimStart().startsWith("{"))
+        assertTrue(cleaned.contains("https://x.com/a?b=1"))
+        assertFalse(cleaned.contains("自动添加注释"))
+
+        assertEquals(
+            "{\"a\":1}",
+            SubscriptionDecoder.stripJsonComments("{/*c*/\"a\":1}"),
+        )
+    }
 }

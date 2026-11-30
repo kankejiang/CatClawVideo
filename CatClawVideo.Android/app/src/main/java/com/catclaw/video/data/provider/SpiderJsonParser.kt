@@ -51,6 +51,8 @@ object SpiderJsonParser {
                 if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
                 VodCategory(id, name, filtersByType[id] ?: emptyList())
             }
+                // 同 type_id 重复会让首页分类 LazyRow 的 key 冲突崩进程
+                .distinctBy { it.id }
         } else {
             emptyList()
         }

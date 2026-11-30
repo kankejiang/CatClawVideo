@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    id("com.chaquo.python")
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -29,8 +30,12 @@ android {
         applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.4.0"
+        versionCode = 4
+        versionName = "0.4.1"
+        // 只做 64 位：Python 运行时随 APK 打包，不再兼容 armeabi-v7a
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -71,12 +76,35 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // spider jar 需要可读，不能压缩对齐后破坏 dex 结构；这里只对 so 做常规处理
-        jniLibs.useLegacyPackaging = false
+        // 压缩 APK 里的 .so（安装时解压）：Python/lxml 等原生库体积大，
+        // 不压缩时 24MB 直接进安装包；压缩后能省 10MB 左右。
+        jniLibs.useLegacyPackaging = true
     }
 
     // Java 爬虫桩（Spider/SpiderApi/App/AppManager/DexExporter 等 10 个）已复制进本模块
     // src/main/java/com/...，与 MAUI 版保持同源；这样构建不依赖 MAUI 目录结构。
+}
+
+// 直接复用 TVBoxOSC python flavor 的 Chaquopy 配置与 pyramid 运行时。
+// Python 脚本源（type=3 + .py）由 PythonLoader/PythonSpider 驱动。
+chaquopy {
+    defaultConfig {
+        // 3.11 及以下才提供 armeabi-v7a（老电视）；3.12+ 只有 64 位
+        version = "3.11"
+        buildPython(
+            "${System.getProperty("user.home")}\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+        )
+        pip {
+            // 与 TVBoxOSC pyramid/build.gradle 保持一致
+            install("lxml")
+            // ujson / jsonpath 没有可用的 Android 轮子，已在 src/main/python 内直接内置
+            install("pyquery")
+            install("requests")
+            install("cachetools")
+            install("pycryptodome")
+            install("beautifulsoup4")
+        }
+    }
 }
 
 dependencies {

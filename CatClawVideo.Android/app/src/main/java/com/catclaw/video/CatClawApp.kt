@@ -2,6 +2,9 @@ package com.catclaw.video
 
 import android.app.Application
 import android.content.Context
+import com.catclaw.video.data.diagnostic.AppLog
+import com.catclaw.video.data.diagnostic.CrashReporter
+import com.catclaw.video.data.diagnostic.DiagnosticLogStore
 
 /**
  * 应用入口。
@@ -28,6 +31,15 @@ class CatClawApp : Application(), coil.ImageLoaderFactory {
         } catch (t: Throwable) {
             android.util.Log.w("CatClawApp", "QuickJS 初始化失败：${t.message}")
         }
+        // 诊断日志：设置页开关默认关；关闭时仍打 logcat 并保留内存环形缓冲
+        AppLog.attach(DiagnosticLogStore.get(this))
+        CrashReporter.get(this).install()
+        AppLog.i(
+            "App",
+            "启动 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
+                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · " +
+                "Android ${android.os.Build.VERSION.RELEASE}",
+        )
     }
 
     /**

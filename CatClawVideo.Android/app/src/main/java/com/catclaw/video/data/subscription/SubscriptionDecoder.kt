@@ -62,8 +62,12 @@ object SubscriptionDecoder {
             String(resp.bytes, Charsets.UTF_8)
         }
 
+        // 不少配置站会在 JSON 前加 `// box.json` 之类的注释头（clun.top 就是），
+        // 直接以 `{` 判定会把合法配置误判成密文/网页。
+        val cleaned = stripJsonComments(text)
+
         // 通道 3：非 JSON 开头 → 官方解密接口
-        val probe = text.trimStart()
+        val probe = cleaned.trimStart()
         if (!probe.startsWith("{") && !probe.startsWith("[")) {
             val decrypted = tryOfficialDecrypt(url)
                 ?: return Result.Fail(
@@ -71,9 +75,76 @@ object SubscriptionDecoder {
                         "（可能是网页或被防直连处理过）。$landed\n" +
                         "可改用明文 TVBox json 或 MacCMS 直连地址。"
                 )
-            return Result.Ok(decrypted, resp.finalUrl)
+            return Result.Ok(stripJsonComments(decrypted), resp.finalUrl)
         }
-        return Result.Ok(text, resp.finalUrl)
+        return Result.Ok(cleaned, resp.finalUrl)
+    }
+
+    /**
+     * 去掉 JSON 里的 `//` 行注释与块注释（斜杠星号起、星号斜杠止）。
+     *
+     * <p>只在字符串外生效：`"api": "https://..."` 里的 `//` 不能被当成注释，
+     * 否则所有 http 地址都会被截断。</p>
+     */
+    internal fun stripJsonComments(raw: String): String {
+        val text = raw.removePrefix("\uFEFF")
+        val sb = StringBuilder(text.length)
+        var i = 0
+        var inString = false
+        var escaped = false
+        var lineComment = false
+        var blockComment = false
+        while (i < text.length) {
+            val c = text[i]
+            val next = if (i + 1 < text.length) text[i + 1] else '\u0000'
+            if (lineComment) {
+                if (c == '\n' || c == '\r') {
+                    lineComment = false
+                    sb.append(c)
+                }
+                i++
+                continue
+            }
+            if (blockComment) {
+                if (c == '*' && next == '/') {
+                    blockComment = false
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (inString) {
+                sb.append(c)
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+                i++
+                continue
+            }
+            when {
+                c == '"' -> {
+                    inString = true
+                    sb.append(c)
+                    i++
+                }
+                c == '/' && next == '/' -> {
+                    lineComment = true
+                    i += 2
+                }
+                c == '/' && next == '*' -> {
+                    blockComment = true
+                    i += 2
+                }
+                else -> {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
     }
 
     /**

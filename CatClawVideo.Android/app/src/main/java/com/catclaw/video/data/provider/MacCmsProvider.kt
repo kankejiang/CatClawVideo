@@ -59,7 +59,12 @@ class MacCmsProvider {
     fun getCategories(site: VodSite): List<VodCategory> {
         val raw = getJson(site, "ac=list")
         if (raw.isBlank()) return emptyList()
-        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parseCategories(raw)
+        if (MacCmsXml.looksLikeXml(raw)) {
+            // 分类重复会让首页分类 LazyRow 的 key 冲突直接崩进程，解析层统一去重
+            return runCatching { MacCmsXml.parseCategories(raw) }
+                .getOrDefault(emptyList())
+                .distinctBy { it.id }
+        }
         return try {
             val root = JsonParser.parseString(raw).asJsonObject
             val cats = root.get("class") ?: return emptyList()
@@ -71,7 +76,7 @@ class MacCmsProvider {
                 val id = o.raw("type_id")
                 val name = o.looseStr("type_name")
                 if (id.isNotEmpty() && name.isNotEmpty()) VodCategory(id, name) else null
-            }
+            }.distinctBy { it.id }
         } catch (e: Throwable) {
             providerLog("[categories] ${site.name} 解析失败：${e.message}")
             emptyList()
@@ -117,7 +122,12 @@ class MacCmsProvider {
     private fun fetchItems(site: VodSite, query: String): List<VodItem> {
         val raw = getJson(site, query)
         if (raw.isBlank()) return emptyList()
-        if (MacCmsXml.looksLikeXml(raw)) return MacCmsXml.parseItems(raw, site.key)
+        if (MacCmsXml.looksLikeXml(raw)) {
+            // XML 分支（老苹果CMS）解析异常同样不能打崩首页
+            return runCatching { MacCmsXml.parseItems(raw, site.key) }
+                .onFailure { providerLog("[items] ${site.name} XML 解析失败：${it.message}") }
+                .getOrDefault(emptyList())
+        }
         return try {
             val root = JsonParser.parseString(raw).asJsonObject
             val list = root.get("list")

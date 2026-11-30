@@ -43,14 +43,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +69,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
+import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.douban.DoubanApi
 import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodItem
@@ -170,19 +172,21 @@ fun HomeScreen(
     val error by container.error.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
-    var items by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    // 列表状态委托给容器：进入详情页会销毁本页组合，remember 会全部丢失，
+    // 返回后就会退回第一个分类、重新请求首屏（慢站点因此频繁「加载失败」）。
+    var selectedCategoryId by container.homeCategoryIdState
+    var items by container.homeItemsState
     var itemsLoading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
-    var hasMore by remember { mutableStateOf(false) }
-    var page by remember { mutableIntStateOf(1) }
+    var hasMore by container.homeHasMoreState
+    var page by container.homePageState
     var refreshing by remember { mutableStateOf(false) }
     var showSitePicker by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var filtersByCategory by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
+    var filtersByCategory by container.homeFiltersState
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     /** 首页推荐：homeVideoContent + homeContent.list。 */
-    var homeFeed by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var homeFeed by container.homeFeedState
     /** 网盘/设置中心的目录栈（TVBox vod_tag=folder/cover）。 */
     var folderTrail by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var folderItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
@@ -201,11 +205,21 @@ fun HomeScreen(
     var actionBusy by remember { mutableStateOf(false) }
     val widthClass = rememberWidthClass()
     val columns = widthClass.posterColumns
-    val gridState = rememberLazyGridState()
+    // 从容器恢复上次的滚动位置：详情页返回后不会跳回顶部
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = container.homeScrollIndex.coerceAtLeast(0),
+    )
+    DisposableEffect(gridState) {
+        onDispose { container.homeScrollIndex = gridState.firstVisibleItemIndex }
+    }
 
+    // 没点过分类时直接用第一个分类：不要在 LaunchedEffect 里回写 selectedCategoryId，
+    // 回写会让 effect 的 key 变化 → 自身被取消重启，首屏会因此请求两次（慢站点更明显）。
     val selectedCategory = categories.firstOrNull { it.id == selectedCategoryId }
+        ?: categories.firstOrNull()
+    val effectiveCategoryId = selectedCategory?.id
     val currentFilters: Map<String, String> =
-        selectedCategoryId?.let { filtersByCategory[it] }.orEmpty()
+        effectiveCategoryId?.let { filtersByCategory[it] }.orEmpty()
     val filterGroups = selectedCategory?.filters.orEmpty()
 
     suspend fun fetchFirstPage(
@@ -221,9 +235,16 @@ fun HomeScreen(
         return runCatching { container.repo.getHomeRecommend(site) }.getOrDefault(emptyList())
     }
 
+    /** 站点 + 分类 + 筛选的指纹：命中时首页直接用已加载的列表，不再请求。 */
+    fun listCacheKey(
+        site: VodSite,
+        category: VodCategory?,
+        filter: Map<String, String>,
+    ): String = "${site.key}|${category?.id.orEmpty()}|${filter.toSortedMap()}"
+
     suspend fun loadMore() {
         val site = currentSite ?: return
-        val category = categories.firstOrNull { it.id == selectedCategoryId } ?: return
+        val category = selectedCategory ?: return
         loadingMore = true
         try {
             val next = page + 1
@@ -236,7 +257,9 @@ fun HomeScreen(
                 page = next
                 container.rememberItems(items)
             }
+            // 对齐 TVBox：本页没有新内容（或已到 pagecount）就停止加载
             hasMore = fresh.isNotEmpty()
+            AppLog.d("Home", "首页加载更多：第 $next 页 ${fresh.size} 条，hasMore=$hasMore")
         } finally {
             loadingMore = false
         }
@@ -258,6 +281,8 @@ fun HomeScreen(
             items = fresh
             page = 1
             hasMore = fresh.isNotEmpty() && cat != null
+            container.homeCacheKey = listCacheKey(site, cat, currentFilters)
+            container.homeSiteKey = site.key
             container.rememberItems(fresh)
             loadHistory()
         } finally {
@@ -265,17 +290,34 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(categories, currentSite?.key, selectedCategoryId, currentFilters) {
+    var reloadTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(categories, currentSite?.key, selectedCategoryId, currentFilters, reloadTick, loading) {
         val site = currentSite ?: return@LaunchedEffect
-        val cat = categories.firstOrNull { it.id == selectedCategoryId } ?: categories.firstOrNull()
-        selectedCategoryId = cat?.id
+        // 分类还在拉时先别取首屏：否则会先用「无分类」发一次 homeContent，
+        // 等分类回来又发一次，冷启动对同一爬虫并打两次（玩偶类站点会偶发空/超时）。
+        if (loading && categories.isEmpty()) return@LaunchedEffect
+        val cat = selectedCategory
+
+        val key = listCacheKey(site, cat, currentFilters)
+        // 缓存命中：从详情页或其它底部标签回来时沿用原分类/列表/分页，
+        // 不再打一次站点接口；玩偶这类慢站点正是靠这里避免反复「加载失败」。
+        if (container.homeCacheKey == key && items.isNotEmpty()) {
+            container.homeSiteKey = site.key
+            return@LaunchedEffect
+        }
+
         itemsLoading = true
         page = 1
+        container.homeScrollIndex = 0
+        runCatching { gridState.scrollToItem(0) }
         try {
             val fresh = fetchFirstPage(site, cat, currentFilters)
             items = fresh
             hasMore = fresh.isNotEmpty() && cat != null
+            container.homeCacheKey = key
+            container.homeSiteKey = site.key
             container.rememberItems(fresh)
+            AppLog.d("Home", "首页 ${site.name} 分类=${cat?.name ?: "推荐"} 首屏 ${fresh.size} 条")
         } finally {
             itemsLoading = false
         }
@@ -298,13 +340,17 @@ fun HomeScreen(
     }
 
     // 切站时刷新推荐并清空目录栈
-    LaunchedEffect(currentSite?.key) {
+    LaunchedEffect(currentSite?.key, loading) {
         val site = currentSite ?: return@LaunchedEffect
-        homeFeed = emptyList()
+        if (loading && categories.isEmpty()) return@LaunchedEffect
         folderEpoch++
         folderTrail = emptyList()
         folderItems = emptyList()
         folderLoading = false
+        // 从详情页返回同样会重建组合，推荐位没必要每次重拉
+        if (container.homeFeedSiteKey == site.key && homeFeed.isNotEmpty()) return@LaunchedEffect
+        homeFeed = emptyList()
+        container.homeFeedSiteKey = site.key
         homeFeed = runCatching {
             val banner = container.repo.getHomeBanner(site)
             val list = container.repo.getHomeRecommend(site)
@@ -460,14 +506,20 @@ fun HomeScreen(
                             doubanLoading = doubanLoading,
                             onPickDouban = { searchDouban(it) },
                             categories = categories,
-                            selectedCategoryId = selectedCategoryId,
+                            selectedCategoryId = effectiveCategoryId,
                             onSelectCategory = { selectedCategoryId = it },
                             onOpenItem = { openItem(it) },
                             onOpenHistory = onOpenHistory,
                             onOpenSearch = onOpenSearch,
                             onSwitchSite = { showSitePicker = true },
                             onOpenSources = onOpenSources,
-                            onRetry = { scope.launch { currentSite?.let { container.selectSite(it) } } },
+                            onRetry = {
+                                // 手动重试要打破「空结果也缓存」的短路，否则点一次还是旧结果
+                                container.homeCacheKey = null
+                                container.homeFeedSiteKey = null
+                                reloadTick++
+                                scope.launch { currentSite?.let { container.selectSite(it) } }
+                            },
                             loadingMore = loadingMore,
                             hasMore = hasMore,
                         )
@@ -483,8 +535,12 @@ fun HomeScreen(
                 onPick = { site ->
                     showSitePicker = false
                     if (site.key != currentSite?.key) {
-                        selectedCategoryId = null
-                        filtersByCategory = emptyMap()
+                        container.resetHomeState()
+                        homeFeed = emptyList()
+                        folderEpoch++
+                        folderTrail = emptyList()
+                        folderItems = emptyList()
+                        scope.launch { gridState.scrollToItem(0) }
                         scope.launch { container.selectSite(site) }
                     }
                 },
@@ -499,7 +555,8 @@ fun HomeScreen(
                 initial = currentFilters,
                 onApply = { applied ->
                     showFilterSheet = false
-                    val categoryId = selectedCategoryId
+                    // 首屏没点过分类时用的是第一个分类，筛选条件要记在它名下
+                    val categoryId = effectiveCategoryId
                     if (categoryId != null) {
                         filtersByCategory = filtersByCategory + (categoryId to applied)
                     }
@@ -509,15 +566,18 @@ fun HomeScreen(
         }
     }
 
-    val lastVisibleIndex by remember {
-        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-    }
-    val totalCount by remember { derivedStateOf { gridState.layoutInfo.totalItemsCount } }
-    LaunchedEffect(lastVisibleIndex, totalCount, hasMore, loadingMore, itemsLoading) {
-        if (hasMore && !loadingMore && !itemsLoading && totalCount > 0 &&
-            lastVisibleIndex >= totalCount - 4
-        ) {
-            loadMore()
+    // 对齐 TVBox 的触底加载：滚到最后几项就取下一页。
+    // 不能把 loadingMore 放进 LaunchedEffect 的 key —— loadMore() 自己会改它，
+    // 状态一变就重组、effect 被取消，正在跑的翻页请求会被打断，表现就是「只加载一页」。
+    LaunchedEffect(hasMore, itemsLoading) {
+        if (!hasMore) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 4 && !loadingMore && !itemsLoading) {
+                loadMore()
+            }
         }
     }
 }
@@ -801,7 +861,7 @@ private fun HomeGrid(
                     horizontalArrangement = Arrangement.spacedBy(Space.sm),
                     contentPadding = PaddingValues(bottom = Space.xs),
                 ) {
-                    items(categories, key = { it.id }) { category ->
+                    items(categories.distinctBy { it.id }, key = { it.id }) { category ->
                         CatClawChip(
                             text = category.name,
                             selected = category.id == selectedCategoryId,

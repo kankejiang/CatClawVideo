@@ -13,29 +13,36 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,7 +78,6 @@ import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.prefs.Prefs
-import com.catclaw.video.ui.components.CatClawChip
 import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.CatClawTopBar
 import com.catclaw.video.ui.components.CoverImage
@@ -641,6 +647,7 @@ fun SearchScreen(
 
                 results.isNotEmpty() -> {
                     val resultGroups = results.groupBy { it.sourceKey }
+                    val groupCounts = resultGroups.map { (key, list) -> key to list.size }
                     // 去重：跨源聚合时同一站点可能给出重复条目，Lazy key 冲突会直接崩
                     val visibleResults = (
                         if (resultSiteKey == null) {
@@ -649,106 +656,39 @@ fun SearchScreen(
                             results.filter { it.sourceKey == resultSiteKey }
                         }
                         ).distinctBySourceKey()
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = Space.screenH, vertical = Space.sm),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (resultSiteKey == null) {
-                                        "找到 ${results.size} 个结果"
-                                    } else {
-                                        "筛选后 ${visibleResults.size} / ${results.size} 个结果"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = CatClaw.colors.textSecondary,
-                                )
-                                if (searching) {
-                                    Spacer(Modifier.width(Space.sm))
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 2.dp,
-                                        color = CatClaw.colors.textTertiary,
-                                    )
-                                }
-                                Spacer(Modifier.weight(1f))
-                                // TVBox「搜索视图」：列表 / 缩略图，选择会记住
-                                TextButton(
-                                    onClick = {
-                                        gridView = !gridView
-                                        Prefs.setSearchGridView(context, gridView)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = if (gridView) "列表" else "缩略图",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CatClaw.colors.brand,
-                                    )
-                                }
-                            }
-                            if (resultGroups.size > 1) {
-                                Spacer(Modifier.height(Space.xs))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                                ) {
-                                    CatClawChip(
-                                        text = "全部 ${results.size}",
-                                        selected = resultSiteKey == null,
-                                        onClick = { resultSiteKey = null },
-                                    )
-                                    resultGroups.forEach { (key, list) ->
-                                        CatClawChip(
-                                            text = "${siteNameByKey[key] ?: key} ${list.size}",
-                                            selected = resultSiteKey == key,
-                                            onClick = { resultSiteKey = key },
-                                        )
-                                    }
-                                }
-                            }
+                    // 横屏：站点筛选固定到左侧栏，结果区不再被 chip 墙挤压
+                    val sideFilter = landscape && groupCounts.size > 1
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (sideFilter) {
+                            SiteFilterSidebar(
+                                groups = groupCounts,
+                                siteName = { siteNameByKey[it] ?: it },
+                                total = results.size,
+                                selectedKey = resultSiteKey,
+                                onSelect = { resultSiteKey = it },
+                            )
                         }
-                        if (gridView) {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 104.dp),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = Space.screenH,
-                                    end = Space.screenH,
-                                    bottom = Space.xl,
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                                verticalArrangement = Arrangement.spacedBy(Space.sm),
-                            ) {
-                                items(
-                                    count = visibleResults.size,
-                                    key = { "${visibleResults[it].sourceKey}#${visibleResults[it].id}" },
-                                ) { index ->
-                                    val item = visibleResults[index]
-                                    SearchResultCard(item = item, onClick = { openResult(item) })
-                                }
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = Space.screenH,
-                                    end = Space.screenH,
-                                    bottom = Space.xl,
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(Space.sm),
-                            ) {
-                                items(visibleResults, key = { "${it.sourceKey}#${it.id}" }) { item ->
-                                    SearchResultRow(
-                                        item = item,
-                                        onClick = {
-                                            openResult(item)
-                                        },
-                                    )
-                                }
-                            }
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            ResultToolbar(
+                                total = results.size,
+                                filtered = visibleResults.size,
+                                searching = searching,
+                                gridView = gridView,
+                                onToggleView = {
+                                    gridView = !gridView
+                                    Prefs.setSearchGridView(context, gridView)
+                                },
+                                groups = groupCounts,
+                                siteName = { siteNameByKey[it] ?: it },
+                                selectedKey = resultSiteKey,
+                                onSelect = { resultSiteKey = it },
+                                showSiteDropdown = !sideFilter && groupCounts.size > 1,
+                            )
+                            ResultContent(
+                                list = visibleResults,
+                                gridView = gridView,
+                                onOpen = { openResult(it) },
+                            )
                         }
                     }
                 }
@@ -783,6 +723,336 @@ fun SearchScreen(
                         showBuiltInKeyboard = false
                     },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 结果工具条：结果数 + 站点筛选 + 列表/缩略图。
+ *
+ * <p>站点多时不再铺 chip 墙，改成「全部站点 ▾」下拉，避免把首条影片挤到屏幕外。</p>
+ */
+@Composable
+private fun ResultToolbar(
+    total: Int,
+    filtered: Int,
+    searching: Boolean,
+    gridView: Boolean,
+    onToggleView: () -> Unit,
+    groups: List<Pair<String, Int>>,
+    siteName: (String) -> String,
+    selectedKey: String?,
+    onSelect: (String?) -> Unit,
+    showSiteDropdown: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.screenH, vertical = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (selectedKey == null) {
+                "找到 $total 个结果"
+            } else {
+                "筛选后 $filtered / $total 个结果"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = CatClaw.colors.textSecondary,
+        )
+        if (searching) {
+            Spacer(Modifier.width(Space.sm))
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 2.dp,
+                color = CatClaw.colors.textTertiary,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        if (showSiteDropdown) {
+            SiteFilterDropdown(
+                groups = groups,
+                siteName = siteName,
+                total = total,
+                selectedKey = selectedKey,
+                onSelect = onSelect,
+            )
+            Spacer(Modifier.width(Space.sm))
+        }
+        // TVBox「搜索视图」：列表 / 缩略图，选择会记住
+        TextButton(
+            onClick = onToggleView,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = if (gridView) "列表" else "缩略图",
+                style = MaterialTheme.typography.labelSmall,
+                color = CatClaw.colors.brand,
+            )
+        }
+    }
+}
+
+/** 竖屏的站点筛选下拉框（替代原来的结果 chip 行）。 */
+@Composable
+private fun SiteFilterDropdown(
+    groups: List<Pair<String, Int>>,
+    siteName: (String) -> String,
+    total: Int,
+    selectedKey: String?,
+    onSelect: (String?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(RadiusPill))
+                .background(
+                    if (selectedKey == null) CatClaw.colors.surface else CatClaw.colors.brandSoft
+                )
+                .border(
+                    1.dp,
+                    if (selectedKey == null) {
+                        CatClaw.colors.hairlineStrong
+                    } else {
+                        CatClaw.colors.brand.copy(alpha = 0.55f)
+                    },
+                    RoundedCornerShape(RadiusPill),
+                )
+                .focusRing(RoundedCornerShape(RadiusPill), scaleOnFocus = false)
+                .clickableNoRipple { expanded = true }
+                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = selectedKey?.let(siteName) ?: "全部站点",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selectedKey == null) CatClaw.colors.textSecondary else CatClaw.colors.brand,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 132.dp),
+            )
+            Icon(
+                Icons.Default.ArrowDropDown,
+                contentDescription = "展开站点筛选",
+                tint = CatClaw.colors.textTertiary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .widthIn(min = 230.dp)
+                .heightIn(max = 420.dp)
+                .background(CatClaw.colors.surfaceElevated),
+        ) {
+            SiteFilterMenuRow(
+                name = "全部站点",
+                count = total,
+                selected = selectedKey == null,
+            ) {
+                expanded = false
+                onSelect(null)
+            }
+            groups.forEach { (key, count) ->
+                SiteFilterMenuRow(
+                    name = siteName(key),
+                    count = count,
+                    selected = selectedKey == key,
+                ) {
+                    expanded = false
+                    onSelect(key)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SiteFilterMenuRow(
+    name: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) CatClaw.colors.brand else CatClaw.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(Space.md))
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = CatClaw.colors.textTertiary,
+                )
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+/** 横屏左侧的站点筛选栏。 */
+@Composable
+private fun SiteFilterSidebar(
+    groups: List<Pair<String, Int>>,
+    siteName: (String) -> String,
+    total: Int,
+    selectedKey: String?,
+    onSelect: (String?) -> Unit,
+) {
+    Row(modifier = Modifier.fillMaxHeight()) {
+        Column(
+            modifier = Modifier
+                .width(268.dp)
+                .fillMaxHeight()
+                .background(CatClaw.colors.surfaceSunken)
+                .padding(vertical = Space.sm),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "站点筛选",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = CatClaw.colors.textPrimary,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${groups.size} 个站点",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = CatClaw.colors.textTertiary,
+                )
+            }
+            Spacer(Modifier.height(Space.xs))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                item(key = "site-all") {
+                    SiteFilterSidebarRow(
+                        name = "全部站点",
+                        count = total,
+                        selected = selectedKey == null,
+                        onClick = { onSelect(null) },
+                    )
+                }
+                items(groups, key = { it.first }) { (key, count) ->
+                    SiteFilterSidebarRow(
+                        name = siteName(key),
+                        count = count,
+                        selected = selectedKey == key,
+                        onClick = { onSelect(key) },
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(CatClaw.colors.hairline),
+        )
+    }
+}
+
+@Composable
+private fun SiteFilterSidebarRow(
+    name: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val base = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(8.dp))
+        .focusRing(RoundedCornerShape(8.dp), scaleOnFocus = false)
+        .clickableNoRipple(onClick = onClick)
+    val styled = if (selected) base.background(CatClaw.colors.brandSoft) else base
+    Row(
+        modifier = styled.padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (selected) CatClaw.colors.brand else CatClaw.colors.hairlineStrong),
+        )
+        Spacer(Modifier.width(Space.sm))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) CatClaw.colors.brand else CatClaw.colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(Space.sm))
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = CatClaw.colors.textTertiary,
+        )
+    }
+}
+
+/** 结果列表/网格（竖屏横屏共用）。 */
+@Composable
+private fun ResultContent(
+    list: List<VodItem>,
+    gridView: Boolean,
+    onOpen: (VodItem) -> Unit,
+) {
+    if (gridView) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 104.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = Space.screenH,
+                end = Space.screenH,
+                bottom = Space.xl,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            items(
+                count = list.size,
+                key = { "${list[it].sourceKey}#${list[it].id}" },
+            ) { index ->
+                val item = list[index]
+                SearchResultCard(item = item, onClick = { onOpen(item) })
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = Space.screenH,
+                end = Space.screenH,
+                bottom = Space.xl,
+            ),
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            items(list, key = { "${it.sourceKey}#${it.id}" }) { item ->
+                SearchResultRow(item = item, onClick = { onOpen(item) })
             }
         }
     }

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.History
@@ -119,6 +120,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenSources: () -> Unit,
     onOpenLocalFiles: () -> Unit,
+    onOpenDiagnosticLog: () -> Unit,
 ) {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -648,6 +650,13 @@ fun SettingsScreen(
 
                 item(key = "other") {
                     SettingsGroup(title = "其他") {
+                        SettingRow(
+                            icon = Icons.Default.BugReport,
+                            title = "诊断日志",
+                            desc = "DEBUG 级别日志：开关、筛选、复制与导出诊断包",
+                            right = { SettingValue("查看") },
+                            onClick = onOpenDiagnosticLog,
+                        )
                         SettingRow(
                             icon = Icons.Default.Replay,
                             title = "检查更新",

@@ -1571,6 +1571,14 @@ fun LivePlayerScreen(
         }
     }
 
+    // 直播全屏：状态栏和导航栏都收起（滑动可临时唤出）；退出后按横竖屏策略恢复
+    DisposableEffect(Unit) {
+        (liveActivity as? com.catclaw.video.MainActivity)?.setImmersivePlayer(true)
+        onDispose {
+            (liveActivity as? com.catclaw.video.MainActivity)?.setImmersivePlayer(false)
+        }
+    }
+
     // 数字键 2.5s 后生效（TVBox numericKeyDown），超范围回到当前频道
     LaunchedEffect(numberBuffer) {
         if (numberBuffer.isEmpty()) return@LaunchedEffect

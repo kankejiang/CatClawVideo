@@ -731,8 +731,10 @@ internal fun DoubanHotSection(
                 )
             }
         }
+        // 豆瓣接口偶发重复条目；url/标题当 Lazy key，重复会直接崩进程
+        val uniqueVideos = videos.distinctBy { it.url.ifBlank { it.title } }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-            if (videos.isEmpty()) {
+            if (uniqueVideos.isEmpty()) {
                 items(6) { index ->
                     Box(
                         modifier = Modifier
@@ -743,7 +745,7 @@ internal fun DoubanHotSection(
                     )
                 }
             } else {
-                items(videos, key = { it.url.ifBlank { it.title } }) { video ->
+                items(uniqueVideos, key = { it.url.ifBlank { it.title } }) { video ->
                     PosterCard(
                         item = VodItem(
                             id = video.url.ifBlank { video.title },

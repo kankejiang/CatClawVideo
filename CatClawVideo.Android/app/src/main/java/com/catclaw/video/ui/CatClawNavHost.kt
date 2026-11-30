@@ -49,6 +49,7 @@ object Routes {
     const val LIBRARY = "library"
     const val SOURCE_CONFIG = "sourceconfig"
     const val SETTINGS = "settings"
+    const val DIAGNOSTIC_LOG = "diagnosticlog"
     const val LOCAL_FILES = "localfiles"
     const val DETAIL = "detail"
     const val PLAYER = "player"
@@ -152,7 +153,12 @@ fun CatClawNavHost() {
                     onBack = { rootNav.popBackStack() },
                     onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
                     onOpenLocalFiles = { rootNav.navigate(Routes.LOCAL_FILES) },
+                    onOpenDiagnosticLog = { rootNav.navigate(Routes.DIAGNOSTIC_LOG) },
                 )
+            }
+
+            composable(Routes.DIAGNOSTIC_LOG) {
+                DiagnosticLogScreen(onBack = { rootNav.popBackStack() })
             }
 
             composable(Routes.LOCAL_FILES) {

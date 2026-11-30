@@ -6,6 +6,9 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,9 +21,15 @@ import com.catclaw.video.ui.theme.ThemeState
 
 class MainActivity : ComponentActivity() {
 
+    /** 当前是否横屏：横屏全局隐藏状态栏，把高度让给内容。 */
+    private var landscape = false
+    /** 播放页/全屏播放：状态栏与导航栏都隐藏，滑动可临时唤出。 */
+    private var immersivePlayer = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         // 恢复上次选择的主题色（设置页可改）
         ThemeState.init(this)
         // 命令行自检
@@ -63,6 +72,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applySystemBars()
         // 前台 Activity 登记：加固包网盘对话框靠它判断 UI 能力
         CurrentActivityHolder.set(this)
         // Guard 系 jar 需要当前前台 Activity 才能弹对话框
@@ -81,6 +91,46 @@ class MainActivity : ComponentActivity() {
         // 不在这里 clear：切后台时 jar 仍可能需要 Activity（如继续播放后的配置回调）。
         // 真正的弱引用由 GC 兜底；只在销毁时清理。
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        applySystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 弹窗/输入法结束后系统栏可能被系统还原，重新按当前策略收起
+        if (hasFocus) applySystemBars()
+    }
+
+    /**
+     * 播放页/全屏播放进入与退出。
+     *
+     * <p>比横屏策略更强：状态栏和导航栏都隐藏；退出播放页后回到横屏只隐藏状态栏。</p>
+     */
+    fun setImmersivePlayer(immersive: Boolean) {
+        if (immersivePlayer == immersive) return
+        immersivePlayer = immersive
+        applySystemBars()
+    }
+
+    private fun applySystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val hideStatus = landscape || immersivePlayer
+        if (hideStatus) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+        if (immersivePlayer) {
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+        }
     }
 
     override fun onDestroy() {
