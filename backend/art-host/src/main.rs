@@ -310,6 +310,67 @@ fn default_data_image() -> Option<PathBuf> {
     }
 }
 
+/// JSON 字符串转义（prefsput 的 xml 内容含引号/换行/反斜杠）。
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 32);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 把宿主持久化的 shared_prefs（网盘 Cookie/登录态）回灌到 guest。
+/// 必须在任何 spider 代码之前调用（guest 的 /data 是 tmpfs，冷启即清）。
+fn inject_host_prefs(bridge: &mut Bridge) -> usize {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return 0;
+    };
+    let dir = PathBuf::from(base)
+        .join("CatClawVideo")
+        .join("tvbox")
+        .join("shared_prefs");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut done = 0usize;
+    for (idx, entry) in entries.flatten().enumerate() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xml") {
+            continue;
+        }
+        let Ok(xml) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("default");
+        let body = format!(
+            "\"op\":\"prefsput\",\"name\":\"{}\",\"xml\":\"{}\"",
+            json_escape(stem),
+            json_escape(&xml)
+        );
+        match bridge.call(9000 + idx as u64, &body, Duration::from_secs(10)) {
+            Ok(line) if jsonlite::is_ok(&line) => done += 1,
+            Ok(line) => eprintln!(
+                "[art-host] prefs 回灌 {} 失败：{}",
+                stem,
+                line.trim()
+            ),
+            Err(e) => eprintln!("[art-host] prefs 回灌 {} 异常：{e}", stem),
+        }
+    }
+    done
+}
+
 fn pick_tcp(seed: u16) -> u16 {    for port in seed..seed.saturating_add(400) {
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
@@ -440,6 +501,10 @@ fn run() -> Result<i32, String> {
     );
 
     let code = if matches!(cmd, Cmd::Serve) {
+        // guest 的 /data 是 tmpfs：宿主持久化的 shared_prefs（网盘 Cookie/登录态）
+        // 必须在任何 spider 代码跑之前回灌，否则每次冷启都要重新扫码。
+        let injected = inject_host_prefs(&mut bridge);
+        eprintln!("[art-host] 已回灌宿主 prefs：{injected} 个");
         drop(bridge);
         serve_handshake(bridge_port, proxy_port, goproxy_port)?;
         let alive = serve_wait(&mut vm);

@@ -347,11 +347,14 @@ public static class SpiderUiHost
 
     private static void ShowToast(string text)
     {
+        Log("toast=[" + text + "]");
         if (string.IsNullOrWhiteSpace(text))
         {
             return;
         }
-        if (_status is not null)
+        // _status 只属于当前打开的 ContentDialog；弹窗关掉后它仍非 null，
+        // 但已脱离可视树 —— 此时必须落到主窗口状态条，否则 toast 永远看不到。
+        if (_status is { IsLoaded: true })
         {
             _status.Text = text;
             _status.Visibility = Visibility.Visible;

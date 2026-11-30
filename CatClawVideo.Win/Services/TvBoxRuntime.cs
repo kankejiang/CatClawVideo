@@ -1002,6 +1002,68 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// guest 周期上行 prefs-sync / file-sync（网盘 Cookie、SharedPreferences 快照）。
+    /// guest 的 /data 是 tmpfs，冷启即清；这里落到宿主 shared_prefs，下次启动由
+    /// Rust ART 宿主在 spider 代码之前 prefsput 回灌，登录态才不会每次重启丢。
+    /// </summary>
+    private static void PersistBridgeSyncEvent(string evName, JsonElement root)
+    {
+        var dir = Path.Combine(DataDir(), "shared_prefs");
+        Directory.CreateDirectory(dir);
+        if (evName == "prefs-sync")
+        {
+            var name = root.TryGetProperty("name", out var n) ? n.GetString() : null;
+            var xml = root.TryGetProperty("xml", out var x) ? x.GetString() : null;
+            if (string.IsNullOrWhiteSpace(name) || xml is null)
+            {
+                return;
+            }
+            var file = Path.GetFileName(name);
+            if (string.IsNullOrWhiteSpace(file))
+            {
+                return;
+            }
+            if (file.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                file = file[..^4];
+            }
+            if (!string.IsNullOrWhiteSpace(file))
+            {
+                File.WriteAllText(Path.Combine(dir, file + ".xml"), xml);
+            }
+            return;
+        }
+        if (evName != "file-sync" ||
+            !root.TryGetProperty("files", out var files) ||
+            files.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+        foreach (var item in files.EnumerateArray())
+        {
+            var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
+            var b64 = item.TryGetProperty("b64", out var b) ? b.GetString() : null;
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(b64))
+            {
+                continue;
+            }
+            var file = Path.GetFileName(name);
+            if (string.IsNullOrWhiteSpace(file))
+            {
+                continue;
+            }
+            try
+            {
+                File.WriteAllBytes(Path.Combine(dir, file), Convert.FromBase64String(b64));
+            }
+            catch
+            {
+                // 单个文件坏掉不影响其它 Cookie
+            }
+        }
+    }
+
     private static void LogUiResult(string text)
     {
         try
@@ -1227,6 +1289,18 @@ public sealed class TvBoxRuntime : IDisposable
                 // 原生设置项的对话框事件：交给 SpiderUiHost 渲染，不能再静默丢弃。
                 if (root.TryGetProperty("ev", out var evNode) && evNode.ValueKind == JsonValueKind.String)
                 {
+                    var evName = evNode.GetString();
+                    if (evName is "prefs-sync" or "file-sync")
+                    {
+                        try
+                        {
+                            PersistBridgeSyncEvent(evName, root);
+                        }
+                        catch
+                        {
+                            // 持久化失败不能拖垮桥读取循环
+                        }
+                    }
                     try
                     {
                         UiEventReceived?.Invoke(this, new UiEventPayload(root.Clone(), fromArt));
