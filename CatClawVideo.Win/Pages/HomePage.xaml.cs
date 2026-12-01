@@ -368,10 +368,20 @@ public sealed partial class HomePage : Page
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             row.Children.Add(label);
-            row.Children.Add(MakeFilterChip("全部", group.Key, "", !hasValue));
+
+            // 很多订阅自己就带一条「全部」（value 为空）。这时不要再补一个同名 chip，
+            // 否则一行两个「全部」，用户分不清哪个是重置。
+            var siteHasAll = group.Values.Any(v => string.IsNullOrWhiteSpace(v.Value));
+            if (!siteHasAll)
+            {
+                row.Children.Add(MakeFilterChip("全部", group.Key, "", !hasValue));
+            }
             foreach (var value in group.Values)
             {
-                var active = hasValue && string.Equals(currentValue, value.Value, StringComparison.Ordinal);
+                // 没选中任何条件时，value 为空的「全部」就是当前项
+                var active = hasValue
+                    ? string.Equals(currentValue, value.Value, StringComparison.Ordinal)
+                    : string.IsNullOrWhiteSpace(value.Value);
                 row.Children.Add(MakeFilterChip(value.Name, group.Key, value.Value, active));
             }
 
