@@ -150,11 +150,26 @@ DanmakuService.BuildAssForAsync
   ④ 内置弹弹play 镜像（两段式：search/episodes → comment/{id}）
   → 解析 bilibili XML 或 dandanplay JSON（comments[].p/m 同构）
   → 生成 ASS（滚动/顶部/底部 + 轨道避让，只受 DanmakuFontSize/Opacity/Seconds 影响）
-  → player.sub-add <ass> auto 弹幕 chi   （select=auto：不抢对白字幕）
+  → player.sub-add <ass> auto 弹幕 chi
+  → 挂 secondary-sid（有对白字幕）或 sid（没有对白字幕）
 ```
 
-关弹幕 = `player.tracks` 找到 external 且标题含「弹幕」的轨 → `player.sub-remove`。
-**不会**用 `sub-visibility=no`（那会把对白字幕一起关掉）。
+**为什么必须显式选轨**：mpv 同一时刻只渲染**一条主字幕**（`sid`）。
+只 `sub-add` 的话，轨会出现在 `track-list` 里（字幕菜单能看到「弹幕 · 外挂」），
+但画面上什么都没有。所以：
+
+| 情形 | 处理 |
+| --- | --- |
+| 影片自带对白字幕 | 弹幕挂 `secondary-sid`，两者同时显示 |
+| 没有对白字幕 | 弹幕直接当 `sid` |
+| 关闭弹幕 | 先 `secondary-sid=no`，再 `sub-remove <id>`（不能只用 `sub-visibility=no`，那会把对白字幕一起关掉） |
+
+## 7.1 无公网时的验证办法
+
+弹幕源/EPG 常见被墙或限区域。`tools/danmaku-fixture.ps1` 起一个本地
+弹弹play 兼容接口（返回 `comments[].p/m`），把 `prefs.danmakuApi` 指过去即可验证
+「取数 → 解析 → ASS → sub-add → 渲染」整条链路；EPG 同理，`prefs.liveEpgUrl`
+填本地 XMLTV 文件路径就能跑（`LiveService.FetchTextAsync` 支持本机路径）。
 
 字幕：`SubtitleService` 按片名搜 assrt、只自动使用直链字幕（`.srt/.ass/.vtt`），
 RAR 包明确提示手动挂载；本地挂载始终可用。
@@ -203,7 +218,35 @@ tools\build-rust.bat              # 只编 Rust（自动进 VS 环境，不写�
 CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCALAPPDATA%\CatClawVideo\selftest.txt
 ```
 
-覆盖**纯逻辑**：解析规则判定、直播 TXT/M3U 解析、XMLTV 节目单、弹幕 XML/JSON 解析、
-ASS 生成、备份打包、偏好夹取。需要 UI / 网络 / ART 的部分不在此列，不假装通过。
+覆盖**纯逻辑**：解析规则判定 + **解析接口 HTTP 链路（进程内 HttpListener fixture）**、
+直播 TXT/M3U 解析、XMLTV 节目单、弹幕 XML/JSON 解析、ASS 生成、备份打包、
+偏好夹取、**历史/收藏读写往返（用 `__selftest__` 标记并自清理）**。
+需要 UI / 网络的真机部分不在此列，不假装通过。
 自检必须在线程池上跑（服务里的异步捕获 UI 同步上下文，UI 线程上 `.GetResult()` 会自锁）。
+
+当前 48 项，全部通过。
+
+## 12. 真机验证清单（0.3.6 已实测）
+
+| 能力 | 证据 |
+| --- | --- |
+| 多桥 | `art-bridge.log` 3 个通道（19600/19644/19648），应用侧 `通道数=3` |
+| 多维筛选 | 风云\|多线·电影 7 组筛选；点「国产剧」后 `categoryContent ["2","1",true,{"type":"2"}]` |
+| 分页 | 滚到底触发 `categoryContent [...,"2",true,{}]` |
+| 跨站搜索 | 「遮天」49 部结果 / 4 站无结果；结果可点开详情 |
+| 解析规则 | 网页线路给出「订阅里没有 parses 解析规则」，不再喂 mpv |
+| 自动换线 | 失败后连续 4 次 playerContent（原线 + 3 条备线） |
+| 播放 | mux 测试流 1920×1080 H264；立播·代考风暴 1920×824 |
+| 倍速/比例/音轨/字幕 | 属性写入 + 字幕轨菜单（含「弹幕 · 外挂」） |
+| 自动连播 | 片尾 → 3 秒 → 第 2 集（时长 53:51 → 48:23） |
+| 记忆播放位置 | history 21.98s/3231.66s → 首页卡 00:42/53:51 → 点进去从 00:42 续播 |
+| 直播 | 订阅 lives → 112 频道 / 6 分组；播放进 LIVE 模式 |
+| EPG | 本地 XMLTV → 节目单·直播中 / 正在播出 / 接下来 / 节目列表 |
+| 弹幕 | 本地 fixture → 6 条 → ASS → 画面出现滚动弹幕；关掉立即消失 |
+| 我的 | 收藏重启后仍在；历史可续看/删除 |
+| 本地文件 | 扫描 3 个视频（忽略 .txt、含子目录） |
+| 诊断 | 7 项自检 + 日志尾部 + 流探测（HTTP 206 / audio/mpegurl / 前 752 字节） |
+| 备份恢复 | 导出 8 项；改成 warm 后恢复 → 主题回 theater + restore-undo 目录 |
+| 设置 | 主题/启动页重启后生效；每项即时落盘 |
+
 
