@@ -58,7 +58,6 @@ public sealed partial class PlayerPage : Page
     private double _subDelay;
     private double _subScale = 1.0;
     private bool _danmakuOn;
-    private bool _subtitleOn = true;
 
     // ── 自动连播 / 换线 / 续播 ───────────────────────────────────
     private DateTime _lastHistorySave = DateTime.MinValue;
@@ -223,6 +222,8 @@ public sealed partial class PlayerPage : Page
             _ready = true;
             _startedAt = DateTime.Now;
             _stallReported = false;
+            _liveFrameSeen = false;
+            _liveNoFrameHinted = false;
             App.MainWindow?.SetStatus(_request.IsLive ? "LIVE · PLAYING" : "PLAYBACK · LIVE");
             _duration = 0;
             _position = startSeconds;
@@ -237,6 +238,11 @@ public sealed partial class PlayerPage : Page
             if (startSeconds > 5)
             {
                 _position = startSeconds;
+            }
+            // 默认开弹幕：偏好开着就自动拉一次（失败只在状态栏提示，不影响播放）
+            if (_danmakuOn && !_request.IsLive)
+            {
+                _ = EnableDanmakuAsync();
             }
         }
         catch (Exception ex)
@@ -263,6 +269,12 @@ public sealed partial class PlayerPage : Page
             {
                 ["name"] = "speed",
                 ["value"] = _speed,
+            });
+            // 解码方式来自设置页（auto-safe / auto / no）
+            await AppServices.Core.CallAsync("player.set", new JsonObject
+            {
+                ["name"] = "hwdec",
+                ["value"] = AppPrefs.Current.DecoderMode,
             });
             await ApplyAspectAsync(_aspect);
             await AppServices.Core.CallAsync("player.set", new JsonObject
@@ -431,6 +443,8 @@ public sealed partial class PlayerPage : Page
     /// <summary>首帧看门狗：mpv 已经 loadfile 但迟迟没有时间轴进展 = 流打不开（网盘直链常见）。</summary>
     private DateTime _startedAt;
     private bool _stallReported;
+    private bool _liveFrameSeen;
+    private bool _liveNoFrameHinted;
     private const double StallSeconds = 20;
 
     private async void Timer_Tick(object? sender, object e)
@@ -465,7 +479,23 @@ public sealed partial class PlayerPage : Page
             }
             SyncControlsFromState(state);
 
-            // 直播没有时间轴，别用「没画面」的看门狗误杀。
+            // 直播没有时间轴，看门狗不能杀播放；但如果 15 秒还没出画面，至少提示一次「源可能失效」。
+            if (_request.IsLive)
+            {
+                if (state.Width > 0)
+                {
+                    _liveFrameSeen = true;
+                }
+                else if (!_liveFrameSeen && !_liveNoFrameHinted &&
+                         (DateTime.Now - _startedAt).TotalSeconds > 15)
+                {
+                    _liveNoFrameHinted = true;
+                    App.MainWindow?.ShowStatus("直播流暂无画面 · 可能是源失效，可换线或换频道");
+                    PlayerSub.Text = "直播流暂无画面";
+                }
+            }
+
+            // 点播：首帧超时（流打不开）才走换线/失败提示
             if (!_request.IsLive && !_stallReported && _duration <= 0 && _position <= 0 &&
                 (DateTime.Now - _startedAt).TotalSeconds > StallSeconds)
             {
@@ -538,7 +568,6 @@ public sealed partial class PlayerPage : Page
         }
         _subDelay = state.SubDelay;
         _subScale = state.SubScale > 0 ? state.SubScale : _subScale;
-        _subtitleOn = state.SubVisibility;
     }
 
     /// <summary>EOF：自动连播（3 秒倒计时，可被用户操作打断）。</summary>
@@ -1007,6 +1036,8 @@ public sealed partial class PlayerPage : Page
         }
         try
         {
+            // 先摘掉上一次挂的弹幕轨，避免反复开关后堆一叠同名轨
+            await RemoveDanmakuTrackAsync();
             App.MainWindow?.ShowStatus("正在拉取弹幕…");
             var ass = await DanmakuService.BuildAssForAsync(
                 _request.Film,
@@ -1020,16 +1051,8 @@ public sealed partial class PlayerPage : Page
                 SetDanmakuLabel();
                 return;
             }
+            // select:false —— 弹幕当第二字幕轨，不抢对白字幕的选中态
             await MtSubtitleAsync(ass.FilePath, "弹幕", select: false);
-            // 字幕轨选择在 sid 上；弹幕作为外挂轨加进去后默认不抢对白字幕的选中态。
-            if (!_subtitleOn)
-            {
-                await AppServices.Core.CallAsync("player.set", new JsonObject
-                {
-                    ["name"] = "sub-visibility",
-                    ["value"] = "yes",
-                });
-            }
             App.MainWindow?.ShowStatus($"弹幕已开启（{ass.Count} 条）");
         }
         catch (Exception ex)
@@ -1046,22 +1069,29 @@ public sealed partial class PlayerPage : Page
         {
             return;
         }
+        await RemoveDanmakuTrackAsync();
+        App.MainWindow?.ShowStatus("弹幕已关闭");
+    }
+
+    /// <summary>只摘弹幕那条外挂轨；对白字幕用 sub-visibility 控制，不能一起关掉。</summary>
+    private async Task RemoveDanmakuTrackAsync()
+    {
         try
         {
-            if (DanmakuService.LastTrackPath is { Length: > 0 } path)
+            var tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
+            foreach (var track in tracks.Sub.Where(t => t.External && t.Title.Contains("弹幕")))
             {
-                await AppServices.Core.CallAsync("player.set", new JsonObject
+                await AppServices.Core.CallAsync("player.sub-remove", new JsonObject
                 {
-                    ["name"] = "sub-visibility",
-                    ["value"] = "no",
+                    ["id"] = track.Id,
                 });
-                App.MainWindow?.ShowStatus("弹幕已关闭");
             }
         }
         catch
         {
+            // 播放器还没就绪或轨道已不存在：忽略
         }
-        await Task.CompletedTask;
+        DanmakuService.ClearLastTrack();
     }
 
     private async void NextEpisode_Click(object sender, RoutedEventArgs e)

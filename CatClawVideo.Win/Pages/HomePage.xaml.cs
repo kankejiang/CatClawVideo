@@ -36,11 +36,15 @@ public sealed partial class HomePage : Page
         PageScroll.ViewChanged += PageScroll_ViewChanged;
     }
 
-    private void HomePage_Loaded(object sender, RoutedEventArgs e)
+    /// <summary>首页「继续观看」卡：最近一条播放历史。</summary>
+    private HistoryItemDto? _continueEntry;
+
+    private async void HomePage_Loaded(object sender, RoutedEventArgs e)
     {
         _activeCategoryId = CatalogStore.ActiveCategoryId.Length > 0 ? CatalogStore.ActiveCategoryId : "all";
         BuildCategoryChips(CatalogStore.Categories, _activeCategoryId);
         ShowFilms();
+        _ = LoadContinueAsync();
         if (CatalogStore.Films.Count > 0)
         {
             var films = CatalogStore.Films;
@@ -127,6 +131,68 @@ public sealed partial class HomePage : Page
         }
         ShowFilms();
         UpdateLoadMoreHint();
+    }
+
+    /// <summary>读最近一条历史，填「继续观看」卡。核心不可用时保持空态，不弹错。</summary>
+    private async Task LoadContinueAsync()
+    {
+        try
+        {
+            var items = await PlaybackStore.ListAsync(3);
+            _continueEntry = items.FirstOrDefault();
+            if (_continueEntry is null)
+            {
+                ContinueCard.Visibility = Visibility.Collapsed;
+                ContinueEmpty.Visibility = Visibility.Visible;
+                ContinueMore.Text = "";
+                return;
+            }
+            ContinueTitle.Text = _continueEntry.Title;
+            ContinueSub.Text = $"{_continueEntry.EpisodeName} · {_continueEntry.PositionText}";
+            ContinueProgress.Value = _continueEntry.Duration > 0
+                ? Math.Clamp(_continueEntry.Position / _continueEntry.Duration, 0, 1)
+                : 0;
+            ContinueCard.Visibility = Visibility.Visible;
+            ContinueEmpty.Visibility = Visibility.Collapsed;
+            ContinueMore.Text = items.Count > 1 ? $"+{items.Count - 1}" : "";
+        }
+        catch
+        {
+            ContinueCard.Visibility = Visibility.Collapsed;
+            ContinueEmpty.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void Continue_Click(object sender, RoutedEventArgs e)
+    {
+        if (_continueEntry is null)
+        {
+            return;
+        }
+        var entry = _continueEntry;
+        var film = new Film
+        {
+            Id = $"hist-{entry.SourceId}-{entry.ItemId}",
+            Title = entry.Title,
+            En = "CONTINUE",
+            Kind = "剧集",
+            KindEn = "SERIES",
+            SourceName = entry.SourceId,
+            RealSiteKey = entry.SourceId,
+            RealItemId = entry.ItemId,
+            RemotePosterUrl = entry.Cover,
+            CurrentEpisode = entry.EpisodeIndex + 1,
+        };
+        CatalogStore.Register(film);
+        App.MainWindow?.OpenPlayer(new PlayerRequest
+        {
+            Film = film,
+            Episode = entry.EpisodeIndex + 1,
+            EpisodeName = entry.EpisodeName,
+            SourceName = entry.SourceId,
+            LineIndex = entry.LineIndex,
+            EpisodeIndex = entry.EpisodeIndex,
+        });
     }
 
     private void ShowFilms()

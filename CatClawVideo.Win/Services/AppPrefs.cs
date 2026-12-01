@@ -220,6 +220,9 @@ public sealed class PrefsData
     /// <summary>首页是否默认全站聚合搜索（false = 只搜当前站点）</summary>
     public bool SearchAllByDefault { get; set; } = true;
 
+    /// <summary>启动时顺手检查一次片源可用性</summary>
+    public bool CheckSourceOnStartup { get; set; } = true;
+
     // ── 直播 ─────────────────────────────────────────────────────
     public string LiveApiUrl { get; set; } = "";
 

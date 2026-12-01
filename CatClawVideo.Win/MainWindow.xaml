@@ -101,6 +101,24 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                        <Button x:Name="RailLive" Style="{StaticResource RailButtonStyle}" Tag="live"
+                                Click="Rail_Click" ToolTipService.ToolTip="直播">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailLiveIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE7F4;" FontSize="19" />
+                                <TextBlock x:Name="RailLiveText" Text="直播" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RailLibrary" Style="{StaticResource RailButtonStyle}" Tag="library"
+                                Click="Rail_Click" ToolTipService.ToolTip="我的">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailLibraryIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE8F1;" FontSize="19" />
+                                <TextBlock x:Name="RailLibraryText" Text="我的" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
 
                     <StackPanel Grid.Row="3" Spacing="14" HorizontalAlignment="Center">
@@ -113,7 +131,7 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <TextBlock Text="V 0.3.5" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                        <TextBlock Text="V 0.3.6" FontFamily="{StaticResource MonoFont}" FontSize="9"
                                    CharacterSpacing="80" Foreground="{StaticResource FaintBrush}"
                                    HorizontalAlignment="Center" Margin="0,0,0,2" />
                     </StackPanel>

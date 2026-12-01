@@ -37,6 +37,8 @@ public sealed partial class MainWindow : Window
             ["home"] = (RailHome, RailHomeIcon, RailHomeText),
             ["search"] = (RailSearch, RailSearchIcon, RailSearchText),
             ["sources"] = (RailSources, RailSourcesIcon, RailSourcesText),
+            ["live"] = (RailLive, RailLiveIcon, RailLiveText),
+            ["library"] = (RailLibrary, RailLibraryIcon, RailLibraryText),
             ["settings"] = (RailSettings, RailSettingsIcon, RailSettingsText),
         };
 
@@ -45,12 +47,51 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         TryResizeWindow();
 
-        var savedTheme = ThemeService.LoadSaved();
+        // 主题与启动页都来自 prefs.json（设置页写；这里只读）。
+        var prefs = AppPrefs.Current;
+        var savedTheme = string.IsNullOrWhiteSpace(prefs.Theme) ? ThemeService.LoadSaved() : prefs.Theme;
         ThemeService.Apply(savedTheme);
 
-        SetRailActive("home");
-        ContentFrame.Navigate(typeof(HomePage));
+        var startPage = prefs.StartPage is "search" or "sources" or "settings" or "live" or "library"
+            ? prefs.StartPage
+            : "home";
+        _lastRailPage = startPage;
+        SetRailActive(startPage);
+        NavigateRoot(startPage);
+
+        if (prefs.CheckSourceOnStartup)
+        {
+            _ = ValidateSourceOnStartupAsync();
+        }
     }
+
+    /// <summary>
+    /// 启动自检：只校验「订阅快照是否还在、能不能解析出站点」，不打网络、不拉 ART。
+    /// 真正的内容加载仍然由首页自己做 —— 启动时多拉一次站点会让冷启动多等 20 秒。
+    /// </summary>
+    private async Task ValidateSourceOnStartupAsync()
+    {
+        try
+        {
+            var path = TvBoxConfigService.CurrentImportPath;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                ShowStatus("还没有片源");
+                return;
+            }
+            var doc = await TvBoxConfigService.LoadAsync();
+            ShowStatus(doc.Sites.Count > 0
+                ? $"片源就绪 · {doc.Sites.Count} 个站点"
+                : "订阅里没有可用站点");
+        }
+        catch (Exception ex)
+        {
+            ShowStatus("片源自检失败：" + Shorten(ex.Message, 40));
+        }
+    }
+
+    private static string Shorten(string text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..max] + "…";
 
     private void ConfigureTitleBar()
     {
@@ -99,9 +140,13 @@ public sealed partial class MainWindow : Window
             "search" => typeof(SearchPage),
             "sources" => typeof(SourceConfigPage),
             "settings" => typeof(SettingsPage),
+            "live" => typeof(LivePage),
+            "library" => typeof(LibraryPage),
             _ => typeof(HomePage),
         };
-        _lastRailPage = page is "home" or "search" or "sources" or "settings" ? page : _lastRailPage;
+        _lastRailPage = page is "home" or "search" or "sources" or "settings" or "live" or "library"
+            ? page
+            : _lastRailPage;
         SetRailActive(_lastRailPage);
         if (ContentFrame.CurrentSourcePageType == pageType)
         {
@@ -173,6 +218,8 @@ public sealed partial class MainWindow : Window
         var page = pageType == typeof(SearchPage) ? "search"
             : pageType == typeof(SourceConfigPage) ? "sources"
             : pageType == typeof(SettingsPage) ? "settings"
+            : pageType == typeof(LivePage) ? "live"
+            : pageType == typeof(LibraryPage) ? "library"
             : "home";
         _lastRailPage = page;
         SetRailActive(page);
@@ -181,6 +228,8 @@ public sealed partial class MainWindow : Window
             "search" => "检索 / SEARCH",
             "sources" => "片源 / SOURCES",
             "settings" => "设置 / SETTINGS",
+            "live" => "直播 / LIVE",
+            "library" => "我的 / LIBRARY",
             _ => "片库 / LIBRARY",
         };
     }

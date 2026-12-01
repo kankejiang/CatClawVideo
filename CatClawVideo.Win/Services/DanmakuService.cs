@@ -37,6 +37,9 @@ public static class DanmakuService
     /// <summary>最近一次挂上去的弹幕 ASS（关闭弹幕时要按路径判断是否只剩它）。</summary>
     public static string? LastTrackPath { get; private set; }
 
+    /// <summary>弹幕轨被摘掉后清空记录（下次开弹幕重新挂）。</summary>
+    public static void ClearLastTrack() => LastTrackPath = null;
+
     private static HttpClient CreateClient()
     {
         var client = new HttpClient(new HttpClientHandler

@@ -6,7 +6,7 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CatClawVideo.Win</RootNamespace>
     <AssemblyName>CatClawVideo</AssemblyName>
-    <Version>0.3.5</Version>
+    <Version>0.3.6</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\appicon.ico</ApplicationIcon>
     <Platforms>x64</Platforms>

@@ -186,8 +186,25 @@
                         <StackPanel Grid.Row="4" Margin="0,18,0,0">
                             <Grid Margin="0,0,0,10">
                                 <TextBlock Text="继续观看" Style="{StaticResource MonoText}" />
+                                <TextBlock x:Name="ContinueMore" Text="" HorizontalAlignment="Right"
+                                           Style="{StaticResource MonoFaintText}" />
                             </Grid>
-                            <Border Height="74" Background="{StaticResource Surface2Brush}"
+                            <Button x:Name="ContinueCard" Visibility="Collapsed"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Background="{StaticResource Surface2Brush}"
+                                    BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                                    CornerRadius="4" Padding="14,10,14,10" Click="Continue_Click">
+                                <StackPanel Spacing="5">
+                                    <TextBlock x:Name="ContinueTitle" Text="" FontSize="12.5"
+                                               Foreground="{StaticResource PaperBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="ContinueSub" Text="" Style="{StaticResource MonoFaintText}"
+                                               FontSize="9" TextTrimming="CharacterEllipsis" />
+                                    <ProgressBar x:Name="ContinueProgress" Minimum="0" Maximum="1" Value="0"
+                                                 Height="3" Foreground="{StaticResource AccentBrush}" />
+                                </StackPanel>
+                            </Button>
+                            <Border x:Name="ContinueEmpty" Height="74" Background="{StaticResource Surface2Brush}"
                                     BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
                                 <TextBlock Text="暂无观看记录" Style="{StaticResource BodyMutedText}"
                                            FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />

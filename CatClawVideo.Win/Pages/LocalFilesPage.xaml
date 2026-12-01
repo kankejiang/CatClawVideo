@@ -1,0 +1,65 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.LocalFilesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <Grid>
+        <Grid Margin="38,26,38,26">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="LOCAL / 本地文件" Style="{StaticResource EyebrowText}" />
+                    <TextBlock Text="硬盘上的片子" Style="{StaticResource SerifPageTitle}" Margin="0,11,0,0" />
+                    <TextBlock x:Name="LocalIntro" Text="选一个文件夹，扫出里面的视频直接播。"
+                               Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0"
+                               TextWrapping="Wrap" MaxWidth="680" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                            VerticalAlignment="Bottom" Margin="0,0,0,3">
+                    <Button Style="{StaticResource GhostButtonStyle}" Height="36" Padding="12,0"
+                            CornerRadius="8" Click="Back_Click">
+                        <TextBlock Text="返回" FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource PrimaryButtonStyle}" Height="36" Padding="14,0"
+                            Click="PickFolder_Click" AutomationProperties.Name="选择文件夹">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B7;" FontSize="13"
+                                      Foreground="{StaticResource DarkInkBrush}" />
+                            <TextBlock Text="选择文件夹" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{StaticResource DarkInkBrush}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock x:Name="FolderText" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
+                       Margin="0,16,0,0" TextTrimming="CharacterEllipsis" />
+
+            <Grid Grid.Row="2" Margin="0,14,0,0">
+                <ProgressRing x:Name="ScanRing" Width="22" Height="22" IsActive="False"
+                              Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
+                              Margin="0,20,0,0" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="FileList" Spacing="6" />
+                </ScrollViewer>
+                <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="还没有扫描结果" FontFamily="{StaticResource SerifFont}" FontSize="20"
+                               Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                    <TextBlock Text="点右上角「选择文件夹」，会把子目录里的视频一起列出来。"
+                               Style="{StaticResource BodyMutedText}" HorizontalAlignment="Center"
+                               Margin="0,6,0,0" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

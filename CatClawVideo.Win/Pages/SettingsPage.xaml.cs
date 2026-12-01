@@ -1,29 +1,17 @@
+using System.Diagnostics;
 using CatClawVideo.Win.Services;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using System.Diagnostics;
 
 namespace CatClawVideo.Win.Pages;
 
+/// <summary>
+/// 设置页：每一项都直接落到 <see cref="AppPrefs"/>（prefs.json），改完立刻生效。
+/// <para>加载期间用 <c>_loading</c> 抑制事件回写，避免「打开设置页就把用户的旧偏好覆盖成默认值」。</para>
+/// </summary>
 public sealed partial class SettingsPage : Page
 {
-    private static readonly string[] LineOptions =
-    {
-        "自动 · 跟随订阅源线路",
-    };
-
-    private static readonly string[] SubtitleOptions =
-    {
-        "标准 · 22 px",
-        "较大 · 28 px",
-        "较小 · 18 px",
-    };
-
-    private int _lineIndex;
-    private int _subtitleIndex;
-    private string _theme = "theater";
+    private bool _loading;
 
     public SettingsPage()
     {
@@ -31,14 +19,143 @@ public sealed partial class SettingsPage : Page
         Loaded += SettingsPage_Loaded;
     }
 
-    private void SettingsPage_Loaded(object sender, RoutedEventArgs e)
+    private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
     {
-        _theme = ThemeService.Current;
-        ThemeService.Apply(_theme);
-        UpdateThemeButtons();
+        _loading = true;
+        try
+        {
+            BuildOptions();
+            LoadValues();
+            await RefreshEnvironmentAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+        RefreshLiveText();
+        RefreshCacheSize();
+        SavedLabel.Text = $"{Path.GetFileName(AppPrefs.FilePath)} · {AppPrefs.FilePath}";
         SavedLabel.Text = "";
-        CacheSizeText.Text = "0 B";
     }
+
+    /// <summary>下拉项：显示 Label，保存 Value。</summary>
+    private sealed record Option(string Label, string Value)
+    {
+        public override string ToString() => Label;
+    }
+
+    private static void Fill(ComboBox combo, params Option[] options)
+    {
+        combo.Items.Clear();
+        foreach (var option in options)
+        {
+            combo.Items.Add(option);
+        }
+    }
+
+    private static void Select(ComboBox combo, string value)
+    {
+        foreach (var item in combo.Items)
+        {
+            if (item is Option option && option.Value == value)
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0)
+        {
+            combo.SelectedIndex = 0;
+        }
+    }
+
+    private static string SelectedValue(ComboBox combo, string fallback)
+        => combo.SelectedItem is Option option ? option.Value : fallback;
+
+    private void BuildOptions()
+    {
+        Fill(StartPageCombo,
+            new Option("片库", "home"), new Option("检索", "search"),
+            new Option("直播", "live"), new Option("我的", "library"), new Option("设置", "settings"));
+        Fill(DecoderCombo,
+            new Option("自动（硬解优先）", "auto-safe"), new Option("强制硬解", "auto"),
+            new Option("软解（CPU）", "no"));
+        Fill(SpeedCombo,
+            new Option("0.75×", "0.75"), new Option("1.0×", "1"),
+            new Option("1.25×", "1.25"), new Option("1.5×", "1.5"), new Option("2.0×", "2"));
+        Fill(AspectCombo,
+            new Option("适应 · 保留黑边", "fit"), new Option("填充 · 裁切铺满", "fill"),
+            new Option("强制 16:9", "16:9"), new Option("强制 4:3", "4:3"), new Option("原始比例", "original"));
+        Fill(SubtitleSizeCombo,
+            new Option("小 32", "32"), new Option("标准 44", "44"),
+            new Option("大 56", "56"), new Option("特大 68", "68"));
+        Fill(SubtitleScaleCombo,
+            new Option("0.8×", "0.8"), new Option("1.0×", "1"),
+            new Option("1.2×", "1.2"), new Option("1.5×", "1.5"));
+        Fill(DanmakuSizeCombo,
+            new Option("小 30", "30"), new Option("标准 42", "42"),
+            new Option("大 54", "54"), new Option("特大 66", "66"));
+        Fill(DanmakuSecondsCombo,
+            new Option("快 6s", "6"), new Option("标准 10s", "10"),
+            new Option("慢 14s", "14"), new Option("很慢 18s", "18"));
+        Fill(SearchSitesCombo,
+            new Option("4 站", "4"), new Option("8 站", "8"),
+            new Option("12 站", "12"), new Option("24 站", "24"));
+        Fill(SearchColumnsCombo,
+            new Option("3 列", "3"), new Option("4 列", "4"),
+            new Option("5 列", "5"), new Option("6 列", "6"));
+        Fill(HistoryLimitCombo,
+            new Option("50 条", "50"), new Option("100 条", "100"),
+            new Option("200 条", "200"), new Option("500 条", "500"));
+    }
+
+    private void LoadValues()
+    {
+        var prefs = AppPrefs.Current;
+        Select(StartPageCombo, prefs.StartPage);
+        Select(DecoderCombo, prefs.DecoderMode);
+        Select(SpeedCombo, prefs.DefaultSpeed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Select(AspectCombo, prefs.VideoAspect);
+        Select(SubtitleSizeCombo, prefs.SubtitleFontSize.ToString());
+        Select(SubtitleScaleCombo, prefs.SubtitleScale.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            .Replace("1", "1"));
+        Select(DanmakuSizeCombo, prefs.DanmakuFontSize.ToString());
+        Select(DanmakuSecondsCombo, prefs.DanmakuSeconds.ToString("0"));
+        Select(SearchSitesCombo, prefs.SearchMaxSites.ToString());
+        Select(SearchColumnsCombo, prefs.SearchColumns.ToString());
+        Select(HistoryLimitCombo, prefs.HistoryLimit.ToString());
+
+        StartupCheckToggle.IsOn = prefs.CheckSourceOnStartup;
+        AutoNextToggle.IsOn = prefs.AutoNext;
+        AutoSwitchToggle.IsOn = prefs.AutoSwitchLine;
+        ResumeToggle.IsOn = prefs.ResumePlayback;
+        SearchAllToggle.IsOn = prefs.SearchAllByDefault;
+        DanmakuToggle.IsOn = prefs.DanmakuEnabled;
+        DanmakuApiBox.Text = prefs.DanmakuApi;
+        DanmakuOpacitySlider.Value = prefs.DanmakuOpacity;
+        ApplyThemeVisual(prefs.Theme);
+    }
+
+    private void ApplyThemeVisual(string theme)
+    {
+        var paper = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PaperBrush"];
+        var muted = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["MutedBrush"];
+        ThemeTheaterText.Foreground = theme == "theater" ? paper : muted;
+        ThemeBlackText.Foreground = theme == "black" ? paper : muted;
+        ThemeWarmText.Foreground = theme == "warm" ? paper : muted;
+    }
+
+    private void Persist(string what)
+    {
+        if (_loading)
+        {
+            return;
+        }
+        AppPrefs.Save();
+        SavedLabel.Text = $"已保存 · {what} · {DateTime.Now:HH:mm:ss}";
+    }
+
+    // ── 外观 ─────────────────────────────────────────────────────
 
     private void Theme_Click(object sender, RoutedEventArgs e)
     {
@@ -46,87 +163,328 @@ public sealed partial class SettingsPage : Page
         {
             return;
         }
-        _theme = theme;
         ThemeService.Apply(theme);
-        UpdateThemeButtons();
-        SavedLabel.Text = "主题已应用";
+        AppPrefs.Current.Theme = theme;
+        ApplyThemeVisual(theme);
+        Persist("主题");
     }
 
-    private void UpdateThemeButtons()
+    private void StartPage_Changed(object sender, SelectionChangedEventArgs e)
     {
-        ApplyThemeButton(ThemeTheater, ThemeTheaterText, _theme == "theater");
-        ApplyThemeButton(ThemeBlack, ThemeBlackText, _theme == "black");
-        ApplyThemeButton(ThemeWarm, ThemeWarmText, _theme == "warm");
+        AppPrefs.Current.StartPage = SelectedValue(StartPageCombo, "home");
+        Persist("启动默认页");
     }
 
-    private void ApplyThemeButton(Button button, TextBlock text, bool active)
+    private void StartupCheck_Toggled(object sender, RoutedEventArgs e)
     {
-        var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var accentSoft = (Brush)Application.Current.Resources["AccentSoftBrush"];
-        var line = (Brush)Application.Current.Resources["LineBrush"];
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        button.BorderBrush = active ? accent : line;
-        button.Background = active ? accentSoft : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
-        text.Foreground = active ? paper : muted;
+        AppPrefs.Current.CheckSourceOnStartup = StartupCheckToggle.IsOn;
+        Persist("启动检查片源");
     }
 
-    private void CycleLine_Click(object sender, RoutedEventArgs e)
+    // ── 播放 ─────────────────────────────────────────────────────
+
+    private void Decoder_Changed(object sender, SelectionChangedEventArgs e)
     {
-        _lineIndex = (_lineIndex + 1) % LineOptions.Length;
-        LineSelectText.Text = LineOptions[_lineIndex];
+        AppPrefs.Current.DecoderMode = SelectedValue(DecoderCombo, "auto-safe");
+        Persist("解码方式");
     }
 
-    private void CycleSubtitle_Click(object sender, RoutedEventArgs e)
+    private void Speed_Changed(object sender, SelectionChangedEventArgs e)
     {
-        _subtitleIndex = (_subtitleIndex + 1) % SubtitleOptions.Length;
-        SubtitleText.Text = SubtitleOptions[_subtitleIndex];
+        if (double.TryParse(SelectedValue(SpeedCombo, "1"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var speed))
+        {
+            AppPrefs.Current.DefaultSpeed = speed;
+            Persist("默认倍速");
+        }
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private void Aspect_Changed(object sender, SelectionChangedEventArgs e)
     {
-        ThemeService.Apply(_theme);
-        SavedLabel.Text = $"已保存 · {DateTime.Now:HH:mm}";
+        AppPrefs.Current.VideoAspect = SelectedValue(AspectCombo, "fit");
+        Persist("默认画面比例");
     }
 
-    private void Reset_Click(object sender, RoutedEventArgs e)
+    private void AutoNext_Toggled(object sender, RoutedEventArgs e)
     {
-        _theme = "theater";
-        ThemeService.Apply(_theme);
-        UpdateThemeButtons();
-        HardwareToggle.IsOn = true;
-        MemoryToggle.IsOn = true;
-        StartupCheckToggle.IsOn = true;
-        _lineIndex = 0;
-        _subtitleIndex = 0;
-        LineSelectText.Text = LineOptions[0];
-        SubtitleText.Text = SubtitleOptions[0];
-        SavedLabel.Text = "已恢复默认";
+        AppPrefs.Current.AutoNext = AutoNextToggle.IsOn;
+        Persist("自动连播");
+    }
+
+    private void AutoSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.AutoSwitchLine = AutoSwitchToggle.IsOn;
+        Persist("自动换线");
+    }
+
+    private void Resume_Toggled(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.ResumePlayback = ResumeToggle.IsOn;
+        Persist("记忆播放位置");
+    }
+
+    private void SubtitleSize_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (int.TryParse(SelectedValue(SubtitleSizeCombo, "44"), out var size))
+        {
+            AppPrefs.Current.SubtitleFontSize = size;
+            Persist("字幕字号");
+        }
+    }
+
+    private void SubtitleScale_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (double.TryParse(SelectedValue(SubtitleScaleCombo, "1"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var scale))
+        {
+            AppPrefs.Current.SubtitleScale = scale;
+            Persist("字幕缩放");
+        }
+    }
+
+    // ── 弹幕 ─────────────────────────────────────────────────────
+
+    private void Danmaku_Toggled(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.DanmakuEnabled = DanmakuToggle.IsOn;
+        Persist("弹幕开关");
+    }
+
+    private void DanmakuApi_LostFocus(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.DanmakuApi = DanmakuApiBox.Text.Trim();
+        Persist("弹幕接口");
+    }
+
+    private void DanmakuSize_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (int.TryParse(SelectedValue(DanmakuSizeCombo, "42"), out var size))
+        {
+            AppPrefs.Current.DanmakuFontSize = size;
+            Persist("弹幕字号");
+        }
+    }
+
+    private void DanmakuOpacity_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_loading)
+        {
+            return;
+        }
+        AppPrefs.Current.DanmakuOpacity = Math.Clamp(e.NewValue, 0.2, 1);
+        AppPrefs.Save();
+        SavedLabel.Text = $"已保存 · 弹幕透明度 {e.NewValue:0.00}";
+    }
+
+    private void DanmakuSeconds_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (double.TryParse(SelectedValue(DanmakuSecondsCombo, "10"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var seconds))
+        {
+            AppPrefs.Current.DanmakuSeconds = seconds;
+            Persist("弹幕滚动时长");
+        }
+    }
+
+    // ── 搜索 / 片库 ──────────────────────────────────────────────
+
+    private void SearchAll_Toggled(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.SearchAllByDefault = SearchAllToggle.IsOn;
+        Persist("回车全站搜索");
+    }
+
+    private void SearchSites_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (int.TryParse(SelectedValue(SearchSitesCombo, "12"), out var sites))
+        {
+            AppPrefs.Current.SearchMaxSites = sites;
+            Persist("聚合搜索站点数");
+        }
+    }
+
+    private void SearchColumns_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (int.TryParse(SelectedValue(SearchColumnsCombo, "4"), out var columns))
+        {
+            AppPrefs.Current.SearchColumns = columns;
+            Persist("搜索网格列数");
+        }
+    }
+
+    private void HistoryLimit_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (int.TryParse(SelectedValue(HistoryLimitCombo, "100"), out var limit))
+        {
+            AppPrefs.Current.HistoryLimit = limit;
+            Persist("历史保留条数");
+        }
+    }
+
+    // ── 直播 / 存储 ──────────────────────────────────────────────
+
+    private void OpenLive_Click(object sender, RoutedEventArgs e)
+        => App.MainWindow?.NavigateRoot("live");
+
+    private void RefreshLiveText()
+    {
+        var prefs = AppPrefs.Current;
+        LiveSourceText.Text = string.IsNullOrWhiteSpace(prefs.LiveApiUrl)
+            ? "未配置（直播页会自动读订阅的 lives 段）"
+            : prefs.LiveApiUrl;
+        LiveEpgText.Text = string.IsNullOrWhiteSpace(prefs.LiveEpgUrl) ? "未配置" : prefs.LiveEpgUrl;
     }
 
     private void OpenDataDir_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CatClawVideo");
-            Directory.CreateDirectory(path);
-            Process.Start(new ProcessStartInfo("explorer.exe", path) { UseShellExecute = true });
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo");
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            SavedLabel.Text = "打不开目录：" + ex.Message;
+        }
+    }
+
+    private void OpenPrefsFile_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!File.Exists(AppPrefs.FilePath))
+            {
+                AppPrefs.Save();
+            }
+            Process.Start(new ProcessStartInfo { FileName = AppPrefs.FilePath, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            SavedLabel.Text = "打不开配置：" + ex.Message;
+        }
+    }
+
+    private void RefreshCacheSize()
+    {
+        try
+        {
+            var root = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo");
+            long total = 0;
+            foreach (var dir in new[] { "posters", "danmaku", "subtitles", "sources" })
+            {
+                var path = Path.Combine(root, dir);
+                if (!Directory.Exists(path))
+                {
+                    continue;
+                }
+                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        total += new FileInfo(file).Length;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            CacheSizeText.Text = total >= 1024 * 1024
+                ? $"{total / 1024.0 / 1024:0.0} MB"
+                : $"{Math.Max(1, total / 1024)} KB";
         }
         catch
         {
-            SavedLabel.Text = "目录打开失败";
+            CacheSizeText.Text = "—";
         }
     }
 
-    private void ClearCache_Click(object sender, RoutedEventArgs e)
+    private async void ClearCache_Click(object sender, RoutedEventArgs e)
     {
-        CacheSizeText.Text = "0 B";
-        SavedLabel.Text = "索引缓存已清理（演示）";
+        var dialog = new ContentDialog
+        {
+            Title = "清理缓存？",
+            Content = "会删掉海报、弹幕、字幕与订阅快照缓存；订阅列表与播放历史保留。",
+            PrimaryButtonText = "清理",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+        try
+        {
+            var root = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo");
+            foreach (var dir in new[] { "posters", "danmaku", "subtitles" })
+            {
+                var path = Path.Combine(root, dir);
+                if (Directory.Exists(path))
+                {
+                    Directory.Delete(path, recursive: true);
+                }
+            }
+            RefreshCacheSize();
+            SavedLabel.Text = "缓存已清理";
+        }
+        catch (Exception ex)
+        {
+            SavedLabel.Text = "清理失败：" + ex.Message;
+        }
     }
 
-    private void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    private async void Reset_Click(object sender, RoutedEventArgs e)
     {
-        SavedLabel.Text = "已是最新版本（演示）";
+        var dialog = new ContentDialog
+        {
+            Title = "恢复默认设置？",
+            Content = "偏好会回到出厂值；订阅、历史与收藏不受影响。",
+            PrimaryButtonText = "恢复",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+        AppPrefs.Replace(new PrefsData());
+        ThemeService.Apply(AppPrefs.Current.Theme);
+        _loading = true;
+        LoadValues();
+        _loading = false;
+        RefreshLiveText();
+        SavedLabel.Text = "已恢复默认设置 · " + DateTime.Now.ToString("HH:mm:ss");
+    }
+
+    private async Task RefreshEnvironmentAsync()
+    {
+        try
+        {
+            var info = await AppServices.Core.CallAsync("app.info");
+            var version = info.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+            var mpv = info.TryGetProperty("mpv", out var m) &&
+                      m.ValueKind == System.Text.Json.JsonValueKind.True;
+            CoreStateText.Text = string.IsNullOrWhiteSpace(version) ? "Rust · 已加载" : $"Rust · {version}";
+            CoreStateText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["OkBrush"];
+            MpvStateText.Text = mpv ? "libmpv · 已就绪" : "libmpv · 缺失";
+            MpvStateText.Foreground = mpv
+                ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["OkBrush"]
+                : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadBrush"];
+        }
+        catch (Exception ex)
+        {
+            CoreStateText.Text = "Rust · 不可用";
+            CoreStateText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadBrush"];
+            MpvStateText.Text = "libmpv · 未知";
+            SavedLabel.Text = "核心不可用：" + ex.Message;
+        }
     }
 }

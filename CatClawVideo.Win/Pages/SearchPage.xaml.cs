@@ -61,7 +61,16 @@ public sealed partial class SearchPage : Page
             return;
         }
         e.Handled = true;
-        _ = RunAggregateSearchAsync(_query);
+        // 回车行为跟设置页的「回车即全站搜索」走；关掉后回车只过滤当前站点。
+        if (AppPrefs.Current.SearchAllByDefault)
+        {
+            _ = RunAggregateSearchAsync(_query);
+        }
+        else
+        {
+            _aggregate = false;
+            ApplySearch();
+        }
     }
 
     /// <summary>

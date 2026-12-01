@@ -336,6 +336,18 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
             Ok(json!({ "path": path }))
         }),
 
+        "player.sub-remove" => with_player(state, |p| {
+            let id = args
+                .get("id")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|x| x.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            p.sub_remove(id)?;
+            Ok(json!({ "removed": id }))
+        }),
+
         "player.stop" => with_player(state, |p| {
             p.stop()?;
             Ok(json!({ "stopped": true }))

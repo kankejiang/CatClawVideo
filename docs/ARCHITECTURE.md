@@ -1,0 +1,193 @@
+# 猫爪影视 Windows 端架构（0.3.6）
+
+> 目标：把 Android 端（TVBox 移植参考实现）里的能力在 WinUI 3 端对齐。
+> 本文只写**当前实现**，不写计划；未实现的功能单独列在 §9。
+
+## 1. 分层
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ CatClawVideo.Win（WinUI 3 壳）                                │
+│  Pages: Home / Detail / Search / Live / Library / LocalFiles  │
+│         / Diagnostic / Settings / SourceConfig / Player       │
+│  Services: AppPrefs, TvBoxRuntime, RealCatalogService,         │
+│            ParseResolver, PlaybackStore, DanmakuService,       │
+│            SubtitleService, LiveService, ConfigBackupService   │
+└───────────┬───────────────────────────────┬──────────────────┘
+            │ P/Invoke (catclaw_call)       │ TCP JSON 行协议
+            ▼                               ▼
+┌───────────────────────────┐   ┌───────────────────────────────┐
+│ backend/catclaw-core      │   │ 桥：catclaw-art-host.exe (Rust)│
+│  - player.rs  libmpv FFI  │   │  → QEMU x86_64 + ART guest     │
+│  - store.rs   历史/收藏    │   │  → bridge.Server (Java)        │
+│  - api.rs     方法分发     │   │  多桥：1 主 + 2 副（默认 3）    │
+└───────────────────────────┘   └───────────────────────────────┘
+```
+
+- **Win 层不直接解析爬虫**：所有 TVBox type=3 站点都交给 ART guest 里的 jar。
+- **Rust core 只做两件事**：mpv 播放内核 + 本地持久化（历史/收藏/源列表）。
+- **UI 状态**（主题、倍速、弹幕开关…）不进 Rust，走 `prefs.json`。
+
+## 2. 桥与多通道
+
+`art-host` 启动时输出三行握手：
+
+```
+PORT=<主桥宿主端口>
+TUNNELS=proxy=<p>;goproxy=<p>
+SIDEBRIDGES=<副桥端口,逗号分隔>
+```
+
+`TvBoxRuntime.EnsureArtAsync` 逐行读、逐条连，得到 `_channels`：
+
+| 结构 | 说明 |
+| --- | --- |
+| `BridgeChannel` | 一条桥的连接/写锁/pending 表 |
+| `_channelBinding` | 站点 key → 通道下标（首次分配后**永久固定**） |
+| `channelKey = "ch{n}|{site}"` | `_loaded` 缓存按通道隔离：同一站点在不同桥是不同实例 |
+| `_channelLoadGate` | 每条桥一把 load 锁；不同桥可并行 load |
+
+**为什么要固定绑定**：每条桥是独立 ART 虚拟机，spider 实例只存在于当初 load 的那条桥。
+按 `hash % count` 分配会因通道数从 1 变 3 而让同一站点落到不同桥，表现为 `site not loaded`。
+
+副桥并行带来的收益：聚合搜索、多站并发不再全部串在主桥上。
+
+## 3. 数据流（首页 / 分类 / 搜索）
+
+```
+HomePage
+  └─ RealCatalogService.LoadHomeAsync(siteKey, categoryId, filters, page)
+       ├─ TvBoxConfigService.LoadAsync()         订阅（缓存快照 + 选中站点）
+       ├─ TvBoxRuntime.LoadSiteAsync(site)       load（按通道串行）
+       ├─ call homeContent(true)
+       │    ├─ class[] → 分类 chips
+       │    └─ filters[type_id] → FilterGroupDto（多维筛选）
+       └─ call categoryContent(id, page, true, filters)   ← 第 3 参恒 true
+            └─ list[] + page/pagecount/limit → CategoryPageDto
+```
+
+- **筛选**：`filters[type_id]` 是 `{key,name,value:[{n,v}]}`；HomePage 每组渲染一行 chip，
+  点「全部」即从 map 里删除该 key。换分类/换站点会清空条件（旧条件在新分类里没有语义）。
+- **分页**：`page/pagecount` 双保险 —— 页码不再前进或返回空页就判定到底。
+  追加走 `CatalogStore.Append`（按 id 去重），不重建筛选条。
+- **聚合搜索**：`TvBoxRuntime.SearchAllAsync` 在宿主侧并发「load → searchContent」，
+  逐站回调；SearchPage 流式追加，并把结果 `CatalogStore.Register` 进详情页可查的映射。
+
+## 4. 播放链路
+
+```
+Playback　请求
+  ├─ playerContent(flag, url, vipFlags)
+  │     └─ {url, parse, jx, header, danmaku}
+  ├─ ParseResolver.NeedsParse(url, parse, jx)
+  │     ├─ 直链 → 直接用
+  │     └─ 网页地址 → 订阅 parses 里 type=1 的 JSON 接口（GET→POST 兜底）
+  │           ├─ 成功 → 拿回直链
+  │           └─ 失败/只有嗅探规则 → 明确原因回给 UI（绝不把网页喂 mpv）
+  ├─ player.create(hwnd) + player.load(url, headers, start)
+  ├─ 续播：history.list 命中同站同片同线路同集 → start=上次位置
+  └─ 每 10 秒 / 切集 / 退出 → history.save
+```
+
+### mpv 能力（`backend/catclaw-core/src/player.rs`）
+
+| 方法 | mpv 实现 |
+| --- | --- |
+| `player.set` / `set-many` | `set_property`（speed、aid、sid、sub-delay、sub-scale、hwdec…） |
+| `player.tracks` | `track-list/count` + `track-list/N/xxx` 子属性（不用 NODE 格式，FFI 面最小） |
+| `player.sub-add` | `sub-add <url> [select\|auto] <title> <lang>` |
+| `player.sub-remove` | `sub-remove <id>`（关弹幕只摘自己那条） |
+| `player.osd` | `show-text <text> <ms>` |
+| `player.screenshot` | `screenshot-to-file <path> video` |
+| `player.load(start)` | 先写文件级选项 `start` 再 `loadfile` |
+
+**画面比例**：`fit`→`panscan=0, aspect-override=no`；`fill`→`panscan=1`；
+`16:9`/`4:3`/`original` → `aspect-override`。
+
+**自动连播**：`state.eof` 触发 3 秒倒计时（暂停/切集可打断）。
+**自动换线**：首帧 20 秒无进展或解析失败 → 轮换线路，最多 3 次，UI 显示「正在换线 N/3」。
+
+## 5. 持久化
+
+| 数据 | 位置 | 写入方 |
+| --- | --- | --- |
+| 用户偏好 | `%LOCALAPPDATA%\CatClawVideo\prefs.json` | `AppPrefs`（原子替换 tmp→rename） |
+| 播放历史 | `…\history.json` | Rust `store.rs`（`history.*`） |
+| 收藏 | `…\favorites.json` | Rust `store.rs`（`favorites.*`） |
+| 订阅快照 | `…\sources\*.json` | `TvBoxConfigService` |
+| 选中/活动源 | `selected-site.txt` / `active-source.txt` | `TvBoxConfigService` |
+| 弹幕/字幕/海报缓存 | `…\danmaku` `…\subtitles` `…\posters` | 各 Service |
+| 备份 | `…\backups\*.zip` | `ConfigBackupService` |
+
+`prefs.json` 读失败一律回落默认值，写入失败不中断当前操作；数值字段统一在 `Clamp` 里夹回区间。
+
+## 6. 直播
+
+```
+LivePage
+  ├─ LiveService.LoadAsync()
+  │    ├─ prefs.LiveApiUrl（TXT / M3U / 本地路径 / 直接粘贴）
+  │    ├─ 否则读订阅快照的 lives[]，取第一条文本源（跳过 spider 型）
+  │    └─ 解析：TXT（分组,#genre# / 频道,url#备用）或 M3U（#EXTINF / #EXTGRP / #EXTVLCOPT）
+  ├─ EPG：LiveService.LoadEpgAsync(XMLTV) → 当前/下一个/进度 + 后续节目
+  └─ 播放：PlayerRequest.IsLive=true
+       ├─ 隐藏进度条、显示 LIVE 徽标
+       ├─ 不写播放历史
+       └─ 15 秒无画面只提示，不杀播放（直播没有时间轴，看门狗不适用）
+```
+
+频道收藏存 `prefs.LiveFavorites`（`分组|频道名`）。
+
+## 7. 弹幕与字幕
+
+**为什么走 ASS 而不是 XAML 覆盖层**：mpv 是置顶子 HWND，XAML 覆盖层会被压在下面。
+
+```
+DanmakuService.BuildAssForAsync
+  ① playerContent.danmaku 钩子（若返回弹幕内容）
+  ② 自定义接口（prefs.DanmakuApi，支持 {name}/{episode}）
+  ③ 订阅顶层 danmaku 模板（本地回环地址会被跳过）
+  ④ 内置弹弹play 镜像（两段式：search/episodes → comment/{id}）
+  → 解析 bilibili XML 或 dandanplay JSON（comments[].p/m 同构）
+  → 生成 ASS（滚动/顶部/底部 + 轨道避让，只受 DanmakuFontSize/Opacity/Seconds 影响）
+  → player.sub-add <ass> auto 弹幕 chi   （select=auto：不抢对白字幕）
+```
+
+关弹幕 = `player.tracks` 找到 external 且标题含「弹幕」的轨 → `player.sub-remove`。
+**不会**用 `sub-visibility=no`（那会把对白字幕一起关掉）。
+
+字幕：`SubtitleService` 按片名搜 assrt、只自动使用直链字幕（`.srt/.ass/.vtt`），
+RAR 包明确提示手动挂载；本地挂载始终可用。
+
+## 8. 诊断与备份
+
+- **诊断页**读三处日志：`tvbox\bridge.log`（Java 桥 stderr）、`tvbox\load-errors.log`
+  （每次 load/call 的结果）、`tvbox\art-bridge.log`（ART 宿主 stderr）、`ui-host.log`。
+- **环境自检**：Rust 核心 / mpv / ART 通道数 / WHPX / 订阅 / 外网 / 直播源。
+- **流探测**：Range 请求取前 8KB，打印状态码、Content-Type、长度与前 160 字节；
+  返回 0 字节时直接指出「壳流没挂上」。
+- **备份**：`root/{prefs.json, selected-site.txt, active-source.txt, history.json,
+  favorites.json, sources/*.json}` + `manifest.json` 打 zip；恢复前把旧文件挪到
+  `backups/restore-undo-*`，并做目录穿越校验。
+
+## 9. 明确未实现
+
+| 能力 | 原因 |
+| --- | --- |
+| DLNA 投屏 | 需要 SSDP + DIDL-Lite 渲染控制 |
+| 手机遥控 / 远程推送 | 需要局域网配对与鉴权 |
+| 豆瓣热播 | 需要第三方页面解析，稳定性差 |
+| Python 源执行 | 需要 CPython 运行时 |
+| WebView 嗅探解析（parse type=0） | 需要 WebView2 内核与媒体请求拦截；当前给明确提示 |
+| spider 型直播源 | 需要 jar 里的 liveContent 类，需单独运行时 |
+
+## 10. 构建
+
+```
+.\build-win.ps1 -Release          # Rust(catclaw-core) + WinUI
+tools\build-rust.bat              # 只编 Rust（自动进 VS 环境，不写死 MSVC 版本）
+.\build-win-release.ps1           # 出安装包
+```
+
+注意：`tools\build-rust.bat` 必须保持 ASCII —— cmd.exe 按 OEM 代码页解析 .bat，
+GBK 尾字节里可能出现 `&`/`|`，会把注释行切成命令。

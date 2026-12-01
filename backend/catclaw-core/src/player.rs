@@ -308,6 +308,14 @@ impl Player {
         self.run(&["sub-add", url, flag, title, lang])
     }
 
+    /// <summary>摘掉一条外挂字幕轨（关弹幕时只摘弹幕那条，不动对白字幕）。</summary>
+    pub fn sub_remove(&self, id: i64) -> Result<(), String> {
+        if id <= 0 {
+            return Err("轨道号无效".to_string());
+        }
+        self.run(&["sub-remove", &id.to_string()])
+    }
+
     /// <summary>画面上的短提示（直播码率/分辨率叠层、换线提示都走它）。</summary>
     pub fn osd(&self, text: &str, duration_ms: u64) -> Result<(), String> {
         let ms = duration_ms.clamp(300, 30_000).to_string();
