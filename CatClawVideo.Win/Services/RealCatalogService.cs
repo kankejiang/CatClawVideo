@@ -17,6 +17,13 @@ public sealed class RealHomeResult
     public List<CategoryDto> Categories { get; init; } = new();
     public List<Film> Films { get; init; } = new();
     public string? Warning { get; init; }
+    /// <summary>当前分类的多维筛选器（TVBox homeContent.filters[type_id]），空=该站不支持。</summary>
+    public List<FilterGroupDto> Filters { get; init; } = new();
+    /// <summary>当前已选筛选条件（key → value）。</summary>
+    public Dictionary<string, string> ActiveFilters { get; init; } = new();
+    public int Page { get; init; } = 1;
+    public int PageCount { get; init; }
+    public int Limit { get; init; }
 }
 
 /// <summary>
@@ -47,7 +54,8 @@ public static class RealCatalogService
         return dir;
     }
 
-    public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null)
+    public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null,
+        Dictionary<string, string>? filters = null, int page = 1)
     {
         // 没有任何可用片源时不要回落到任何内置源：片源页是空的，首页却
         // 刷出一堆条目，用户会以为「删了还内置着」。快照文件丢了的残留记录也不算数。
@@ -77,11 +85,12 @@ public static class RealCatalogService
                 CategoryRow? chosen = null;
                 var all = new List<JsonElement>();
 
+                var pageInfo = (Page: 1, PageCount: 0, Limit: 0, Total: 0);
                 if (!string.IsNullOrWhiteSpace(categoryId))
                 {
                     chosen = categories.FirstOrDefault(x => string.Equals(x.Id, categoryId, StringComparison.OrdinalIgnoreCase))
                              ?? throw new InvalidOperationException("订阅源里没有这个分类");
-                    await LoadCategoryPageAsync(runtime, candidate, chosen, all);
+                    pageInfo = await LoadCategoryPageAsync(runtime, candidate, chosen, all, page, filters);
                 }
                 else
                 {
@@ -93,13 +102,16 @@ public static class RealCatalogService
                     if (all.Count == 0 && categories.Count > 0)
                     {
                         chosen = categories[0];
-                        await LoadCategoryPageAsync(runtime, candidate, chosen, all);
+                        pageInfo = await LoadCategoryPageAsync(runtime, candidate, chosen, all, page, filters);
                     }
                 }
 
-                var films = all.Take(30)
+                var films = all
+                    .GroupBy(x => GetString(x, "vod_id"))
+                    .Select(g => g.First())
                     .Select((item, index) => MapFilm(candidate, chosen?.Name ?? "", item, index))
                     .ToList();
+                var filterGroups = ReadFilters(homeDoc, chosen?.Id ?? "");
                 if (films.Count > 0)
                 {
                     await DownloadPostersAsync(films);
@@ -120,6 +132,13 @@ public static class RealCatalogService
                             })
                             .ToList(),
                         Films = films,
+                        Filters = filterGroups,
+                        ActiveFilters = filters is null
+                            ? new Dictionary<string, string>()
+                            : new Dictionary<string, string>(filters),
+                        Page = pageInfo.Page,
+                        PageCount = pageInfo.PageCount,
+                        Limit = pageInfo.Limit,
                     };
                 }
                 lastError = new InvalidOperationException($"{candidate.CleanName} 首页没有条目");
@@ -139,22 +158,42 @@ public static class RealCatalogService
         throw new InvalidOperationException($"当前片源不可用：{lastError?.Message ?? "没有可用站点"}");
     }
 
-    public static Task<RealHomeResult> LoadCategoryAsync(string siteKey, string categoryId)
-        => LoadHomeAsync(siteKey, categoryId: categoryId);
+    public static Task<RealHomeResult> LoadCategoryAsync(string siteKey, string categoryId,
+        Dictionary<string, string>? filters = null, int page = 1)
+        => LoadHomeAsync(siteKey, categoryId: categoryId, filters: filters, page: page);
 
-    private static async Task LoadCategoryPageAsync(
+    /// <summary>
+    /// 取一个分类（可带筛选）的一页。
+    /// TVBox 语义：第 3 参恒为 true（表示「请求带筛选能力」），第 4 参才是筛选 map；
+    /// 传 false 会让部分爬虫走「不支持筛选」分支直接返回空列表。
+    /// </summary>
+    private static async Task<(int Page, int PageCount, int Limit, int Total)> LoadCategoryPageAsync(
         TvBoxRuntime runtime,
         TvBoxSiteConfig site,
         CategoryRow category,
-        List<JsonElement> into)
+        List<JsonElement> into,
+        int page = 1,
+        Dictionary<string, string>? filters = null)
     {
-        var raw = await runtime.CallAsync(site.Key, "categoryContent", category.Id, "1", true, new { });
+        var raw = await runtime.CallAsync(site.Key, "categoryContent", category.Id, page.ToString(), true,
+            filters is { Count: > 0 } ? filters : new { });
         var doc = ParseObject(raw);
-        if (doc.ValueKind == JsonValueKind.Object &&
-            doc.TryGetProperty("list", out var list) && list.ValueKind == JsonValueKind.Array)
+        var pageNo = page;
+        var pageCount = 0;
+        var limit = 0;
+        var total = 0;
+        if (doc.ValueKind == JsonValueKind.Object)
         {
-            into.AddRange(list.EnumerateArray());
+            pageNo = GetInt(doc, "page", page);
+            pageCount = GetInt(doc, "pagecount", 0);
+            limit = GetInt(doc, "limit", 0);
+            total = GetInt(doc, "total", 0);
+            if (doc.TryGetProperty("list", out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                into.AddRange(list.EnumerateArray());
+            }
         }
+        return (pageNo, pageCount, limit, total);
     }
 
     public static async Task LoadDetailAsync(Film film)
@@ -328,13 +367,37 @@ public static class RealCatalogService
                 }
             }
         }
+        // 网页型线路：playerContent 给的是页面地址（TVBox 的 parse=1 / jx=1 / video://）。
+        // 直接喂 mpv 只会卡在 00:00 黑屏，必须先走订阅顶层的 parses 规则换成直链。
+        var parseNote = "";
+        var parseHint = GetInt(doc, "parse", 0);
+        var forceParse = GetInt(doc, "jx", 0) == 1;
+        if (ParseResolver.NeedsParse(url, parseHint, forceParse, out var parseReason))
+        {
+            var outcome = await ParseResolver.ResolveAsync(url, line.Name, config.ParseRules, headers);
+            if (!outcome.Ok)
+            {
+                return new PlayInfoDto
+                {
+                    Title = film.Title,
+                    Note = $"{parseReason}，需要解析\n{outcome.Error}",
+                };
+            }
+            url = outcome.Url;
+            foreach (var pair in outcome.Headers)
+            {
+                headers[pair.Key] = pair.Value;
+            }
+            parseNote = string.IsNullOrWhiteSpace(outcome.Note) ? "已解析直链" : outcome.Note;
+        }
+
         // 诊断（2026-11-29）：播放链路的黑屏要看真实 URL/头，别再靠界面猜。
         try
         {
             var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo", "tvbox");
             Directory.CreateDirectory(logDir);
             File.AppendAllText(Path.Combine(logDir, "play.log"),
-                $"{DateTime.Now:HH:mm:ss} site={site.Key} line={line.Name} ep={episode.Name} url={url} headers={string.Join(";", headers.Select(kv => kv.Key + "=" + kv.Value))}{Environment.NewLine}");
+                $"{DateTime.Now:HH:mm:ss} site={site.Key} line={line.Name} ep={episode.Name} parse={parseHint}/{forceParse} url={url} headers={string.Join(";", headers.Select(kv => kv.Key + "=" + kv.Value))}{Environment.NewLine}");
         }
         catch
         {
@@ -344,6 +407,10 @@ public static class RealCatalogService
             Title = film.Title,
             Url = url,
             Headers = headers,
+            Note = parseNote.Length > 0 ? parseNote : null,
+            DanmakuUrl = GetString(doc, "danmaku"),
+            Parse = parseHint,
+            ForceParse = forceParse,
             Referer = headers.TryGetValue("Referer", out var r) ? r : null,
             UserAgent = headers.TryGetValue("User-Agent", out var u) ? u : null,
         };
@@ -368,6 +435,64 @@ public static class RealCatalogService
             }
             PlayCache[key] = (info, DateTime.UtcNow);
         }
+    }
+
+    /// <summary>
+    /// 聚合搜索：对当前订阅里的全部可搜索站点并发搜索，边出结果边回调。
+    /// 与 TVBox 一致——搜索是「所有站一起搜」，不是只搜当前站点。
+    /// </summary>
+    public static async Task SearchAllAsync(
+        string keyword,
+        Action<Film> onResult,
+        Action<string, string, string?>? onSiteDone = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(keyword))
+        {
+            return;
+        }
+        var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+        var runtime = TvBoxRuntime.Instance;
+        // 不要按 jar 过滤：现网订阅的站点 jar 大多在顶层 spider 上（site.jar 为空），
+        // 真正的 jar 由 TvBoxSiteConfig.EffectiveJar / LoadSiteAsync 回落解析。
+        var targets = config.Sites
+            .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3)
+            .ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var gate = new object();
+        await runtime.SearchAllAsync(targets, keyword, (siteKey, ok, result, error) =>
+        {
+            var site = config.Sites.FirstOrDefault(s =>
+                string.Equals(s.Key, siteKey, StringComparison.OrdinalIgnoreCase));
+            var name = site?.CleanName ?? siteKey;
+            if (!ok || string.IsNullOrWhiteSpace(result))
+            {
+                onSiteDone?.Invoke(siteKey, name, error);
+                return;
+            }
+            var doc = ParseObject(result);
+            if (doc.ValueKind != JsonValueKind.Object ||
+                !doc.TryGetProperty("list", out var list) || list.ValueKind != JsonValueKind.Array)
+            {
+                onSiteDone?.Invoke(siteKey, name, null);
+                return;
+            }
+            var count = 0;
+            foreach (var item in list.EnumerateArray())
+            {
+                var film = MapFilm(site ?? new TvBoxSiteConfig { Key = siteKey, Name = name }, "", item, count);
+                count++;
+                lock (gate)
+                {
+                    if (!seen.Add(film.Id))
+                    {
+                        continue;
+                    }
+                }
+                onResult(film);
+            }
+            onSiteDone?.Invoke(siteKey, name, null);
+        }, maxSites: AppPrefs.Current.SearchMaxSites, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public static Film CreateTestSignal()
@@ -678,6 +803,69 @@ public static class RealCatalogService
         {
             return default;
         }
+    }
+
+    private static int GetInt(JsonElement obj, string name, int fallback = 0)
+    {
+        if (!obj.TryGetProperty(name, out var node))
+        {
+            return fallback;
+        }
+        if (node.ValueKind == JsonValueKind.Number && node.TryGetInt32(out var n))
+        {
+            return n;
+        }
+        if (node.ValueKind == JsonValueKind.String && int.TryParse(node.GetString(), out var parsed))
+        {
+            return parsed;
+        }
+        return fallback;
+    }
+
+    /// <summary>解析 homeContent.filters（key → {key,name,value:[{n,v}]}）与 categoryContent 里同名结构。</summary>
+    private static List<FilterGroupDto> ReadFilters(JsonElement doc, string categoryId)
+    {
+        var groups = new List<FilterGroupDto>();
+        if (doc.ValueKind != JsonValueKind.Object ||
+            !doc.TryGetProperty("filters", out var filters) ||
+            filters.ValueKind != JsonValueKind.Object)
+        {
+            return groups;
+        }
+        if (string.IsNullOrWhiteSpace(categoryId) ||
+            !filters.TryGetProperty(categoryId, out var arr) ||
+            arr.ValueKind != JsonValueKind.Array)
+        {
+            return groups;
+        }
+        foreach (var node in arr.EnumerateArray())
+        {
+            var group = new FilterGroupDto
+            {
+                Key = GetString(node, "key"),
+                Name = GetString(node, "name"),
+            };
+            if (node.TryGetProperty("value", out var values) && values.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var v in values.EnumerateArray())
+                {
+                    group.Values.Add(new FilterValueDto
+                    {
+                        Name = GetString(v, "n"),
+                        Value = GetString(v, "v"),
+                    });
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(group.Key))
+            {
+                if (string.IsNullOrWhiteSpace(group.Name))
+                {
+                    group.Name = group.Key;
+                }
+                groups.Add(group);
+            }
+        }
+        return groups;
     }
 
     private static string GetString(JsonElement obj, string name)

@@ -462,6 +462,9 @@ fn run() -> Result<i32, String> {
         eprintln!("[art-host] adb 隧道：127.0.0.1:{adb_port} → guest 5555");
     }
 
+    // 握手行要在 cfg 拿走 side_bridges 之后还能用，先留一份。
+    let side_for_handshake = side_bridges.clone();
+
     let cfg = LaunchCfg {
         runtime_dir: runtime,
         kernel: opts
@@ -506,7 +509,7 @@ fn run() -> Result<i32, String> {
         let injected = inject_host_prefs(&mut bridge);
         eprintln!("[art-host] 已回灌宿主 prefs：{injected} 个");
         drop(bridge);
-        serve_handshake(bridge_port, proxy_port, goproxy_port)?;
+        serve_handshake(bridge_port, proxy_port, goproxy_port, &side_for_handshake)?;
         let alive = serve_wait(&mut vm);
         vm.shutdown();
         match alive {
@@ -534,7 +537,12 @@ fn run() -> Result<i32, String> {
 ///
 /// 父进程（CatClawVideo）读第一行 `PORT=`、第二行 `TUNNELS=` 后直连 guest 桥；
 /// 父进程退出/关闭 stdin ⇒ 这里收尾，避免留下孤儿 QEMU。
-fn serve_handshake(bridge_port: u16, proxy_port: u16, goproxy_port: u16) -> Result<(), String> {
+fn serve_handshake(
+    bridge_port: u16,
+    proxy_port: u16,
+    goproxy_port: u16,
+    side_bridges: &[(u16, u16)],
+) -> Result<(), String> {
     use std::io::Write;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -544,9 +552,17 @@ fn serve_handshake(bridge_port: u16, proxy_port: u16, goproxy_port: u16) -> Resu
         "TUNNELS=proxy={proxy_port};goproxy={goproxy_port}"
     )
     .map_err(|e| format!("写 TUNNELS 失败：{e}"))?;
+    // 副桥（多桥并行）：宿主侧端口，逗号分隔，空表示单桥。
+    // 父进程按站点哈希把 load/call 分散到这些通道，避免所有站点串行排队。
+    let side = side_bridges
+        .iter()
+        .map(|(host, _)| host.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    writeln!(out, "SIDEBRIDGES={side}").map_err(|e| format!("写 SIDEBRIDGES 失败：{e}"))?;
     out.flush().map_err(|e| format!("flush stdout 失败：{e}"))?;
     drop(out);
-    eprintln!("[art-host] serve：PORT/TUNNELS 已输出，等 stdin 关闭…");
+    eprintln!("[art-host] serve：PORT/TUNNELS/SIDEBRIDGES 已输出，等 stdin 关闭…");
     Ok(())
 }
 

@@ -1,10 +1,10 @@
 //! JSON 方法分发：FFI 只有一个入口 `call(method, args)`，内部按方法名路由。
 
 use crate::http::{read_text, HttpClient};
-use crate::models::{HistoryEntry, PlayInfo, SourceRecord, VodItem};
+use crate::models::{FavoriteEntry, HistoryEntry, PlayInfo, SourceRecord, VodItem};
 use crate::player::{self, Player};
 use crate::providers::{catclaw, maccms, tvbox};
-use crate::store::{default_root, HistoryStore, SourceStore};
+use crate::store::{default_root, FavoritesStore, HistoryStore, SourceStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,6 +21,7 @@ pub struct AppState {
     http: HttpClient,
     sources: Mutex<SourceStore>,
     history: Mutex<HistoryStore>,
+    favorites: Mutex<FavoritesStore>,
     cache: Mutex<HashMap<String, CachedDoc>>,
     player: Mutex<Option<Player>>,
 }
@@ -31,11 +32,13 @@ impl AppState {
         std::fs::create_dir_all(&root).map_err(|e| format!("创建数据目录失败：{e}"))?;
         let sources = SourceStore::load(&root);
         let history = HistoryStore::open(&root)?;
+        let favorites = FavoritesStore::open(&root)?;
         Ok(Self {
             root,
             http: HttpClient::new()?,
             sources: Mutex::new(sources),
             history: Mutex::new(history),
+            favorites: Mutex::new(favorites),
             cache: Mutex::new(HashMap::new()),
             player: Mutex::new(None),
         })
@@ -166,6 +169,67 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
             Ok(json!(history.list(limit)))
         }
 
+        "history.remove" => {
+            let source_id = s(args, "sourceId");
+            let item_id = s(args, "itemId");
+            let mut history = state.history.lock().map_err(|_| "历史库忙".to_string())?;
+            let removed = history.remove(&source_id, &item_id)?;
+            Ok(json!({ "removed": removed }))
+        }
+
+        "history.clear" => {
+            let mut history = state.history.lock().map_err(|_| "历史库忙".to_string())?;
+            history.clear()?;
+            Ok(json!({ "cleared": true }))
+        }
+
+        "favorites.list" => {
+            let limit = u(args, "limit");
+            let store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+            Ok(json!(store.list(limit)))
+        }
+
+        "favorites.has" => {
+            let source_id = s(args, "sourceId");
+            let item_id = s(args, "itemId");
+            let store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+            Ok(json!({ "has": store.contains(&source_id, &item_id) }))
+        }
+
+        "favorites.add" => favorites_add(state, args),
+
+        "favorites.remove" => {
+            let source_id = s(args, "sourceId");
+            let item_id = s(args, "itemId");
+            let mut store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+            let removed = store.remove(&source_id, &item_id)?;
+            Ok(json!({ "removed": removed }))
+        }
+
+        // 详情页心形按钮：一次调用完成「有则删、无则加」，避免 UI 侧来回查。
+        "favorites.toggle" => {
+            let source_id = s(args, "sourceId");
+            let item_id = s(args, "itemId");
+            if source_id.is_empty() || item_id.is_empty() {
+                return Err("收藏缺少 sourceId/itemId".to_string());
+            }
+            let mut store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+            if store.contains(&source_id, &item_id) {
+                store.remove(&source_id, &item_id)?;
+                Ok(json!({ "favorited": false }))
+            } else {
+                let entry = favorite_entry(args);
+                store.add(&entry)?;
+                Ok(json!({ "favorited": true }))
+            }
+        }
+
+        "favorites.clear" => {
+            let mut store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+            store.clear()?;
+            Ok(json!({ "cleared": true }))
+        }
+
         "player.available" => {
             player::available()?;
             Ok(json!({ "available": true }))
@@ -191,6 +255,7 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
         "player.load" => with_player(state, |p| {
             let url = s(args, "url");
             let title = s(args, "title");
+            let start = f(args, "start");
             let headers = args
                 .get("headers")
                 .and_then(|v| v.as_object())
@@ -200,8 +265,8 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
                         .collect::<std::collections::BTreeMap<_, _>>()
                 })
                 .unwrap_or_default();
-            p.load(&url, &headers, &title)?;
-            Ok(json!({ "loaded": true }))
+            p.load_with_start(&url, &headers, &title, start)?;
+            Ok(json!({ "loaded": true, "start": start }))
         }),
 
         "player.state" => with_player(state, |p| Ok(p.state())),
@@ -219,6 +284,56 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
         "player.volume" => with_player(state, |p| {
             p.set_volume(f(args, "volume"))?;
             Ok(json!({ "volume": f(args, "volume") }))
+        }),
+
+        // 倍速 / 画面比例 / 音轨 / 字幕轨 / 字幕延迟与缩放：统一走属性写入。
+        "player.set" => with_player(state, |p| {
+            let name = s(args, "name");
+            let value = scalar_text(args, "value");
+            p.set(&name, &value)?;
+            Ok(json!({ "name": name, "value": value }))
+        }),
+
+        // 一次写多个属性（画面比例要同时动 aspect-override 与 panscan，必须成组生效）。
+        "player.set-many" => with_player(state, |p| {
+            let mut applied = serde_json::Map::new();
+            if let Some(Value::Object(props)) = args.get("props") {
+                for (name, value) in props {
+                    let text = match value {
+                        Value::String(v) => v.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => (if *b { "yes" } else { "no" }).to_string(),
+                        other => other.to_string(),
+                    };
+                    p.set(name, &text)?;
+                    applied.insert(name.clone(), Value::String(text));
+                }
+            }
+            Ok(Value::Object(applied))
+        }),
+
+        "player.tracks" => with_player(state, |p| Ok(p.tracks())),
+
+        "player.sub-add" => with_player(state, |p| {
+            let url = s(args, "url");
+            let title = s(args, "title");
+            let lang = s(args, "lang");
+            let select = args.get("select").and_then(|v| v.as_bool()).unwrap_or(false);
+            p.sub_add(&url, &title, select, &lang)?;
+            Ok(json!({ "added": true, "url": url }))
+        }),
+
+        "player.osd" => with_player(state, |p| {
+            let text = s(args, "text");
+            let duration = u(args, "durationMs").max(500) as u64;
+            p.osd(&text, duration)?;
+            Ok(json!({ "shown": true }))
+        }),
+
+        "player.screenshot" => with_player(state, |p| {
+            let path = s(args, "path");
+            p.screenshot(&path)?;
+            Ok(json!({ "path": path }))
         }),
 
         "player.stop" => with_player(state, |p| {
@@ -245,6 +360,40 @@ where
     let slot = state.player.lock().map_err(|_| "播放器忙".to_string())?;
     let p = slot.as_ref().ok_or("播放器尚未创建")?;
     f(p)
+}
+
+fn favorite_entry(args: &Value) -> FavoriteEntry {
+    FavoriteEntry {
+        source_id: s(args, "sourceId"),
+        item_id: s(args, "itemId"),
+        title: s(args, "title"),
+        cover: args.get("cover").and_then(|v| v.as_str()).map(str::to_string),
+        year: args.get("year").and_then(|v| v.as_str()).map(str::to_string),
+        remarks: args.get("remarks").and_then(|v| v.as_str()).map(str::to_string),
+        site_name: s(args, "siteName"),
+        created_at: now_ts(),
+    }
+}
+
+fn favorites_add(state: &AppState, args: &Value) -> Result<Value, String> {
+    let entry = favorite_entry(args);
+    if entry.source_id.is_empty() || entry.item_id.is_empty() {
+        return Err("收藏缺少 sourceId/itemId".to_string());
+    }
+    let mut store = state.favorites.lock().map_err(|_| "收藏库忙".to_string())?;
+    store.add(&entry)?;
+    Ok(json!({ "added": true }))
+}
+
+/// 把 JSON 的标量（字符串/数字/布尔）转成 mpv 属性要的文本。
+fn scalar_text(args: &Value, key: &str) -> String {
+    match args.get(key) {
+        Some(Value::String(v)) => v.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => (if *b { "yes" } else { "no" }).to_string(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
 }
 
 fn new_source_id() -> String {

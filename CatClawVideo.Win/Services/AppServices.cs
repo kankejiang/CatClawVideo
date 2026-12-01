@@ -27,6 +27,14 @@ public sealed class PlayerRequest
     public int EpisodeIndex { get; set; }
     public PlayInfoDto? Info { get; set; }
     public bool IsTestSignal { get; set; }
+
+    // ── 直播模式 ─────────────────────────────────────────────────
+    /// <summary>直播：隐藏进度条与选集、显示 LIVE 标识、不记播放历史。</summary>
+    public bool IsLive { get; set; }
+
+    public string LiveChannelName { get; set; } = "";
+
+    public string LiveGroup { get; set; } = "";
 }
 
 /// <summary>海报墙卡片：把字符串封面转成 BitmapImage，避免 XAML 直接绑 string 不生效。</summary>

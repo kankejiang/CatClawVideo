@@ -88,7 +88,7 @@ WinUI 3 的 XAML 内容装在一个 `Microsoft.UI.Content.DesktopChildSiteBridge
 
 ### 环境要求
 
-- .NET SDK **10.0.401**（见 [global.json](global.json)）
+- .NET SDK **11.0.100**（见 [global.json](global.json)）
 - Rust **1.100+**（MSVC toolchain）
 - Visual Studio / Build Tools：MSVC x64 + Windows SDK **10.0.26100**
 - WinAppSDK **2.7.0**、`Microsoft.Windows.SDK.BuildTools 10.0.28000.2957`（随 NuGet 还原）

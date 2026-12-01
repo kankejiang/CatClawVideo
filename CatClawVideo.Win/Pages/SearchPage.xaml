@@ -51,7 +51,7 @@
                         <TextBox x:Name="SearchBox" Grid.Column="1" Style="{StaticResource LargeSearchTextBoxStyle}"
                                  PlaceholderText="片名、导演、演员或关键词" TextChanged="SearchBox_TextChanged"
                                  GotFocus="SearchBox_GotFocus" LostFocus="SearchBox_LostFocus"
-                                 Loaded="SearchBox_Loaded" />
+                                 Loaded="SearchBox_Loaded" KeyDown="SearchBox_KeyDown" />
                         <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                                 CornerRadius="3" Padding="6,3" VerticalAlignment="Center">
                             <TextBlock Text="Ctrl K" Style="{StaticResource MonoFaintText}" FontSize="9" />
@@ -81,8 +81,12 @@
                         <Button x:Name="SearchChipDoc" Style="{StaticResource ChipButtonStyle}" Tag="doc"
                                 Click="SearchChip_Click" Content="纪录" />
                     </StackPanel>
-                    <TextBlock x:Name="SearchCount" Grid.Column="1" Text="0 部结果"
-                               Style="{StaticResource MonoFaintText}" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <Button x:Name="SearchAllButton" Style="{StaticResource ChipButtonStyle}"
+                                Click="SearchAll_Click" Content="全站搜索" />
+                        <TextBlock x:Name="SearchCount" Text="0 部结果"
+                                   Style="{StaticResource MonoFaintText}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Grid>
             </Border>
 

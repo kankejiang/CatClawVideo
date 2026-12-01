@@ -225,6 +225,106 @@ impl Player {
         self.run(&["loadfile", url, "replace"])
     }
 
+    /// <summary>
+    /// 带起播位置的 load（续播用）。mpv 的 <c>start</c> 是文件级选项，
+    /// 在 loadfile 之前设置就会对接下来这条文件生效。
+    /// </summary>
+    pub fn load_with_start(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        title: &str,
+        start_seconds: f64,
+    ) -> Result<(), String> {
+        if start_seconds > 1.0 {
+            let _ = self.set_prop("start", &format!("{start_seconds:.3}"));
+        } else {
+            let _ = self.set_prop("start", "0");
+        }
+        self.load(url, headers, title)
+    }
+
+    /// <summary>通用属性写入（倍速 / 画面比例 / 音轨 / 字幕轨 / 字幕延迟…）。</summary>
+    pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("属性名为空".to_string());
+        }
+        // 播放器还没 load 时设置 speed 之类会被 mpv 拒绝，这里统一吞掉「暂时不可写」的情况，
+        // 由 UI 在 load 完成后再补一次（属性本身是持久的）。
+        self.set_prop(name, value)
+    }
+
+    /// <summary>
+    /// 枚举音轨 / 字幕轨。
+    /// <para>用 <c>track-list/count</c> + <c>track-list/N/xxx</c> 子属性逐项读，而不是
+    /// 读整个 <c>track-list</c> 节点 —— 后者要 MPV_FORMAT_NODE 才能取，这里只用字符串属性，
+    /// FFI 面最小。</para>
+    /// </summary>
+    pub fn tracks(&self) -> Value {
+        let count = self
+            .get_prop("track-list/count")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0)
+            .clamp(0, 64);
+        let mut audio = Vec::new();
+        let mut sub = Vec::new();
+        let mut video = Vec::new();
+        for i in 0..count {
+            let kind = self.get_prop(&format!("track-list/{i}/type")).unwrap_or_default();
+            let track = json!({
+                "id": self.get_prop(&format!("track-list/{i}/id"))
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .unwrap_or(0),
+                "type": kind.trim(),
+                "lang": self.get_prop(&format!("track-list/{i}/lang")).unwrap_or_default().trim(),
+                "title": self.get_prop(&format!("track-list/{i}/title")).unwrap_or_default().trim(),
+                "codec": self.get_prop(&format!("track-list/{i}/codec")).unwrap_or_default().trim(),
+                "selected": self.get_flag(&format!("track-list/{i}/selected")),
+                "external": self.get_flag(&format!("track-list/{i}/external")),
+            });
+            match kind.trim() {
+                "audio" => audio.push(track),
+                "sub" | "subtitle" => sub.push(track),
+                "video" => video.push(track),
+                _ => {}
+            }
+        }
+        json!({
+            "audio": audio,
+            "sub": sub,
+            "video": video,
+            "count": count,
+        })
+    }
+
+    /// <summary>挂一条外挂字幕（弹幕也用这条：生成 ASS 后当第二字幕轨挂上去）。</summary>
+    pub fn sub_add(&self, url: &str, title: &str, select: bool, lang: &str) -> Result<(), String> {
+        if url.trim().is_empty() {
+            return Err("字幕地址为空".to_string());
+        }
+        let flag = if select { "select" } else { "auto" };
+        let title = if title.trim().is_empty() { "外挂字幕" } else { title };
+        let lang = if lang.trim().is_empty() { "chi" } else { lang };
+        self.run(&["sub-add", url, flag, title, lang])
+    }
+
+    /// <summary>画面上的短提示（直播码率/分辨率叠层、换线提示都走它）。</summary>
+    pub fn osd(&self, text: &str, duration_ms: u64) -> Result<(), String> {
+        let ms = duration_ms.clamp(300, 30_000).to_string();
+        self.run(&["show-text", text, &ms, "0"])
+    }
+
+    /// <summary>截屏到文件（诊断用）。</summary>
+    pub fn screenshot(&self, path: &str) -> Result<(), String> {
+        if path.trim().is_empty() {
+            return Err("截屏路径为空".to_string());
+        }
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.run(&["screenshot-to-file", path, "video"])
+    }
+
     pub fn state(&self) -> Value {
         let time_pos = self.get_f64("time-pos");
         let duration = self.get_f64("duration");
@@ -235,6 +335,7 @@ impl Player {
         let width = self.get_f64("dwidth").unwrap_or(0.0) as i64;
         let height = self.get_f64("dheight").unwrap_or(0.0) as i64;
         let title = self.get_prop("media-title").unwrap_or_default();
+        // 播放器能力回读：UI 的倍速/比例/字幕控件要显示真实状态，不能只信自己发的值。
         json!({
             "timePos": time_pos,
             "duration": duration,
@@ -246,6 +347,16 @@ impl Player {
             "height": height,
             "title": title,
             "hwnd": self.hwnd,
+            "speed": self.get_f64("speed").unwrap_or(1.0),
+            "aid": self.get_prop("aid").unwrap_or_default().trim(),
+            "sid": self.get_prop("sid").unwrap_or_default().trim(),
+            "aspect": self.get_prop("video-aspect-override").unwrap_or_default().trim(),
+            "subDelay": self.get_f64("sub-delay").unwrap_or(0.0),
+            "subScale": self.get_f64("sub-scale").unwrap_or(1.0),
+            "subVisibility": self.get_flag("sub-visibility"),
+            "videoFormat": self.get_prop("video-format").unwrap_or_default().trim(),
+            "audioCodec": self.get_prop("audio-codec-name").unwrap_or_default().trim(),
+            "bitrate": self.get_f64("video-bitrate").unwrap_or(0.0),
         })
     }
 

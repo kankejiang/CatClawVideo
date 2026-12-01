@@ -30,7 +30,7 @@ function Pause-And-Exit {
 }
 
 $project = "CatClawVideo.Win\CatClawVideo.Win.csproj"
-$tfm = "net10.0-windows10.0.26100.0"
+$tfm = "net11.0-windows10.0.26100.0"
 $rid = "win-x64"
 $publishDir = "CatClawVideo.Win\bin\win-release\publish"
 $issFile = "build-win-setup.iss"

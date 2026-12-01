@@ -9,6 +9,12 @@ public static class CatalogStore
 {
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Film> Map = new(StringComparer.Ordinal);
+    /// <summary>
+    /// 不在当前首页片库里、但用户点得进去的影片（聚合搜索结果 / 历史 / 收藏）。
+    /// 首页片库被 Replace 时清空，避免跨站点切换后残留一堆旧对象。
+    /// </summary>
+    private static readonly Dictionary<string, Film> Extra = new(StringComparer.Ordinal);
+    private const int ExtraCapacity = 800;
     private static IReadOnlyList<Film> _films = Array.Empty<Film>();
     private static IReadOnlyList<CategoryDto> _categories = Array.Empty<CategoryDto>();
     private static string _activeCategoryId = "";
@@ -88,9 +94,37 @@ public static class CatalogStore
                 {
                     return found;
                 }
+                if (Extra.TryGetValue(id, out var extra))
+                {
+                    return extra;
+                }
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// 登记一部不在首页里的影片（聚合搜索/历史/收藏的结果）。
+    /// 不传 id 也能进；详情页只按 id 找，所以 id 必须稳定。
+    /// </summary>
+    public static void Register(Film? film)
+    {
+        if (film is null || string.IsNullOrWhiteSpace(film.Id))
+        {
+            return;
+        }
+        lock (Gate)
+        {
+            if (Map.ContainsKey(film.Id))
+            {
+                return;
+            }
+            if (Extra.Count >= ExtraCapacity)
+            {
+                Extra.Clear();
+            }
+            Extra[film.Id] = film;
+        }
     }
 
     public static void Replace(
@@ -109,10 +143,30 @@ public static class CatalogStore
             _siteKey = siteKey;
             _siteName = siteName;
             Map.Clear();
+            Extra.Clear();
             foreach (var film in list)
             {
                 Map[film.Id] = film;
             }
+        }
+    }
+
+    /// <summary>追加一页（滚动加载更多）：只补进 Map，不替换已有列表。</summary>
+    public static void Append(IEnumerable<Film> films)
+    {
+        lock (Gate)
+        {
+            var list = _films.ToList();
+            foreach (var film in films)
+            {
+                if (string.IsNullOrWhiteSpace(film.Id) || Map.ContainsKey(film.Id))
+                {
+                    continue;
+                }
+                list.Add(film);
+                Map[film.Id] = film;
+            }
+            _films = list;
         }
     }
 
@@ -126,6 +180,7 @@ public static class CatalogStore
             _siteKey = "";
             _siteName = "";
             Map.Clear();
+            Extra.Clear();
         }
     }
 }

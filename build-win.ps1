@@ -37,7 +37,7 @@ try {
     Pop-Location
 }
 
-$out = Join-Path $root "CatClawVideo.Win\bin\$config\net10.0-windows10.0.26100.0\win-x64"
+$out = Join-Path $root "CatClawVideo.Win\bin\$config\net11.0-windows10.0.26100.0\win-x64"
 $exe = Join-Path $out "CatClawVideo.exe"
 Write-Host "构建完成: $exe" -ForegroundColor Green
 

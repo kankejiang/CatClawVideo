@@ -61,12 +61,17 @@
                            HorizontalAlignment="Center" Margin="0,4,0,0" />
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border x:Name="LiveBadge" Visibility="Collapsed"
+                        BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="3" Padding="7,4">
+                    <TextBlock Text="LIVE" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                               CharacterSpacing="120" Foreground="{StaticResource AccentBrush}" />
+                </Border>
                 <Border x:Name="QualityTag" BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,4">
-                    <TextBlock Text="1080P" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                    <TextBlock x:Name="QualityText" Text="1080P" FontFamily="{StaticResource MonoFont}" FontSize="9"
                                CharacterSpacing="100" Foreground="{StaticResource PaperBrush}" />
                 </Border>
                 <Border x:Name="FormatTag" BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,4">
-                    <TextBlock Text="HLS" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                    <TextBlock x:Name="FormatText" Text="HLS" FontFamily="{StaticResource MonoFont}" FontSize="9"
                                CharacterSpacing="100" Foreground="{StaticResource PaperBrush}" />
                 </Border>
             </StackPanel>
@@ -87,7 +92,7 @@
                    TextAlignment="Center" TextWrapping="NoWrap" />
 
         <!-- 底部控制 -->
-        <StackPanel VerticalAlignment="Bottom" Margin="34,0,34,22">
+        <StackPanel x:Name="BottomControls" VerticalAlignment="Bottom" Margin="34,0,34,22">
             <Grid Margin="0,0,0,2">
                 <TextBlock x:Name="CurTime" Text="00:00" FontFamily="{StaticResource MonoFont}" FontSize="10"
                            CharacterSpacing="60" Foreground="{StaticResource PaperBrush}" />
@@ -117,6 +122,36 @@
                 <TextBlock x:Name="PlayerEp" Grid.Column="2" Text="—"
                            Style="{StaticResource MonoText}" FontSize="9.5" Foreground="{StaticResource MutedBrush}"
                            VerticalAlignment="Center" Margin="4,0,0,0" />
+
+                <!-- 播放能力：倍速 / 画面比例 / 音轨 / 字幕（含延迟与缩放）/ 弹幕 -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Button x:Name="SpeedButton" Style="{StaticResource PlayerControlButtonStyle}"
+                            Click="Speed_Click" AutomationProperties.Name="播放倍速" ToolTipService.ToolTip="倍速">
+                        <TextBlock x:Name="SpeedText" Text="1.0×" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="10" CharacterSpacing="20" Foreground="{StaticResource PaperBrush}" />
+                    </Button>
+                    <Button x:Name="AspectButton" Style="{StaticResource PlayerControlButtonStyle}"
+                            Click="Aspect_Click" AutomationProperties.Name="画面比例" ToolTipService.ToolTip="画面比例">
+                        <TextBlock x:Name="AspectText" Text="适应" FontSize="10"
+                                   Foreground="{StaticResource PaperBrush}" />
+                    </Button>
+                    <Button x:Name="AudioButton" Style="{StaticResource PlayerControlButtonStyle}"
+                            Click="Audio_Click" AutomationProperties.Name="音轨" ToolTipService.ToolTip="音轨">
+                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7F5;" FontSize="15"
+                                  Foreground="{StaticResource PaperBrush}" />
+                    </Button>
+                    <Button x:Name="SubtitleButton" Style="{StaticResource PlayerControlButtonStyle}"
+                            Click="Subtitle_Click" AutomationProperties.Name="字幕" ToolTipService.ToolTip="字幕">
+                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8D2;" FontSize="15"
+                                  Foreground="{StaticResource PaperBrush}" />
+                    </Button>
+                    <Button x:Name="DanmakuButton" Style="{StaticResource PlayerControlButtonStyle}"
+                            Click="Danmaku_Click" AutomationProperties.Name="弹幕开关" ToolTipService.ToolTip="弹幕">
+                        <TextBlock x:Name="DanmakuText" Text="弹幕" FontSize="10"
+                                   Foreground="{StaticResource MutedBrush}" />
+                    </Button>
+                </StackPanel>
                 <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8">
                     <Button x:Name="NextButton" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="12,0" CornerRadius="8"
                             Click="NextEpisode_Click">

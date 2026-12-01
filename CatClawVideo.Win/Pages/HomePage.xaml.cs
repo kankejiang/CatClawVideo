@@ -14,14 +14,26 @@ public sealed partial class HomePage : Page
     private string _activeCategoryId = "all";
     private bool _realLoading;
     private bool _categoryLoading;
+    private bool _loadingMore;
     private bool _siteSwitching;
     private List<SiteChoice> _homeSites = new();
     private Film? _heroFilm;
+
+    // ── 多维筛选 / 分页状态（TVBox filters + page/pagecount）─────────────
+    private List<FilterGroupDto> _filters = new();
+    private readonly Dictionary<string, string> _activeFilters = new(StringComparer.OrdinalIgnoreCase);
+    private int _page = 1;
+    private int _pageCount;
+    private bool _pageExhausted;
+
+    /// <summary>筛选 chip 的载荷：属于哪一组 + 选中值（空串 = 该组「全部」）。</summary>
+    private sealed record FilterSelection(string Key, string Value);
 
     public HomePage()
     {
         InitializeComponent();
         Loaded += HomePage_Loaded;
+        PageScroll.ViewChanged += PageScroll_ViewChanged;
     }
 
     private void HomePage_Loaded(object sender, RoutedEventArgs e)
@@ -52,23 +64,8 @@ public sealed partial class HomePage : Page
         {
             SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
             var result = await RealCatalogService.LoadHomeAsync();
-            CatalogStore.Replace(
-                result.Films,
-                result.Categories,
-                result.ActiveCategoryId,
-                result.SiteKey,
-                result.SiteName);
-            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
-            BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
-            SourcePillCount.Text = $"{result.Films.Count} 部";
+            ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
-            HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
-            if (result.Films.Count > 0)
-            {
-                SetHero(result.Films[0]);
-            }
-            ShowFilms();
         }
         catch (Exception ex)
         {
@@ -86,6 +83,50 @@ public sealed partial class HomePage : Page
         {
             _realLoading = false;
         }
+    }
+
+    /// <summary>
+    /// 把一次加载结果落到片库与筛选/分页状态。
+    /// <para>append=true 是滚动加载下一页：只追加，不重建分类/筛选（否则用户正拖着的
+    /// 筛选条会被重置、滚动位置也会跳）。</para>
+    /// </summary>
+    private void ApplyResult(RealHomeResult result, bool append)
+    {
+        if (append)
+        {
+            CatalogStore.Append(result.Films);
+        }
+        else
+        {
+            CatalogStore.Replace(
+                result.Films,
+                result.Categories,
+                result.ActiveCategoryId,
+                result.SiteKey,
+                result.SiteName);
+            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
+            BuildCategoryChips(result.Categories, _activeCategoryId);
+        }
+
+        _filters = result.Filters;
+        _page = result.Page <= 0 ? 1 : result.Page;
+        _pageCount = result.PageCount;
+        _pageExhausted = result.Films.Count == 0
+                         || (_pageCount > 0 && _page >= _pageCount);
+        BuildFilterChips();
+
+        SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
+        SourcePillCount.Text = $"{CatalogStore.Films.Count} 部";
+        HomeIntro.Text = _activeFilters.Count > 0
+            ? $"{CatalogStore.Films.Count} 部 · 已筛选 {_activeFilters.Count} 项 · {result.SiteName}"
+            : $"{CatalogStore.Films.Count} 部真实条目，来自 {result.SiteName}。";
+
+        if (!append && result.Films.Count > 0)
+        {
+            SetHero(result.Films[0]);
+        }
+        ShowFilms();
+        UpdateLoadMoreHint();
     }
 
     private void ShowFilms()
@@ -187,50 +228,221 @@ public sealed partial class HomePage : Page
         {
             return;
         }
+        // 换分类 = 换一整套筛选器：旧分类的条件在新分类里没有意义，必须清空。
+        _activeFilters.Clear();
+        await ReloadCatalogAsync(categoryId);
+    }
+
+    /// <summary>按「分类 + 已选筛选」重载第 1 页。</summary>
+    private async Task ReloadCatalogAsync(string? categoryId)
+    {
         var siteKey = CatalogStore.SiteKey;
         if (string.IsNullOrWhiteSpace(siteKey))
         {
             return;
         }
+        if (_categoryLoading)
+        {
+            return;
+        }
 
         _categoryLoading = true;
-        var previous = _activeCategoryId;
-        _activeCategoryId = categoryId;
-        BuildCategoryChips(CatalogStore.Categories, categoryId);
+        var previousCategory = _activeCategoryId;
+        _activeCategoryId = string.IsNullOrWhiteSpace(categoryId) ? _activeCategoryId : categoryId;
+        BuildCategoryChips(CatalogStore.Categories, _activeCategoryId);
         HomeIntro.Text = "正在从订阅源加载分类…";
         try
         {
-            var result = categoryId == "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey)
-                : await RealCatalogService.LoadCategoryAsync(siteKey, categoryId);
-            CatalogStore.Replace(
-                result.Films,
-                result.Categories,
-                result.ActiveCategoryId,
-                result.SiteKey,
-                result.SiteName);
-            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
-            BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
-            SourcePillCount.Text = $"{result.Films.Count} 部";
-            HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
-            if (result.Films.Count > 0)
-            {
-                SetHero(result.Films[0]);
-            }
-            ShowFilms();
+            var filters = _activeFilters.Count > 0
+                ? new Dictionary<string, string>(_activeFilters)
+                : null;
+            var result = _activeCategoryId is "" or "all"
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1);
+            ApplyResult(result, append: false);
             PageScroll.ChangeView(null, 0, null, true);
         }
         catch (Exception ex)
         {
-            _activeCategoryId = previous;
-            BuildCategoryChips(CatalogStore.Categories, previous);
+            _activeCategoryId = previousCategory;
+            BuildCategoryChips(CatalogStore.Categories, previousCategory);
             HomeIntro.Text = $"加载分类失败：{ShortMessage(ex.Message)}";
         }
         finally
         {
             _categoryLoading = false;
         }
+    }
+
+    // ── 多维筛选 ─────────────────────────────────────────────────
+
+    /// <summary>把 homeContent.filters 渲染成「每组一行 chip」；没有筛选器就整块隐藏。</summary>
+    private void BuildFilterChips()
+    {
+        HomeFilterPanel.Children.Clear();
+        if (_filters.Count == 0)
+        {
+            HomeFilterPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        HomeFilterPanel.Visibility = Visibility.Visible;
+
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        foreach (var group in _filters)
+        {
+            var hasValue = _activeFilters.TryGetValue(group.Key, out var currentValue);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var label = new TextBlock
+            {
+                Text = group.Name,
+                FontSize = 11,
+                Foreground = muted,
+                Width = 62,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            row.Children.Add(label);
+            row.Children.Add(MakeFilterChip("全部", group.Key, "", !hasValue));
+            foreach (var value in group.Values)
+            {
+                var active = hasValue && string.Equals(currentValue, value.Value, StringComparison.Ordinal);
+                row.Children.Add(MakeFilterChip(value.Name, group.Key, value.Value, active));
+            }
+
+            HomeFilterPanel.Children.Add(new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Enabled,
+                VerticalScrollMode = ScrollMode.Disabled,
+                Content = row,
+            });
+        }
+    }
+
+    private Button MakeFilterChip(string label, string key, string value, bool active)
+    {
+        var button = new Button
+        {
+            Content = label,
+            Tag = new FilterSelection(key, value),
+            Padding = new Thickness(11, 3, 11, 4),
+            FontSize = 11.5,
+            CornerRadius = new CornerRadius(4),
+            MinHeight = 0,
+        };
+        button.Click += FilterChip_Click;
+        SetChipActive(button, active);
+        return button;
+    }
+
+    private async void FilterChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not FilterSelection selection)
+        {
+            return;
+        }
+        if (selection.Value.Length == 0)
+        {
+            _activeFilters.Remove(selection.Key);
+        }
+        else
+        {
+            _activeFilters[selection.Key] = selection.Value;
+        }
+        await ReloadCatalogAsync(_activeCategoryId);
+    }
+
+    // ── 分页（滚动到底加载下一页，pagecount 截止）──────────────────
+
+    private void PageScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_pageExhausted || _loadingMore || _categoryLoading)
+        {
+            return;
+        }
+        var scroll = PageScroll;
+        if (scroll.ScrollableHeight <= 0)
+        {
+            return;
+        }
+        // 距底部还有 480px 时开始预取，滚到尽头时下一页已经在了。
+        if (scroll.ScrollableHeight - scroll.VerticalOffset > 480)
+        {
+            return;
+        }
+        _ = LoadMoreAsync();
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (_loadingMore || _categoryLoading || _pageExhausted)
+        {
+            return;
+        }
+        var siteKey = CatalogStore.SiteKey;
+        if (string.IsNullOrWhiteSpace(siteKey))
+        {
+            return;
+        }
+
+        _loadingMore = true;
+        ShowLoadMore(true, "正在加载下一页…");
+        try
+        {
+            var filters = _activeFilters.Count > 0
+                ? new Dictionary<string, string>(_activeFilters)
+                : null;
+            var next = _page + 1;
+            var result = _activeCategoryId is "" or "all"
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: next)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, next);
+            // 服务端可能夹回同一个 page（没有下一页了）：用条数为 0 或页码没前进判定到底。
+            if (result.Films.Count == 0 || result.Page <= _page)
+            {
+                _pageExhausted = true;
+                _pageCount = _page;
+                ShowLoadMore(false, "");
+                ShowFilms();
+                return;
+            }
+            ApplyResult(result, append: true);
+            HomeIntro.Text = $"已加载 {CatalogStore.Films.Count} 部 · 第 {_page}/{(_pageCount > 0 ? _pageCount.ToString() : "?")} 页";
+        }
+        catch (Exception ex)
+        {
+            HomeIntro.Text = "加载下一页失败：" + ShortMessage(ex.Message);
+        }
+        finally
+        {
+            _loadingMore = false;
+            ShowLoadMore(false, "");
+            UpdateLoadMoreHint();
+        }
+    }
+
+    private void ShowLoadMore(bool busy, string text)
+    {
+        HomeLoadMoreRing.IsActive = busy;
+        HomeLoadMoreText.Text = text;
+        HomeLoadMore.Visibility = busy || text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateLoadMoreHint()
+    {
+        if (_pageExhausted)
+        {
+            ShowLoadMore(false, CatalogStore.Films.Count > 0 ? "已经到底了" : "");
+            return;
+        }
+        if (_pageCount > 0)
+        {
+            HomeLoadMoreRing.IsActive = false;
+            HomeLoadMoreText.Text = $"第 {_page}/{_pageCount} 页 · 继续下滑加载";
+            HomeLoadMore.Visibility = Visibility.Visible;
+            return;
+        }
+        ShowLoadMore(false, "");
     }
 
     private void SetChipActive(Button button, bool active)
@@ -397,23 +609,14 @@ public sealed partial class HomePage : Page
         status.Text = $"正在加载 {choice.DisplayName}…";
         try
         {
+            // 换站点 = 换整本目录：筛选条件与分页状态全部归零。
+            _activeFilters.Clear();
+            _filters = new List<FilterGroupDto>();
+            _page = 1;
+            _pageCount = 0;
+            _pageExhausted = false;
             var result = await RealCatalogService.LoadHomeAsync(choice.Key);
-            CatalogStore.Replace(
-                result.Films,
-                result.Categories,
-                result.ActiveCategoryId,
-                result.SiteKey,
-                result.SiteName);
-            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
-            BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
-            SourcePillCount.Text = $"{result.Films.Count} 部";
-            HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
-            if (result.Films.Count > 0)
-            {
-                SetHero(result.Films[0]);
-            }
-            ShowFilms();
+            ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
             SiteOverlay.Visibility = Visibility.Collapsed;
         }
@@ -499,21 +702,13 @@ public sealed partial class HomePage : Page
         try
         {
             HomeIntro.Text = "登录状态已更新，正在刷新设置卡片…";
-            var result = _activeCategoryId == "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey)
-                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId);
-            CatalogStore.Replace(
-                result.Films,
-                result.Categories,
-                result.ActiveCategoryId,
-                result.SiteKey,
-                result.SiteName);
-            _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
-            BuildCategoryChips(result.Categories, _activeCategoryId);
-            SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
-            SourcePillCount.Text = $"{result.Films.Count} 部";
-            HomeIntro.Text = $"{result.Films.Count} 部真实条目，来自 {result.SiteName}。";
-            ShowFilms();
+            var filters = _activeFilters.Count > 0
+                ? new Dictionary<string, string>(_activeFilters)
+                : null;
+            var result = _activeCategoryId is "" or "all"
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1);
+            ApplyResult(result, append: false);
         }
         catch (Exception ex)
         {

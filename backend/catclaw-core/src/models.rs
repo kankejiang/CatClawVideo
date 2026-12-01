@@ -120,3 +120,21 @@ pub struct HistoryEntry {
     pub duration: f64,
     pub updated_at: i64,
 }
+
+/// 收藏（详情页心形按钮）。key = sourceId + itemId，与历史一样按站点隔离。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteEntry {
+    pub source_id: String,
+    pub item_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub remarks: Option<String>,
+    #[serde(default)]
+    pub site_name: String,
+    pub created_at: i64,
+}

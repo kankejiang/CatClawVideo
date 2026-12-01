@@ -38,6 +38,7 @@ public sealed partial class DetailPage : Page
             _detailLoading = true;
             ShowFilm();
             _ = LoadRealDetailAsync();
+            _ = SyncFavoriteAsync();
         }
         else
         {
@@ -197,9 +198,33 @@ public sealed partial class DetailPage : Page
         ShowFilm();
     }
 
-    private void Fav_Click(object sender, RoutedEventArgs e)
+    private async void Fav_Click(object sender, RoutedEventArgs e)
     {
-        _favorite = !_favorite;
+        if (!_film.IsReal)
+        {
+            App.MainWindow?.ShowStatus("演示片源不能收藏");
+            return;
+        }
+        // 先按乐观更新点亮，落盘失败再回滚 —— 收藏是「随手点」的操作，
+        // 不能让用户等一次 DLL 调用的往返才有反馈。
+        var optimistic = !_favorite;
+        ApplyFavoriteVisual(optimistic);
+        try
+        {
+            var favorited = await PlaybackStore.ToggleFavoriteAsync(_film);
+            ApplyFavoriteVisual(favorited);
+            App.MainWindow?.ShowStatus(favorited ? "已加入片单" : "已从片单移除");
+        }
+        catch (Exception ex)
+        {
+            ApplyFavoriteVisual(!optimistic);
+            App.MainWindow?.ShowStatus("收藏失败：" + ex.Message);
+        }
+    }
+
+    private void ApplyFavoriteVisual(bool favorited)
+    {
+        _favorite = favorited;
         FavIcon.Glyph = _favorite ? "\uE73E" : "\uE710";
         FavText.Text = _favorite ? "已加入片单" : "加入片单";
         FavButton.BorderBrush = _favorite
@@ -208,6 +233,25 @@ public sealed partial class DetailPage : Page
         FavButton.Background = _favorite
             ? (Brush)Application.Current.Resources["AccentSoftBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
+    }
+
+    /// <summary>进详情时读一次收藏状态，别让心形按钮和真实数据脱节。</summary>
+    private async Task SyncFavoriteAsync()
+    {
+        if (!_film.IsReal)
+        {
+            return;
+        }
+        try
+        {
+            var favorited = await PlaybackStore.IsFavoriteAsync(
+                _film.RealSiteKey ?? "", _film.RealItemId ?? "");
+            ApplyFavoriteVisual(favorited);
+        }
+        catch
+        {
+            // 核心不可用时保持默认未收藏外观
+        }
     }
 
     private void Source_Click(object sender, RoutedEventArgs e)

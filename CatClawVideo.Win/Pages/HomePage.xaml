@@ -221,6 +221,10 @@
                 </Grid>
             </Border>
 
+            <!-- 多维筛选（TVBox homeContent.filters[type_id]）：每个分类一组，选中即重置到第 1 页 -->
+            <StackPanel x:Name="HomeFilterPanel" Spacing="7" Margin="0,0,0,20"
+                        Visibility="Collapsed" />
+
             <ItemsRepeater x:Name="PosterRepeater">
                 <ItemsRepeater.Layout>
                     <UniformGridLayout MinItemWidth="220" MinItemHeight="430"
@@ -267,6 +271,14 @@
                     </DataTemplate>
                 </ItemsRepeater.ItemTemplate>
             </ItemsRepeater>
+
+            <!-- 分页：滚到底自动加载下一页（pagecount 截止） -->
+            <StackPanel x:Name="HomeLoadMore" Orientation="Horizontal" Spacing="10"
+                        HorizontalAlignment="Center" Margin="0,26,0,0" Visibility="Collapsed">
+                <ProgressRing x:Name="HomeLoadMoreRing" Width="15" Height="15" IsActive="False" />
+                <TextBlock x:Name="HomeLoadMoreText" Text="加载更多…" Style="{StaticResource BodyMutedText}"
+                           FontSize="12" />
+            </StackPanel>
 
             <StackPanel x:Name="HomeEmpty" Visibility="Collapsed" Margin="0,44,0,0">
                 <TextBlock Text="这个分类暂时没有片子" FontFamily="{StaticResource SerifFont}" FontSize="20"

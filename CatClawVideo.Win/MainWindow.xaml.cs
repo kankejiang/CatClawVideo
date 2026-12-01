@@ -22,6 +22,13 @@ public sealed partial class MainWindow : Window
         StatusText.Text = text;
     }
 
+    public void SetPlayerFullScreen(bool fullScreen)
+    {
+        ExtendsContentIntoTitleBar = !fullScreen;
+        TitleBarRow.Height = new GridLength(fullScreen ? 0 : 38);
+        AppTitleBar.Visibility = fullScreen ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     public MainWindow()
     {
         InitializeComponent();

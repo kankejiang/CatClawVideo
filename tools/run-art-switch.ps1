@@ -5,7 +5,7 @@ function Shot($p) { & pwsh -NoProfile -File $uia -Action printshot -Out $p }
 
 Get-Process CatClawVideo, ArtBridgeHost, qemu-system-x86_64 -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 3
-Start-Process 'D:\Code\CatClawVideo\CatClawVideo.Win\bin\Debug\net10.0-windows10.0.26100.0\win-x64\CatClawVideo.exe' | Out-Null
+Start-Process 'D:\Code\CatClawVideo\CatClawVideo.Win\bin\Debug\net11.0-windows10.0.26100.0\win-x64\CatClawVideo.exe' | Out-Null
 Start-Sleep -Seconds 14
 Tap '片源'
 Start-Sleep -Seconds 2

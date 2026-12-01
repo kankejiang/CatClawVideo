@@ -1,0 +1,240 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CatClawVideo.Win.Services;
+
+/// <summary>
+/// 用户偏好（<c>%LOCALAPPDATA%\CatClawVideo\prefs.json</c>）。
+/// <para>以前设置页只改内存变量，重启就丢；业务数据（历史/收藏）仍走 Rust core，
+/// 这里只放「用户选择」这一类不需要事务的配置。</para>
+/// <para>写入是原子替换（tmp + rename），读失败一律回落到默认值 —— 坏掉的 prefs.json
+/// 不能让 app 起不来。</para>
+/// </summary>
+public static class AppPrefs
+{
+    private static readonly object Gate = new();
+    private static PrefsData _current = new();
+    private static bool _loaded;
+
+    public static string FilePath
+    {
+        get
+        {
+            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(root, "CatClawVideo", "prefs.json");
+        }
+    }
+
+    /// <summary>当前偏好对象。改完字段后调用 <see cref="Save"/> 落盘。</summary>
+    public static PrefsData Current
+    {
+        get
+        {
+            lock (Gate)
+            {
+                if (!_loaded)
+                {
+                    _current = Read();
+                    _loaded = true;
+                }
+                return _current;
+            }
+        }
+    }
+
+    /// <summary>偏好变化后触发（设置页改项、导入恢复都走它）。</summary>
+    public static event Action? Changed;
+
+    public static void Save()
+    {
+        PrefsData snapshot;
+        lock (Gate)
+        {
+            snapshot = _current;
+        }
+        Write(snapshot);
+        Changed?.Invoke();
+    }
+
+    /// <summary>用另一份偏好整体替换（配置恢复用）。</summary>
+    public static void Replace(PrefsData data)
+    {
+        lock (Gate)
+        {
+            _current = data ?? new PrefsData();
+            _loaded = true;
+        }
+        Write(_current);
+        Changed?.Invoke();
+    }
+
+    public static void Reload()
+    {
+        lock (Gate)
+        {
+            _current = Read();
+            _loaded = true;
+        }
+        Changed?.Invoke();
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    private static PrefsData Read()
+    {
+        try
+        {
+            var path = FilePath;
+            if (!File.Exists(path))
+            {
+                return new PrefsData();
+            }
+            var text = File.ReadAllText(path).TrimStart('\uFEFF');
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return new PrefsData();
+            }
+            var data = JsonSerializer.Deserialize<PrefsData>(text, JsonOptions);
+            return data is null ? new PrefsData() : Clamp(data);
+        }
+        catch
+        {
+            return new PrefsData();
+        }
+    }
+
+    public static void Write(PrefsData data)
+    {
+        try
+        {
+            var path = FilePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var text = JsonSerializer.Serialize(Clamp(data), JsonOptions);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            // 偏好写不进去只影响下次启动，不能中断正在进行的播放/设置
+        }
+    }
+
+    /// <summary>把越界值夹回合法区间：外部编辑 / 旧版本文件都可能带离谱数字。</summary>
+    private static PrefsData Clamp(PrefsData d)
+    {
+        d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "dark" : d.Theme.Trim().ToLowerInvariant();
+        d.StartPage = string.IsNullOrWhiteSpace(d.StartPage) ? "home" : d.StartPage.Trim().ToLowerInvariant();
+        d.DefaultSpeed = Math.Clamp(d.DefaultSpeed <= 0 ? 1.0 : d.DefaultSpeed, 0.25, 4.0);
+        d.SubtitleScale = Math.Clamp(d.SubtitleScale <= 0 ? 1.0 : d.SubtitleScale, 0.5, 4.0);
+        d.SubtitleFontSize = Math.Clamp(d.SubtitleFontSize <= 0 ? 44 : d.SubtitleFontSize, 20, 120);
+        d.HistoryLimit = Math.Clamp(d.HistoryLimit <= 0 ? 100 : d.HistoryLimit, 10, 500);
+        d.SearchMaxSites = Math.Clamp(d.SearchMaxSites <= 0 ? 12 : d.SearchMaxSites, 1, 64);
+        d.SearchColumns = Math.Clamp(d.SearchColumns <= 0 ? 4 : d.SearchColumns, 2, 8);
+        d.DanmakuFontSize = Math.Clamp(d.DanmakuFontSize <= 0 ? 42 : d.DanmakuFontSize, 16, 96);
+        d.DanmakuOpacity = Math.Clamp(d.DanmakuOpacity <= 0 ? 0.85 : d.DanmakuOpacity, 0.2, 1.0);
+        d.DanmakuSeconds = Math.Clamp(d.DanmakuSeconds <= 0 ? 10.0 : d.DanmakuSeconds, 4.0, 20.0);
+        d.DanmakuApi = (d.DanmakuApi ?? "").Trim();
+        d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
+        d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
+        d.LiveFavorites ??= new List<string>();
+        d.VideoAspect = string.IsNullOrWhiteSpace(d.VideoAspect) ? "fit" : d.VideoAspect.Trim();
+        d.DecoderMode = string.IsNullOrWhiteSpace(d.DecoderMode) ? "auto-safe" : d.DecoderMode.Trim();
+        return d;
+    }
+}
+
+/// <summary>
+/// prefs.json 的结构。新增字段必须带默认值 —— 老文件里没有这个键时要用默认行为，
+/// 不能让用户升级后被「关闭」这种意外状态打过。
+/// </summary>
+public sealed class PrefsData
+{
+    // ── 外观 / 启动 ───────────────────────────────────────────────
+    /// <summary>dark | light | system</summary>
+    public string Theme { get; set; } = "dark";
+
+    /// <summary>启动默认页：home | search | sources | live | library | settings</summary>
+    public string StartPage { get; set; } = "home";
+
+    // ── 播放 ─────────────────────────────────────────────────────
+    /// <summary>硬解：auto-safe / auto / no</summary>
+    public string DecoderMode { get; set; } = "auto-safe";
+
+    /// <summary>默认倍速</summary>
+    public double DefaultSpeed { get; set; } = 1.0;
+
+    /// <summary>默认画面比例：fit | fill | 16:9 | 4:3 | original</summary>
+    public string VideoAspect { get; set; } = "fit";
+
+    /// <summary>一集放完自动下一集</summary>
+    public bool AutoNext { get; set; } = true;
+
+    /// <summary>首帧超时 / 解析失败时自动换下一条线路</summary>
+    public bool AutoSwitchLine { get; set; } = true;
+
+    /// <summary>进入播放时从上次位置续播</summary>
+    public bool ResumePlayback { get; set; } = true;
+
+    /// <summary>字幕字号（ASS 样式里用，单位 px）</summary>
+    public int SubtitleFontSize { get; set; } = 44;
+
+    /// <summary>字幕缩放（sub-scale）</summary>
+    public double SubtitleScale { get; set; } = 1.0;
+
+    /// <summary>字幕延迟步进（秒，± 按钮用）</summary>
+    public double SubtitleDelayStep { get; set; } = 0.1;
+
+    // ── 弹幕 ─────────────────────────────────────────────────────
+    public bool DanmakuEnabled { get; set; } = true;
+
+    /// <summary>自定义弹幕接口，空 = 用内置 danmaku 接口</summary>
+    public string DanmakuApi { get; set; } = "";
+
+    public int DanmakuFontSize { get; set; } = 42;
+
+    public double DanmakuOpacity { get; set; } = 0.85;
+
+    /// <summary>一条弹幕滚过屏幕的秒数</summary>
+    public double DanmakuSeconds { get; set; } = 10.0;
+
+    /// <summary>弹幕区域占比（0.25/0.5/0.75/1.0 三档常用）</summary>
+    public double DanmakuArea { get; set; } = 0.5;
+
+    // ── 搜索 / 片库 ───────────────────────────────────────────────
+    /// <summary>聚合搜索最多搜多少个站点</summary>
+    public int SearchMaxSites { get; set; } = 12;
+
+    public int SearchColumns { get; set; } = 4;
+
+    /// <summary>历史最多保留条数</summary>
+    public int HistoryLimit { get; set; } = 100;
+
+    /// <summary>首页是否默认全站聚合搜索（false = 只搜当前站点）</summary>
+    public bool SearchAllByDefault { get; set; } = true;
+
+    // ── 直播 ─────────────────────────────────────────────────────
+    public string LiveApiUrl { get; set; } = "";
+
+    public string LiveEpgUrl { get; set; } = "";
+
+    /// <summary>收藏的频道名（"组|频道"）</summary>
+    public List<string> LiveFavorites { get; set; } = new();
+
+    /// <summary>上次播放的直播频道</summary>
+    public string LiveLastChannel { get; set; } = "";
+
+    // ── 其它 ─────────────────────────────────────────────────────
+    /// <summary>上次选择的本地文件目录</summary>
+    public string LocalFolder { get; set; } = "";
+
+    /// <summary>是否已看过首次使用引导</summary>
+    public bool FirstRunDone { get; set; }
+}
