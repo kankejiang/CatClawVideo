@@ -235,6 +235,10 @@ public static class RealCatalogService
         }
         if (film.PlayLines.Count == 0)
         {
+            await LoadDetailAsync(film);
+        }
+        if (film.PlayLines.Count == 0)
+        {
             return new PlayInfoDto { Title = film.Title, Note = film.PlayNote ?? "片源没有播放线路" };
         }
         var line = film.PlayLines[Math.Clamp(lineIndex, 0, film.PlayLines.Count - 1)];
@@ -243,6 +247,13 @@ public static class RealCatalogService
             return new PlayInfoDto { Title = film.Title, Note = "线路没有选集" };
         }
         var episode = line.Episodes[Math.Clamp(episodeIndex, 0, line.Episodes.Count - 1)];
+        // 解析缓存：同片源+同线路+同选集在 TTL 内只打一次 jar。切线路/来回切集时不再等壳。
+        var cacheKey = $"{film.RealSiteKey}|{film.RealItemId}|{line.Name}|{episode.Url}";
+        if (PlayCache.TryGetValue(cacheKey, out var cached) &&
+            DateTime.UtcNow - cached.At < PlayCacheTtl)
+        {
+            return cached.Info;
+        }
 
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, film.RealSiteKey)
@@ -328,7 +339,7 @@ public static class RealCatalogService
         catch
         {
         }
-        return new PlayInfoDto
+        var info = new PlayInfoDto
         {
             Title = film.Title,
             Url = url,
@@ -336,6 +347,27 @@ public static class RealCatalogService
             Referer = headers.TryGetValue("Referer", out var r) ? r : null,
             UserAgent = headers.TryGetValue("User-Agent", out var u) ? u : null,
         };
+        if (!string.IsNullOrWhiteSpace(info.Url))
+        {
+            Remember(cacheKey, info);
+        }
+        return info;
+    }
+
+    // —— 播放地址缓存：切线路/切集回来时省掉一次 jar playerContent（网盘源一次 1~3s）——
+    private static readonly Dictionary<string, (PlayInfoDto Info, DateTime At)> PlayCache = new();
+    private static readonly TimeSpan PlayCacheTtl = TimeSpan.FromMinutes(10);
+
+    private static void Remember(string key, PlayInfoDto info)
+    {
+        lock (PlayCache)
+        {
+            if (PlayCache.Count > 64)
+            {
+                PlayCache.Clear();
+            }
+            PlayCache[key] = (info, DateTime.UtcNow);
+        }
     }
 
     public static Film CreateTestSignal()

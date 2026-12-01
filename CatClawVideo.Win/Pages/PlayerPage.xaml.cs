@@ -1,14 +1,43 @@
 using CatClawVideo.Win.Services;
+using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Windows.Graphics;
 
 namespace CatClawVideo.Win.Pages;
 
 public sealed partial class PlayerPage : Page
 {
+    private const int GwlStyle = -16;
+    private const int GwlExStyle = -20;
+    private const int WsCaption = 0x00C00000;
+    private const int WsThickFrame = 0x00040000;
+    private const int WsMinimizeBox = 0x00020000;
+    private const int WsMaximizeBox = 0x00010000;
+    private const int WsSysMenu = 0x00080000;
+    private const int WsBorder = 0x00800000;
+    private const int WsDlgFrame = 0x00400000;
+    private const int WsExToolWindow = 0x00000080;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpFrameChanged = 0x0020;
+    private const uint SwpNoActivate = 0x0010;
+    private static readonly IntPtr HwndTopMost = new(-1);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLongW(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    private static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
     private PlayerRequest _request = new();
     private DispatcherTimer? _timer;
     private double _duration;
@@ -21,6 +50,7 @@ public sealed partial class PlayerPage : Page
     private bool _coreReady;
     private MpvHost? _mpv;
     private PlayInfoDto? _info;
+    private bool _fullScreen;
 
     public PlayerPage()
     {
@@ -115,6 +145,8 @@ public sealed partial class PlayerPage : Page
             _real = true;
             _playing = true;
             _ready = true;
+            _startedAt = DateTime.Now;
+            _stallReported = false;
             App.MainWindow?.SetStatus("PLAYBACK · LIVE");
             _duration = 0;
             _position = 0;
@@ -202,6 +234,11 @@ public sealed partial class PlayerPage : Page
         }
     }
 
+    /// <summary>首帧看门狗：mpv 已经 loadfile 但迟迟没有时间轴进展 = 流打不开（网盘直链常见）。</summary>
+    private DateTime _startedAt;
+    private bool _stallReported;
+    private const double StallSeconds = 20;
+
     private async void Timer_Tick(object? sender, object e)
     {
         if (!_ready)
@@ -220,6 +257,17 @@ public sealed partial class PlayerPage : Page
                 if (state.TimePos is >= 0)
                 {
                     _position = state.TimePos.Value;
+                }
+                // 流一直不出画面：别让用户对着 00:00 干等，直接给可操作的失败提示。
+                if (!_stallReported && _duration <= 0 && _position <= 0 &&
+                    (DateTime.Now - _startedAt).TotalSeconds > StallSeconds)
+                {
+                    _stallReported = true;
+                    var note = _info?.Note is { Length: > 0 } n
+                        ? n
+                        : "这条线路 20 秒内没有返回任何画面数据";
+                    ShowEmpty($"线路无响应：{note}");
+                    return;
                 }
                 _playing = !state.Paused;
                 _suppressSeek = true;
@@ -376,25 +424,113 @@ public sealed partial class PlayerPage : Page
 
     private void FullScreen_Click(object sender, RoutedEventArgs e)
     {
+        var appWindow = App.MainWindow?.AppWindow;
+        if (appWindow is null)
+        {
+            return;
+        }
+
+        var entering = !_fullScreen;
         try
         {
-            var appWindow = App.MainWindow?.AppWindow;
-            if (appWindow is null)
-            {
-                return;
-            }
-            if (appWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
-            {
-                appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
-            }
-            else
-            {
-                appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
-            }
+            appWindow.SetPresenter(entering ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+            _fullScreen = entering;
+            VideoHost.Margin = entering ? new Thickness(0) : new Thickness(0, 92, 0, 178);
+            App.MainWindow?.SetPlayerFullScreen(entering);
+            ShowFullScreenControls(entering);
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("全屏切换失败：" + ex.Message);
+        }
+    }
+
+    private void ExitFullScreen()
+    {
+        if (!_fullScreen)
+        {
+            return;
+        }
+
+        _fullScreen = false;
+        ShowFullScreenControls(false);
+        VideoHost.Margin = new Thickness(0, 92, 0, 178);
+        App.MainWindow?.SetPlayerFullScreen(false);
+        try
+        {
+            App.MainWindow?.AppWindow?.SetPresenter(AppWindowPresenterKind.Overlapped);
         }
         catch
         {
         }
+    }
+
+    private Window? _fullScreenControlsWindow;
+    private Panel? _bottomControlsParent;
+
+    private void ShowFullScreenControls(bool show)
+    {
+        if (show)
+        {
+            if (_fullScreenControlsWindow is not null)
+            {
+                return;
+            }
+
+            _bottomControlsParent = BottomControls.Parent as Panel;
+            _bottomControlsParent?.Children.Remove(BottomControls);
+            var host = new Grid
+            {
+                Background = new SolidColorBrush(ColorHelper.FromArgb(235, 8, 6, 4)),
+            };
+            host.Children.Add(BottomControls);
+            _fullScreenControlsWindow = new Window { Content = host };
+            RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
+            PositionFullScreenControlsWindow();
+            _fullScreenControlsWindow.Activate();
+            return;
+        }
+
+        var controlsWindow = _fullScreenControlsWindow;
+        _fullScreenControlsWindow = null;
+        if (_bottomControlsParent is not null)
+        {
+            (BottomControls.Parent as Panel)?.Children.Remove(BottomControls);
+            _bottomControlsParent.Children.Add(BottomControls);
+            _bottomControlsParent = null;
+        }
+        try
+        {
+            App.MainWindow?.Activate();
+            controlsWindow?.Close();
+        }
+        catch
+        {
+        }
+    }
+
+    private void PositionFullScreenControlsWindow()
+    {
+        if (_fullScreenControlsWindow is null || App.MainWindow is null)
+        {
+            return;
+        }
+
+        var position = App.MainWindow.AppWindow.Position;
+        var size = App.MainWindow.AppWindow.Size;
+        _fullScreenControlsWindow.AppWindow.MoveAndResize(
+            new RectInt32(position.X, position.Y + size.Height - 280, size.Width, 280));
+    }
+
+    private static void RemoveWindowFrame(IntPtr hwnd)
+    {
+        var style = GetWindowLongW(hwnd, GwlStyle);
+        SetWindowLongW(hwnd, GwlStyle,
+            style & ~(WsCaption | WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu | WsBorder | WsDlgFrame));
+        var exStyle = GetWindowLongW(hwnd, GwlExStyle);
+        SetWindowLongW(hwnd, GwlExStyle, exStyle | WsExToolWindow);
+        SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0,
+            SwpNoMove | SwpNoSize | SwpFrameChanged | SwpNoActivate);
     }
 
     private async void TestSignal_Click(object sender, RoutedEventArgs e)
@@ -440,6 +576,7 @@ public sealed partial class PlayerPage : Page
         _timer?.Stop();
         _timer = null;
         _ready = false;
+        ExitFullScreen();
         StopMpv();
     }
 
