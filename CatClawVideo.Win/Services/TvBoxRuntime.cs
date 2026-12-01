@@ -1234,12 +1234,12 @@ public sealed class TvBoxRuntime : IDisposable
         {
             line = line.Replace("127.0.0.1:9978", "127.0.0.1:" + _artProxyPort, StringComparison.Ordinal)
                        .Replace("localhost:9978", "127.0.0.1:" + _artProxyPort, StringComparison.Ordinal);
-            // 壳的本地流中转（Art.java GUEST_STREAM_PORT：guest 内 6678..6686，play URL 形如
-            // http://127.0.0.1:6678/proxy/play/<盘>/<文件>）宿主直接连不到；必须也走 proxy 隧道，
-            // Art 的 9978 /proxy 服务会把 /proxy/play/ 原样透传给壳流服务（含 gp= 与 66xx 扫描）。
+            // 壳的本地流中转（Art.java GUEST_STREAM_PORT：guest 内 66xx，play URL 形如
+            // http://127.0.0.1:6677/proxy/play/<盘>/<文件>）宿主直接连不到；必须也走 proxy 隧道。
+            // 多壳共存时端口从 6677/6678 起往上扫，不能只认 6678..6686（6677 会被漏掉）。
             line = System.Text.RegularExpressions.Regex.Replace(
                 line,
-                @"(?:127\.0\.0\.1|localhost):66(?:7[89]|8[0-6])",
+                @"(?:127\.0\.0\.1|localhost):66\d{2}",
                 "127.0.0.1:" + _artProxyPort);
         }
         if (_artGoProxyPort > 0)
