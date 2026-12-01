@@ -14,6 +14,20 @@ $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
 
+# Windows PowerShell 5.1 会把原生命令写到 stderr 的进度行当成终止错误（NativeCommandError），
+# cargo / dotnet publish / ISCC 的正常输出恰好有 stderr。统一降级为普通输出，
+# 成败仍然只认 $LASTEXITCODE。
+function Invoke-Native {
+    param([Parameter(Mandatory)][scriptblock]$Action)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Action 2>&1 | ForEach-Object { Write-Host $_ }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 function Pause-And-Exit {
     param([int]$Code = 0)
     Write-Host ""
@@ -67,7 +81,7 @@ Write-Host "版本: $ver   目标: $tfm ($rid)"
 
 Write-Host ""
 Write-Host "[1/3] 编译 Rust 后端…" -ForegroundColor Yellow
-& cmd.exe /c "`"$root\tools\build-rust.bat`""
+Invoke-Native { & cmd.exe /c "`"$root\tools\build-rust.bat`"" }
 if ($LASTEXITCODE -ne 0) {
     Pause-And-Exit $LASTEXITCODE
 }
@@ -77,7 +91,7 @@ Write-Host "[2/3] 发布 WinUI 绿色目录（self-contained）…" -ForegroundC
 if (Test-Path $publishDir) {
     Remove-Item $publishDir -Recurse -Force -ErrorAction SilentlyContinue
 }
-& dotnet publish $project -c Release -f $tfm -r $rid --self-contained true -o $publishDir
+Invoke-Native { & dotnet publish $project -c Release -f $tfm -r $rid --self-contained true -o $publishDir }
 if ($LASTEXITCODE -ne 0) {
     Pause-And-Exit $LASTEXITCODE
 }
@@ -136,7 +150,7 @@ if (Test-Path $guestDst) {
     Remove-Item $guestDst -Recurse -Force -ErrorAction SilentlyContinue
 }
 # 只带运行时，不带开发期的日志/缓存；QemuGuest 里现在只有 qemu + share + x86guest。
-& robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+Invoke-Native { & robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP } | Out-Null
 if ($LASTEXITCODE -ge 8) {
     Write-Host "拷贝 QemuGuest 失败（robocopy exit=$LASTEXITCODE）" -ForegroundColor Red
     Pause-And-Exit 1
@@ -148,9 +162,9 @@ if (Test-Path $javaDst) {
 }
 New-Item -ItemType Directory -Force -Path $javaDst | Out-Null
 Copy-Item (Join-Path $javaSrc "bridge.jar") (Join-Path $javaDst "bridge.jar") -Force
-& robocopy (Join-Path $javaSrc "jre") (Join-Path $javaDst "jre") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+Invoke-Native { & robocopy (Join-Path $javaSrc "jre") (Join-Path $javaDst "jre") /MIR /NFL /NDL /NJH /NJS /NP } | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\jre 失败" -ForegroundColor Red; Pause-And-Exit 1 }
-& robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "vendor") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+Invoke-Native { & robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "vendor") /MIR /NFL /NDL /NJH /NJS /NP } | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
 
 $pubSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
@@ -158,7 +172,7 @@ Write-Host ("  发布目录: {0} MB（含 QemuGuest + JavaBridge）" -f [math]::
 
 Write-Host ""
 Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
-& $iscc "/DMyAppVersion=$ver" "/DMyPublishDir=$publishDir" $issFile
+Invoke-Native { & $iscc "/DMyAppVersion=$ver" "/DMyPublishDir=$publishDir" $issFile }
 if ($LASTEXITCODE -ne 0) {
     Pause-And-Exit $LASTEXITCODE
 }

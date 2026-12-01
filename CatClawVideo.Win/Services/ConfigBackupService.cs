@@ -80,7 +80,11 @@ public static class ConfigBackupService
         return path;
     }
 
-    public const string AppVersion = "0.3.6";
+    /// <summary>版本号取自程序集（csproj 的 &lt;Version&gt;），避免文档/包里写死后对不上。</summary>
+    public static string AppVersion =>
+        typeof(ConfigBackupService).Assembly.GetName().Version is { } v
+            ? $"{v.Major}.{v.Minor}.{v.Build}"
+            : "0.0.0";
 
     /// <summary>选择 zip 并恢复；返回一句结果描述（用户取消返回 null）。</summary>
     public static async Task<string?> ImportAsync()

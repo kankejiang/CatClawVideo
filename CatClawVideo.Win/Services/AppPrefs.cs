@@ -130,7 +130,13 @@ public static class AppPrefs
     /// <summary>把越界值夹回合法区间：外部编辑 / 旧版本文件都可能带离谱数字。</summary>
     private static PrefsData Clamp(PrefsData d)
     {
-        d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "dark" : d.Theme.Trim().ToLowerInvariant();
+        d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "theater" : d.Theme.Trim().ToLowerInvariant();
+        if (d.Theme is not ("theater" or "black" or "warm"))
+        {
+            // 老版本可能写过 "dark"/"light" 这类别的键；不认识就回默认色板，
+            // 免得设置页三个主题按钮全不亮。
+            d.Theme = "theater";
+        }
         d.StartPage = string.IsNullOrWhiteSpace(d.StartPage) ? "home" : d.StartPage.Trim().ToLowerInvariant();
         d.DefaultSpeed = Math.Clamp(d.DefaultSpeed <= 0 ? 1.0 : d.DefaultSpeed, 0.25, 4.0);
         d.SubtitleScale = Math.Clamp(d.SubtitleScale <= 0 ? 1.0 : d.SubtitleScale, 0.5, 4.0);
@@ -158,8 +164,8 @@ public static class AppPrefs
 public sealed class PrefsData
 {
     // ── 外观 / 启动 ───────────────────────────────────────────────
-    /// <summary>dark | light | system</summary>
-    public string Theme { get; set; } = "dark";
+    /// <summary>theater | black | warm（与 ThemeService 的色板键一致）</summary>
+    public string Theme { get; set; } = "theater";
 
     /// <summary>启动默认页：home | search | sources | live | library | settings</summary>
     public string StartPage { get; set; } = "home";

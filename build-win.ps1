@@ -1,4 +1,4 @@
-# 猫爪影视 Windows 构建脚本（WinUI 3 前端 + Rust 后端）
+﻿# 猫爪影视 Windows 构建脚本（WinUI 3 前端 + Rust 后端）
 # 用法:
 #   .\build-win.ps1              # Debug 构建
 #   .\build-win.ps1 -Release     # Release 构建
@@ -16,12 +16,25 @@ $root = $PSScriptRoot
 $config = if ($Release) { "Release" } else { "Debug" }
 $rustScript = Join-Path $root "tools\build-rust.bat"
 
+# Windows PowerShell 5.1 会把原生命令写到 stderr 的进度行当成终止错误（NativeCommandError），
+# cargo / dotnet 的正常输出恰好走 stderr。这里统一降级为普通输出，退出码照旧用 $LASTEXITCODE 判断。
+function Invoke-Native {
+    param([Parameter(Mandatory)][scriptblock]$Action)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Action 2>&1 | ForEach-Object { Write-Host $_ }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 if (-not (Test-Path $rustScript)) {
     throw "找不到 Rust 构建脚本: $rustScript"
 }
 
 Write-Host "[1/2] 编译 Rust 后端 (catclaw-core, release)…" -ForegroundColor Cyan
-& cmd.exe /c "`"$rustScript`""
+Invoke-Native { & cmd.exe /c "`"$rustScript`"" }
 if ($LASTEXITCODE -ne 0) {
     throw "Rust 后端编译失败（退出码 $LASTEXITCODE）"
 }
@@ -29,7 +42,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "[2/2] 编译 WinUI 前端 ($config)…" -ForegroundColor Cyan
 Push-Location (Join-Path $root "CatClawVideo.Win")
 try {
-    & dotnet build -c $config
+    Invoke-Native { & dotnet build -c $config }
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet build 失败（退出码 $LASTEXITCODE）"
     }

@@ -34,8 +34,6 @@ public sealed partial class SettingsPage : Page
         }
         RefreshLiveText();
         RefreshCacheSize();
-        SavedLabel.Text = $"{Path.GetFileName(AppPrefs.FilePath)} · {AppPrefs.FilePath}";
-        SavedLabel.Text = "";
     }
 
     /// <summary>下拉项：显示 Label，保存 Value。</summary>
