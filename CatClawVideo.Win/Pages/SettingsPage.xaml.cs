@@ -11,7 +11,12 @@ namespace CatClawVideo.Win.Pages;
 /// </summary>
 public sealed partial class SettingsPage : Page
 {
-    private bool _loading;
+    /// <summary>
+    /// 初值必须是 true：XAML 初始化时 Slider/ComboBox 会把值钳到各自默认值并触发
+    /// ValueChanged，那时 _loading 还是 false 的话，一进设置页就会把用户偏好覆盖成控件默认值
+    /// （实测：弹幕透明度被写成 0.2，弹幕几乎看不见）。
+    /// </summary>
+    private bool _loading = true;
 
     public SettingsPage()
     {

@@ -1051,8 +1051,7 @@ public sealed partial class PlayerPage : Page
                 SetDanmakuLabel();
                 return;
             }
-            // select:false —— 弹幕当第二字幕轨，不抢对白字幕的选中态
-            await MtSubtitleAsync(ass.FilePath, "弹幕", select: false);
+            await AttachDanmakuTrackAsync(ass.FilePath, ass.Count);
             App.MainWindow?.ShowStatus($"弹幕已开启（{ass.Count} 条）");
         }
         catch (Exception ex)
@@ -1073,13 +1072,52 @@ public sealed partial class PlayerPage : Page
         App.MainWindow?.ShowStatus("弹幕已关闭");
     }
 
+    /// <summary>
+    /// 把弹幕 ASS 挂成第二条字幕轨。
+    /// <para>mpv 同一时刻只渲染一条主字幕（sid），弹幕与对白字幕要同时出现必须走
+    /// <c>secondary-sid</c>：有对白字幕时弹幕挂 secondary，没有时弹幕直接当主字幕。
+    /// 只用 sub-add 不选中 sid 的话，轨在 track-list 里但画面上什么都没有。</para>
+    /// </summary>
+    private async Task AttachDanmakuTrackAsync(string assPath, int count)
+    {
+        await MtSubtitleAsync(assPath, "弹幕", select: false);
+        var tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
+        var danmaku = tracks.Sub.LastOrDefault(t => t.External && t.Title.Contains("弹幕"));
+        if (danmaku is null)
+        {
+            App.MainWindow?.ShowStatus("弹幕轨挂载后没有出现在轨道列表里");
+            return;
+        }
+        var hasDialogueSub = tracks.Sub.Any(t => t.Selected && !t.Title.Contains("弹幕"));
+        await AppServices.Core.CallAsync("player.set", new JsonObject
+        {
+            ["name"] = hasDialogueSub ? "secondary-sid" : "sid",
+            ["value"] = danmaku.Id.ToString(),
+        });
+        if (!hasDialogueSub)
+        {
+            await AppServices.Core.CallAsync("player.set", new JsonObject
+            {
+                ["name"] = "secondary-sid",
+                ["value"] = "no",
+            });
+        }
+    }
+
     /// <summary>只摘弹幕那条外挂轨；对白字幕用 sub-visibility 控制，不能一起关掉。</summary>
     private async Task RemoveDanmakuTrackAsync()
     {
         try
         {
             var tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
-            foreach (var track in tracks.Sub.Where(t => t.External && t.Title.Contains("弹幕")))
+            var danmakuTracks = tracks.Sub.Where(t => t.External && t.Title.Contains("弹幕")).ToList();
+            // 先把 secondary-sid 摘掉，否则桶里的 sid 悬空
+            await AppServices.Core.CallAsync("player.set", new JsonObject
+            {
+                ["name"] = "secondary-sid",
+                ["value"] = "no",
+            });
+            foreach (var track in danmakuTracks)
             {
                 await AppServices.Core.CallAsync("player.sub-remove", new JsonObject
                 {

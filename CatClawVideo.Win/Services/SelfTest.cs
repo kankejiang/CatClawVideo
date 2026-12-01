@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace CatClawVideo.Win.Services;
 
@@ -30,12 +33,14 @@ public static class SelfTest
         try
         {
             TestParseResolver();
+            TestParseResolverHttp();
             TestLiveParsers();
             TestEpgParser();
             TestDanmakuParsers();
             TestAssBuilder();
             TestBackupPackaging();
             TestPrefsClamp();
+            TestPlaybackStoreRoundTrip();
         }
         catch (Exception ex)
         {
@@ -85,6 +90,155 @@ public static class SelfTest
             ParseResolver.NeedsParse("video://https://a.com/page", 0, false, out _));
         Check("needsParse: 缺省网页地址要解析",
             ParseResolver.NeedsParse("https://a.com/h5/player?id=1", 0, false, out _));
+    }
+
+    // ── 解析接口 HTTP 链路（本地 fixture，不联网）──────────────────
+
+    private static void TestParseResolverHttp()
+    {
+        var port = FreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        try
+        {
+            listener.Start();
+        }
+        catch (Exception ex)
+        {
+            Check("解析: 本地 fixture 启动", false, ex.Message);
+            return;
+        }
+
+        var requestCount = 0;
+        var server = Task.Run(async () =>
+        {
+            while (listener.IsListening && requestCount < 4)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    return;
+                }
+                Interlocked.Increment(ref requestCount);
+                // 故意嵌一层 data.url：TVBox 的解析接口常把结果包在 data 里
+                var body = "{\"code\":200,\"data\":{\"url\":\"https://cdn.example.com/live/index.m3u8\"}}";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                ctx.Response.Close();
+            }
+        });
+
+        var rule = new ParseRule
+        {
+            Name = "fixture",
+            Type = 1,
+            Url = $"http://127.0.0.1:{port}/parse",
+        };
+        var outcome = ParseResolver.ResolveAsync(
+                "https://page.example.com/v/1", "qq", new[] { rule })
+            .GetAwaiter().GetResult();
+        Check("解析: 本地 JSON 接口取到直链",
+            outcome.Ok && outcome.Url.Contains("index.m3u8", StringComparison.Ordinal),
+            outcome.Ok ? outcome.Url : outcome.Error);
+        Check("解析: 命中记录规则名", outcome.RuleLabel == "fixture", outcome.RuleLabel);
+        Check("解析: 请求确实打到接口", requestCount > 0, $"请求数 {requestCount}");
+
+        var empty = ParseResolver.ResolveAsync(
+                "https://page.example.com/v/1", "qq", Array.Empty<ParseRule>())
+            .GetAwaiter().GetResult();
+        Check("解析: 没有规则时给出可读原因",
+            !empty.Ok && empty.Error.Contains("parses", StringComparison.Ordinal),
+            empty.Error);
+
+        var sniffOnly = ParseResolver.ResolveAsync(
+                "https://page.example.com/v/1", "qq",
+                new[] { new ParseRule { Name = "web", Type = 0, Url = "" } })
+            .GetAwaiter().GetResult();
+        Check("解析: 只有嗅探规则时明确说未启用",
+            !sniffOnly.Ok && sniffOnly.Error.Contains("嗅探", StringComparison.Ordinal),
+            sniffOnly.Error);
+
+        try
+        {
+            listener.Stop();
+        }
+        catch
+        {
+        }
+        try
+        {
+            server.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+    }
+
+    private static int FreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
+
+    // ── 历史 / 收藏 读写（写完自己清理，不污染用户数据）────────────
+
+    private static void TestPlaybackStoreRoundTrip()
+    {
+        const string marker = "__selftest__";
+        var sourceId = marker;
+        var itemId = "roundtrip-" + DateTime.Now.Ticks;
+        try
+        {
+            PlaybackStore.SaveAsync(
+                    sourceId, itemId, "自检条目", null, 1, 2, "第 2 集", 123.5, 600)
+                .GetAwaiter().GetResult();
+            var found = PlaybackStore.FindAsync(sourceId, itemId).GetAwaiter().GetResult();
+            Check("历史: 写入后能按站点+条目查回", found is not null,
+                found is null ? "history.list 里没有这条" : "");
+            if (found is not null)
+            {
+                Check("历史: 线路/集/进度正确",
+                    found.LineIndex == 1 && found.EpisodeIndex == 2 &&
+                    Math.Abs(found.Position - 123.5) < 0.01 &&
+                    Math.Abs(found.Duration - 600) < 0.01,
+                    $"line={found.LineIndex} ep={found.EpisodeIndex} pos={found.Position} dur={found.Duration}");
+            }
+
+            var favorited = PlaybackStore.ToggleFavoriteAsync(new Film
+            {
+                Title = "自检条目",
+                RealSiteKey = sourceId,
+                RealItemId = itemId,
+                SourceName = "自检",
+            }).GetAwaiter().GetResult();
+            Check("收藏: toggle 打开", favorited);
+            var isFav = PlaybackStore.IsFavoriteAsync(sourceId, itemId).GetAwaiter().GetResult();
+            Check("收藏: has 返回 true", isFav);
+            var list = PlaybackStore.ListFavoritesAsync().GetAwaiter().GetResult();
+            Check("收藏: 列表里能查到", list.Any(x => x.ItemId == itemId && x.Title == "自检条目"),
+                $"共 {list.Count} 条");
+        }
+        catch (Exception ex)
+        {
+            Check("历史/收藏: 读写链路", false, ex.Message);
+        }
+        finally
+        {
+            try { PlaybackStore.RemoveAsync(sourceId, itemId).GetAwaiter().GetResult(); } catch { }
+            try { PlaybackStore.RemoveFavoriteAsync(sourceId, itemId).GetAwaiter().GetResult(); } catch { }
+        }
+        var after = PlaybackStore.FindAsync(sourceId, itemId).GetAwaiter().GetResult();
+        Check("历史: 删除后查不到", after is null, after is null ? "" : "删除失败");
+        var favAfter = PlaybackStore.IsFavoriteAsync(sourceId, itemId).GetAwaiter().GetResult();
+        Check("收藏: 删除后 has=false", !favAfter);
     }
 
     // ── 直播源解析 ───────────────────────────────────────────────
