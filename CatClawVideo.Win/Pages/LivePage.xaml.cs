@@ -62,29 +62,31 @@ public sealed partial class LivePage : Page
             }
             BuildGroups(result);
             RefreshChannelList();
-            // 记住上次看的频道（同一份源里按名字恢复）
-        var last = AppPrefs.Current.LiveLastChannel;
-        if (last.Length > 0)
-        {
-            var hit = result.Groups.SelectMany(g => g.Channels)
-                .FirstOrDefault(c => c.Key == last);
-            if (hit is not null)
-            {
-                // 恢复时把分组也切过去，否则列表里看不到这一行
-                _activeGroup = hit.Group;
-                foreach (var child in GroupList.Children.OfType<Button>())
-                {
-                    ApplyGroupActive(child,
-                        string.Equals(child.Tag as string, hit.Group, StringComparison.Ordinal));
-                }
-                RefreshChannelList();
-                SelectChannel(hit);
-                return;
-            }
-        }
-        SelectChannel(FirstChannel(result));
+            // 顶部文案要先写：下面恢复上次频道的分支会提前 return
             LiveIntro.Text = $"{result.ChannelCount} 个频道 · {result.Groups.Count} 个分组 · {Shorten(result.Source, 70)}";
             App.MainWindow?.SetStatus($"LIVE · {result.ChannelCount} CH");
+
+            // 记住上次看的频道（同一份源里按名字恢复）
+            var last = AppPrefs.Current.LiveLastChannel;
+            if (last.Length > 0)
+            {
+                var hit = result.Groups.SelectMany(g => g.Channels)
+                    .FirstOrDefault(c => c.Key == last);
+                if (hit is not null)
+                {
+                    // 恢复时把分组也切过去，否则列表里看不到这一行
+                    _activeGroup = hit.Group;
+                    foreach (var child in GroupList.Children.OfType<Button>())
+                    {
+                        ApplyGroupActive(child,
+                            string.Equals(child.Tag as string, hit.Group, StringComparison.Ordinal));
+                    }
+                    RefreshChannelList();
+                    SelectChannel(hit);
+                    return;
+                }
+            }
+            SelectChannel(FirstChannel(result));
         }
         catch (Exception ex)
         {
