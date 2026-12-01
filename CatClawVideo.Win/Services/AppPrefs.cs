@@ -128,7 +128,7 @@ public static class AppPrefs
     }
 
     /// <summary>把越界值夹回合法区间：外部编辑 / 旧版本文件都可能带离谱数字。</summary>
-    private static PrefsData Clamp(PrefsData d)
+    internal static PrefsData Clamp(PrefsData d)
     {
         d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "theater" : d.Theme.Trim().ToLowerInvariant();
         if (d.Theme is not ("theater" or "black" or "warm"))

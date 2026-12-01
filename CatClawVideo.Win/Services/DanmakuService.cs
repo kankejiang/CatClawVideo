@@ -513,9 +513,32 @@ public static class DanmakuService
     // ── 解析 ─────────────────────────────────────────────────────
 
     /// <summary>一条弹幕（对位 Android <c>DanmakuSource.Cue</c>）。</summary>
-    private readonly record struct DanmakuCue(double Time, int Mode, int FontSize, int Color, string Text);
+    internal readonly record struct DanmakuCue(double Time, int Mode, int FontSize, int Color, string Text);
 
-    private static List<DanmakuCue> ParseAny(string text)
+    /// <summary>
+    /// 自检用：把 <c>"时间,模式,字号,颜色\t文本"</c> 每行一条转成 cue。
+    /// 生产路径不经过它，纯粹为了在不联网的情况下验证 ASS 生成。
+    /// </summary>
+    internal static List<DanmakuCue> MakeCuesForTest(string spec)
+    {
+        var list = new List<DanmakuCue>();
+        foreach (var line in spec.Split('\n'))
+        {
+            var tab = line.IndexOf('\t');
+            if (tab <= 0)
+            {
+                continue;
+            }
+            var cue = ToCue(line[..tab], line[(tab + 1)..]);
+            if (cue is not null)
+            {
+                list.Add(cue.Value);
+            }
+        }
+        return list;
+    }
+
+    internal static List<DanmakuCue> ParseAny(string text)
     {
         var body = text.Trim();
         if (body.Length == 0)
@@ -525,7 +548,7 @@ public static class DanmakuService
         return body.StartsWith('<') ? ParseXml(body) : ParseDandanplayJson(body);
     }
 
-    private static List<DanmakuCue> ParseXml(string xml)
+    internal static List<DanmakuCue> ParseXml(string xml)
     {
         var cues = new List<DanmakuCue>();
         foreach (Match m in Regex.Matches(
@@ -542,7 +565,7 @@ public static class DanmakuService
         return cues;
     }
 
-    private static List<DanmakuCue> ParseDandanplayJson(string json)
+    internal static List<DanmakuCue> ParseDandanplayJson(string json)
     {
         var cues = new List<DanmakuCue>();
         try
@@ -662,7 +685,7 @@ public static class DanmakuService
     private const int PlayResY = 1080;
 
     /// <summary>把弹幕生成 ASS：滚动 / 顶部 / 底部三种模式 + 简单避让轨道。</summary>
-    private static string BuildAss(List<DanmakuCue> cues, double durationSeconds, PrefsData prefs)
+    internal static string BuildAss(List<DanmakuCue> cues, double durationSeconds, PrefsData prefs)
     {
         var fontName = "Microsoft YaHei";
         var fontSize = Math.Clamp(prefs.DanmakuFontSize, 16, 96);

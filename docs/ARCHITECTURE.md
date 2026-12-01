@@ -189,5 +189,21 @@ tools\build-rust.bat              # 只编 Rust（自动进 VS 环境，不写�
 .\build-win-release.ps1           # 出安装包
 ```
 
-注意：`tools\build-rust.bat` 必须保持 ASCII —— cmd.exe 按 OEM 代码页解析 .bat，
-GBK 尾字节里可能出现 `&`/`|`，会把注释行切成命令。
+注意（都踩过）：
+
+- `tools\build-rust.bat` 必须保持 ASCII —— cmd.exe 按 OEM 代码页解析 .bat，
+  GBK 尾字节里可能出现 `&`/`|`，会把注释行切成命令。
+- `*.ps1` 必须带 UTF-8 BOM —— 无 BOM 时 PowerShell 5.1 按 GBK 解析，中文被拆成非法 token。
+- 构建脚本里调用原生命令要包 `Invoke-Native`：PS 5.1 会把 cargo / dotnet / ISCC
+  写到 stderr 的正常进度当成 NativeCommandError，配合 `$ErrorActionPreference="Stop"` 直接终止脚本。
+
+## 11. 自检
+
+```
+CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCALAPPDATA%\CatClawVideo\selftest.txt
+```
+
+覆盖**纯逻辑**：解析规则判定、直播 TXT/M3U 解析、XMLTV 节目单、弹幕 XML/JSON 解析、
+ASS 生成、备份打包、偏好夹取。需要 UI / 网络 / ART 的部分不在此列，不假装通过。
+自检必须在线程池上跑（服务里的异步捕获 UI 同步上下文，UI 线程上 `.GetResult()` 会自锁）。
+
