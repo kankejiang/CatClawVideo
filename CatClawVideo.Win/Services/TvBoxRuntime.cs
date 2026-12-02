@@ -1711,6 +1711,36 @@ public sealed class TvBoxRuntime : IDisposable
         => text.Length <= max ? text : text[..max] + "…";
 
     /// <summary>
+    /// 站点 → 通道的分配规则（纯函数，便于自检回归）。
+    /// <para>规则三条：① 同一站点永远同一通道（spider 实例只活在当初 load 的那条桥）；
+    /// ② 新站点按到达顺序轮转；③ 分配后固定，通道数后来变化也不重算。</para>
+    /// </summary>
+    /// <param name="siteKey">站点 key</param>
+    /// <param name="channelCount">当前通道数</param>
+    /// <param name="binding">现有绑定（会被就地更新）</param>
+    /// <param name="cursor">轮转游标（会被就地更新）</param>
+    /// <returns>通道下标</returns>
+    internal static int AssignChannel(
+        string? siteKey, int channelCount, Dictionary<string, int> binding, ref int cursor)
+    {
+        if (channelCount <= 0)
+        {
+            return 0;
+        }
+        if (string.IsNullOrEmpty(siteKey) || channelCount == 1)
+        {
+            return 0;
+        }
+        if (binding.TryGetValue(siteKey, out var bound) && bound < channelCount)
+        {
+            return bound;
+        }
+        var index = cursor++ % channelCount;
+        binding[siteKey] = index;
+        return index;
+    }
+
+    /// <summary>
     /// 按站点 key 稳定哈希选一条可用桥通道。同一站点永远落到同一通道：
     /// 每条桥是独立 ART 虚拟机，spider 实例与 jar 缓存不共享，换通道必须重新 load。
     /// </summary>
@@ -1728,24 +1758,19 @@ public sealed class TvBoxRuntime : IDisposable
         // 站点 → 通道必须**永久稳定**：spider 实例只存在于它当初 load 的那条桥，
         // load 与后续 call 一旦落到不同通道就会命中空实例（实测 site not loaded / init NPE）。
         // ⚠ 不能用「哈希 % _channels.Count」：通道数是握手后才确定的（先 1 后 3），
-        //   同一站点会算出不同下标。这里改成「按站首次出现顺序固定绑定」。
+        //   同一站点会算出不同下标。规则见 AssignChannel。
         lock (_channelBindingLock)
         {
-            if (_channelBinding.TryGetValue(siteKey, out var bound) && bound < _channels.Count)
+            var before = _channelBinding.Count;
+            var bound = AssignChannel(siteKey, _channels.Count, _channelBinding, ref _channelBindCursor);
+            if (_channelBinding.Count != before)
             {
-                return _channels[bound];
+                // 多桥排障：站点第一次绑到哪条通道、当时几条就绪。
+                // 没有这行时「所有站点都落在 ch0」只能靠猜（实测踩过）。
+                LoadLog($"通道绑定 site={siteKey} 共{_channels.Count}条" +
+                        $"(就绪{_channels.Count(c => c.Ready)}) → ch{bound}");
             }
-            // ⚠ 不要按 `Ready` 过滤候选池：副桥刚 Add 进 _channels 时读循环还没跑起来，
-            //   Ready 的可见性取决于调度，实测这里会读到 false，于是池只剩主桥 1 条，
-            //   所有站点被永久绑到 ch0（3 条通道全连上了却一条都没用上）。
-            //   通道可用性由 RequestAsync 失败时置 _artReady=false 兜底，不靠这里筛。
-            var pool = _channels;
-            var index = _channelBindCursor++ % pool.Count;
-            _channelBinding[siteKey] = pool[index].Index;
-            // 多桥排障：站点第一次绑到哪条通道、当时几条就绪。
-            LoadLog($"通道绑定 site={siteKey} 共{pool.Count}条(就绪{pool.Count(c => c.Ready)}) " +
-                    $"cursor={_channelBindCursor - 1} → ch{pool[index].Index}");
-            return pool[index];
+            return _channels[bound];
         }
     }
 

@@ -42,6 +42,7 @@ public static class SelfTest
             TestBackupPackaging();
             TestPrefsClamp();
             TestPlaybackStoreRoundTrip();
+            TestChannelAssignment();
         }
         catch (Exception ex)
         {
@@ -282,6 +283,48 @@ public static class SelfTest
 
         // 订阅 parses 解析：把 TVBox 契约里的 parses/parse 两种键都验一遍
         TestParseRuleParsing();
+    }
+
+    /// <summary>
+    /// 多桥站点→通道分配（纯函数）。三条不变式都要成立，否则会出现
+    /// 「站点 load 在 A 桥、call 打到 B 桥 → site not loaded」或「全挤在 ch0」。
+    /// </summary>
+    private static void TestChannelAssignment()
+    {
+        // ① 单通道：全部落 0
+        var b1 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var c1 = 0;
+        Check("通道分配: 单通道全落 ch0",
+            TvBoxRuntime.AssignChannel("a", 1, b1, ref c1) == 0 &&
+            TvBoxRuntime.AssignChannel("b", 1, b1, ref c1) == 0);
+
+        // ② 三通道轮转：a→0 b→1 c→2 d→0
+        var b2 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var c2 = 0;
+        var seq = new[] { "a", "b", "c", "d" }
+            .Select(k => TvBoxRuntime.AssignChannel(k, 3, b2, ref c2)).ToArray();
+        Check("通道分配: 三通道按到达顺序轮转",
+            seq.SequenceEqual(new[] { 0, 1, 2, 0 }), string.Join(",", seq));
+
+        // ③ 同站点永远同通道（重复调用不改变）
+        var same = new[] { 1, 1, 1, 1 }
+            .Select(_ => TvBoxRuntime.AssignChannel("b", 3, b2, ref c2)).ToArray();
+        Check("通道分配: 同站点重复调用结果稳定",
+            same.All(x => x == 1), string.Join(",", same));
+
+        // ④ 通道数后来从 1 变 3：已绑定站点不重算（否则 spider 实例找不到）
+        var b4 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var c4 = 0;
+        var first = TvBoxRuntime.AssignChannel("x", 1, b4, ref c4);   // 单通道时落 0
+        var after = TvBoxRuntime.AssignChannel("x", 3, b4, ref c4);   // 之后变 3 通道
+        Check("通道分配: 通道数变化后已绑定站点不漂移",
+            first == 0 && after == 0 && b4["x"] == 0, $"first={first} after={after}");
+
+        // ⑤ 空站点 key 落主桥
+        var b5 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var c5 = 0;
+        Check("通道分配: 空 key 落 ch0",
+            TvBoxRuntime.AssignChannel(null, 3, b5, ref c5) == 0);
     }
 
     /// <summary>
