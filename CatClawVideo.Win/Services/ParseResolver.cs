@@ -164,14 +164,22 @@ public static class ParseResolver
             var sniffers = rules.Where(r => r.IsSniffer).ToList();
             if (sniffers.Count > 0)
             {
+                // 有嗅探规则：用离屏 WebView2 打开播放页，抓它自己发出的媒体请求。
+                var sniff = await WebSniffer.SniffAsync(pageUrl, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                if (sniff.Ok)
+                {
+                    return ParseOutcome.Success(
+                        sniff.Url, sniff.Headers, $"嗅探 · {sniff.RuleLabel}", sniff.RuleLabel);
+                }
                 return ParseOutcome.Fail(
-                    $"「{pageUrl}」需要 WebView 嗅探（规则：{string.Join(" / ", sniffers.Take(2).Select(r => r.Label))}），\n" +
-                    "当前版本还没有启用网页嗅探\n换一条直链线路，或等后续版本");
+                    $"「{ShortenUrl(pageUrl)}」需要网页嗅探（规则：{string.Join(" / ", sniffers.Take(2).Select(r => r.Label))}）\n" +
+                    sniff.Error);
             }
             var all = rules.Where(r => r.IsJsonApi).ToList();
             if (all.Count == 0)
             {
-                return ParseOutcome.Fail("订阅里的 parses 没有可用的 JSON 解析接口");
+                return ParseOutcome.Fail("订阅里的 parses 没有可用的解析接口");
             }
             // flag 对不上：TVBox 会退化成「用任意 type=1」——照做，但记下提示。
             candidates = all;
@@ -200,8 +208,24 @@ public static class ParseResolver
                 errors.Add($"{rule.Label}：{ex.Message}");
             }
         }
+
+        // JSON 接口全军覆没时，最后再试一次网页嗅探（很多订阅同时给了两种规则）。
+        if (rules.Any(r => r.IsSniffer) && WebSniffer.RuntimeAvailable())
+        {
+            var sniff = await WebSniffer.SniffAsync(pageUrl, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            if (sniff.Ok)
+            {
+                return ParseOutcome.Success(
+                    sniff.Url, sniff.Headers, "解析接口失败，改用网页嗅探", "WebView2 嗅探");
+            }
+        }
         return ParseOutcome.Fail("解析接口没有给出直链\n· " + string.Join("\n· ", errors.Take(3)));
     }
+
+    /// <summary>错误提示里不要把超长 URL 整条吐出来。</summary>
+    private static string ShortenUrl(string url)
+        => url.Length <= 90 ? url : url[..90] + "…";
 
     /// <summary>调一个 JSON 解析接口：先 GET，失败再 POST 表单（两种实现都常见）。</summary>
     private static async Task<ParseOutcome> CallJsonApiAsync(

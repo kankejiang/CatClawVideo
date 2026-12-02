@@ -284,6 +284,44 @@ public sealed partial class DiagnosticPage : Page
         }
     }
 
+    /// <summary>网页嗅探：打开 H5 播放页，抓它发出的媒体请求（网页型线路排障用）。</summary>
+    private async void Sniff_Click(object sender, RoutedEventArgs e)
+    {
+        var url = ProbeBox.Text.Trim();
+        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            ProbeResult.Text = "先贴一条 http(s) 播放页地址";
+            return;
+        }
+        ProbeRing.IsActive = true;
+        ProbeRing.Visibility = Visibility.Visible;
+        ProbeResult.Text = "正在打开播放页并嗅探媒体请求（最多 20 秒）…";
+        try
+        {
+            var outcome = await WebSniffer.SniffAsync(url, TimeSpan.FromSeconds(20));
+            if (!outcome.Ok)
+            {
+                ProbeResult.Text = "嗅探失败：" + outcome.Error;
+                return;
+            }
+            var headers = outcome.Headers.Count == 0
+                ? "（无）"
+                : string.Join("; ", outcome.Headers.Select(kv => $"{kv.Key}={kv.Value}"));
+            ProbeResult.Text = $"嗅探到直链（{outcome.RuleLabel}）：\n{outcome.Url}\n请求头：{headers}";
+            App.MainWindow?.ShowStatus("嗅探成功，可以直接拿这条地址排障");
+        }
+        catch (Exception ex)
+        {
+            ProbeResult.Text = "嗅探失败：" + ex.Message;
+        }
+        finally
+        {
+            ProbeRing.IsActive = false;
+            ProbeRing.Visibility = Visibility.Collapsed;
+        }
+    }
+
     /// <summary>只取前 8KB：既能看到状态/类型，又不会把整部片子拉下来。</summary>
     private static async Task<string> ProbeAsync(string url)
     {

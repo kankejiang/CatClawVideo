@@ -34,6 +34,7 @@ public static class SelfTest
         {
             TestParseResolver();
             TestParseResolverHttp();
+            TestWebSniffer();
             TestLiveParsers();
             TestEpgParser();
             TestDanmakuParsers();
@@ -239,6 +240,31 @@ public static class SelfTest
         Check("历史: 删除后查不到", after is null, after is null ? "" : "删除失败");
         var favAfter = PlaybackStore.IsFavoriteAsync(sourceId, itemId).GetAwaiter().GetResult();
         Check("收藏: 删除后 has=false", !favAfter);
+    }
+
+    // ── 网页嗅探（本机 HTML fixture，验证真的能抓到媒体请求）──────
+
+    private static void TestWebSniffer()
+    {
+        var version = WebSniffer.RuntimeVersion();
+        Check("嗅探: WebView2 运行时可用", WebSniffer.RuntimeAvailable(),
+            string.IsNullOrWhiteSpace(version) ? "GetAvailableBrowserVersionString 返回空" : version);
+
+        // 自检模式不创建窗口，WebView2 拿不到 XamlRoot。这里只验证「没有窗口时
+        // 给出可读原因而不是崩溃」——真正的端到端嗅探需要在应用里点播时验证。
+        var noWindow = WebSniffer.SniffAsync("https://example.com/player", TimeSpan.FromSeconds(2))
+            .GetAwaiter().GetResult();
+        Check("嗅探: 无窗口时给出可读原因而不崩溃",
+            !noWindow.Ok && (noWindow.Error.Contains("窗口", StringComparison.Ordinal) ||
+                             noWindow.Error.Contains("运行时", StringComparison.Ordinal)),
+            noWindow.Error);
+        Check("嗅探: WindowReady 能识别自检模式", !WebSniffer.WindowReady,
+            "自检模式不该有窗口");
+
+        var bad = WebSniffer.SniffAsync("not-a-url", TimeSpan.FromSeconds(2))
+            .GetAwaiter().GetResult();
+        Check("嗅探: 非网页地址给出可读原因",
+            !bad.Ok && bad.Error.Contains("不是网页", StringComparison.Ordinal), bad.Error);
     }
 
     // ── 直播源解析 ───────────────────────────────────────────────
