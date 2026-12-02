@@ -33,13 +33,38 @@ public final class GuardCtrl {
     private static final String CONVERTED_DIR = "/spider/converted";
     private static volatile boolean gloadSent;
 
+    /**
+     * 控制口端口。默认 18090（guest 内固定地址，harness 按这个端口来拉任务）。
+     *
+     * <p><b>为什么要可配置</b>：多桥时每个桥都是一个独立 JVM 进程，都会调 {@link #start()}。
+     * 如果都绑 18090，第二个桥立刻 {@code EADDRINUSE} 并让整个桥进程退出——
+     * 这就是「宿主起了 3 条桥、只有主桥能用」的真正原因（2026-12-03 实测日志：
+     * {@code [guardctrl] 退出: java.net.BindException: bind failed: EADDRINUSE}）。</p>
+     *
+     * <p>现在由 {@code bridge.GuestMain} 按「主桥给 18090、副桥给 18090+i」注入，
+     * 环境变量 {@code CATCLAW_GUARD_PORT} 也可覆盖（排障用）。</p>
+     */
+    private static int port = 18090;
+
+    /** 由 GuestMain 在调用 {@link #start()} 之前设置。 */
+    public static void setPort(int value) {
+        if (value > 0 && value < 65536) {
+            port = value;
+        }
+    }
+
+    public static int getPort() {
+        return port;
+    }
+
     private GuardCtrl() { }
 
-    /** 启动控制口监听（guest 内 0.0.0.0:18090；失败不影响桥主流程）。 */
+    /** 启动控制口监听（guest 内 0.0.0.0:&lt;port&gt;；失败不影响桥主流程）。 */
     public static void start() {
+        final int listenPort = port;
         Thread t = new Thread(() -> {
-            try (ServerSocket ss = new ServerSocket(18090, 64, InetAddress.getByName("0.0.0.0"))) {
-                System.err.println("[guardctrl] 18090 就绪（GLOAD + 资源服务）");
+            try (ServerSocket ss = new ServerSocket(listenPort, 64, InetAddress.getByName("0.0.0.0"))) {
+                System.err.println("[guardctrl] " + listenPort + " 就绪（GLOAD + 资源服务）");
                 while (true) {
                     Socket s = ss.accept();
                     handle(s);

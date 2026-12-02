@@ -90,16 +90,28 @@ WinUI 侧的应对（已实现，保证功能不受影响）：
 `artifacts/init_deployed.sh` 与 `init-from-initrd.sh` 是**已部署副本**；真正的构建模板是
 `JavaBridge/qemu-src/art/init.tmpl.sh`，而它**还没有多桥逻辑**（只有单桥 `$PORT`）。
 
-要真正修好需要：
+2026-12-03 实际动手试过一轮，把链路和卡点都打通到了「只差一步」：
 
-1. 给 `init.tmpl.sh` 补多桥循环（参考 `artifacts/init-from-initrd.sh` 第 120 行那段监督循环）；
-2. 让每个桥的 `guardctrl` 端口按序号偏移（`$PORT+i` 或独立区间），否则第二个桥起来就 `EADDRINUSE`；
-3. 用 `JavaBridge/qemu-src/tools/x86guest/mk_x86_initrd.sh` 重建 `art_initrd_x64.gz`
-   （需要 Linux/WSL 的 cpio + gzip）；
-4. 重新打包安装包。
+**已完成的部分（代码已提交，向后兼容）**
+- `GuardCtrl` 端口可配置（`setPort()`，默认仍是 18090）；
+- `GuestMain` 读环境变量 `CATCLAW_GUARD_PORT`（缺省 18090，行为不变）；
+- guest `/init` 给每个桥注入 `CATCLAW_GUARD_PORT=$((18090 + i))`；
+- `JavaBridge/qemu-src/tools/repack_x86_initrd.sh`：只替换 initrd 里的 `/init` 与 `/gb.dex`
+  （避免跑几十 GB 的 `mk_x86_initrd.sh`），带备份与抽验；
+- `JavaBridge/qemu-src/tools/patch_gb_dex_bridge_only.py`：尝试不依赖 TVBox apk 重建 gb.dex。
 
-这条链路动的是 runtime 镜像，不属于「WinUI 端功能移植」的范围，因此本期只做了
-WinUI 侧的调度与回退，把缺陷位置和修复步骤记录在这里。
+**卡点：gb.dex 无法只替换少数类**
+`gb.dex` 里有大量 d8 脱糖**合成**的类（`$$ExternalSyntheticLambda*`、`-IA` 等），
+bridge.jar 里没有对应 `.class` 文件 —— 它们只能由 d8 整体重打生成。
+而完整重建 `build_gb_dex.py` 需要 TVBox apk（本机没有，路径 `D:\Code\sourceCode-***`）。
+
+实测「只带 bridge/* + 旧类」重打出来的 gb.dex（344KB / 251 类）会让 guest 桥起不来：
+`UnsatisfiedLinkError: dlopen failed: ... is for EM_AARCH64 instead of EM_X86_64`
+（`DexNative` 的 so 解析走偏）。已回滚，功能未受影响。
+
+**下一期的正确做法**：拿到 TVBox apk 后跑
+`JavaBridge/qemu-src/tools/build_gb_dex.py`（完整重建）→
+`repack_x86_initrd.sh`（换 init + gb.dex）→ 重打包。init 与 Java 侧的改动已经就位，不用再改。
 
 ## 3. 数据流（首页 / 分类 / 搜索）
 

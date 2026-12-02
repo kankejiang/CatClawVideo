@@ -22,6 +22,21 @@ public final class GuestMain {
 
     public static void main(String[] args) throws Exception {
         int port = args.length > 0 ? Integer.parseInt(args[0].trim()) : 18581;
+        // ── 多桥：给每个桥分配独立的 Guard 控制口 ──────────────────────────
+        // 每个桥进程都会 Server.main → GuardCtrl.start() 绑 18090，
+        // 第二个桥立刻 EADDRINUSE 退出 —— 表现为「宿主起了 3 条桥只有主桥能用」。
+        // guest /init 里 BP = PORT + i（i=0 是主桥），所以起始端口 = 桥端口 - i；
+        // 但 GuestMain 只拿到 BP，拿不到 i。让 init 直接传环境变量最稳。
+        int guardPort = 18090;
+        String envGuard = System.getenv("CATCLAW_GUARD_PORT");
+        if (envGuard != null && !envGuard.trim().isEmpty()) {
+            try {
+                guardPort = Integer.parseInt(envGuard.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        GuardCtrl.setPort(guardPort);
+        System.err.println("[guest] guardctrl 端口 = " + guardPort + "（桥端口 " + port + "）");
         String dataDir = System.getenv("CATCLAW_DATA");
         System.setProperty("data.dir", dataDir != null && !dataDir.isEmpty() ? dataDir : "/data/catclaw");
         new File(System.getProperty("data.dir")).mkdirs();
