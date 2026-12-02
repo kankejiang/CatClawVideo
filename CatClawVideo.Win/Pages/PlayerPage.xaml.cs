@@ -244,6 +244,12 @@ public sealed partial class PlayerPage : Page
             {
                 _ = EnableDanmakuAsync();
             }
+            // 直播：用 mpv 的 osd 叠一层「频道 · 分辨率 · 码率」。
+            // 不走 XAML —— mpv 是置顶子 HWND，XAML 覆盖层会被压住。
+            if (_request.IsLive)
+            {
+                _ = ShowLiveOsdAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -357,6 +363,70 @@ public sealed partial class PlayerPage : Page
             PlayerEp.Text = string.IsNullOrWhiteSpace(_request.LiveChannelName)
                 ? "直播"
                 : _request.LiveChannelName;
+        }
+    }
+
+    /// <summary>
+    /// 直播信息叠层：频道名 + 分辨率 + 码率，用 mpv 的 <c>show-text</c>（OSD）。
+    /// <para>为什么不用 XAML 叠层：mpv 渲染在置顶子 HWND 上，XAML 会被压在下面。</para>
+    /// <para>进台先弹一次，之后每 30 秒再弹一次（直播没有进度条，用户需要确认当前台与画质）。</para>
+    /// </summary>
+    private async Task ShowLiveOsdAsync()
+    {
+        if (!_coreReady || !_request.IsLive)
+        {
+            return;
+        }
+        try
+        {
+            // 等首帧信息就绪（state 里才有分辨率/码率）
+            await Task.Delay(3000);
+            for (var i = 0; i < 3 && _coreReady && _request.IsLive; i++)
+            {
+                PlayerStateDto state;
+                try
+                {
+                    state = await AppServices.Core.CallAsync<PlayerStateDto>("player.state");
+                }
+                catch
+                {
+                    return;
+                }
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(_request.LiveChannelName))
+                {
+                    parts.Add(_request.LiveChannelName);
+                }
+                if (!string.IsNullOrWhiteSpace(_request.LiveGroup))
+                {
+                    parts.Add(_request.LiveGroup);
+                }
+                if (!string.IsNullOrWhiteSpace(state.Resolution))
+                {
+                    parts.Add(state.Resolution);
+                }
+                if (!string.IsNullOrWhiteSpace(state.VideoFormat))
+                {
+                    parts.Add(state.VideoFormat.ToUpperInvariant());
+                }
+                if (state.Bitrate > 0)
+                {
+                    parts.Add(state.BitrateText);
+                }
+                if (parts.Count > 0)
+                {
+                    await AppServices.Core.CallAsync("player.osd", new JsonObject
+                    {
+                        ["text"] = string.Join(" · ", parts),
+                        ["durationMs"] = 4000,
+                    });
+                }
+                await Task.Delay(30000);
+            }
+        }
+        catch
+        {
+            // OSD 只是锦上添花，失败不影响播放
         }
     }
 
@@ -482,12 +552,27 @@ public sealed partial class PlayerPage : Page
             // 直播没有时间轴，看门狗不能杀播放；但如果 15 秒还没出画面，至少提示一次「源可能失效」。
             if (_request.IsLive)
             {
-                if (state.Width > 0)
+                // 判据不能只看 dwidth：直播流的 dwidth 要等解码器初始化完才有值，
+                // 而 15 秒时可能刚好还没到（实测画面已出但提示仍弹出）。
+                // 有分辨率、有视频格式或有时长/码率任一即认为「出画面了」。
+                var hasPicture = state.Width > 0 || state.Height > 0 ||
+                                 !string.IsNullOrWhiteSpace(state.VideoFormat) ||
+                                 state.Bitrate > 0;
+                if (hasPicture)
                 {
                     _liveFrameSeen = true;
+                    // 之前误报过就把提示撤掉
+                    if (_liveNoFrameHinted)
+                    {
+                        _liveNoFrameHinted = false;
+                        PlayerSub.Text = string.IsNullOrWhiteSpace(_request.LiveGroup)
+                            ? _request.LiveChannelName
+                            : $"{_request.LiveGroup} · {_request.LiveChannelName}";
+                        App.MainWindow?.SetStatus("LIVE · PLAYING");
+                    }
                 }
                 else if (!_liveFrameSeen && !_liveNoFrameHinted &&
-                         (DateTime.Now - _startedAt).TotalSeconds > 15)
+                         (DateTime.Now - _startedAt).TotalSeconds > 20)
                 {
                     _liveNoFrameHinted = true;
                     App.MainWindow?.ShowStatus("直播流暂无画面 · 可能是源失效，可换线或换频道");
