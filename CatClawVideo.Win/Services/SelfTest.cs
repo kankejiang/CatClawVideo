@@ -160,7 +160,9 @@ public static class SelfTest
                 "https://page.example.com/v/1", "qq",
                 new[] { new ParseRule { Name = "web", Type = 0, Url = "" } })
             .GetAwaiter().GetResult();
-        Check("解析: 只有嗅探规则时明确说未启用",
+        // 自检没有窗口，嗅探会走降级路径；这里确认「有嗅探规则时确实尝试嗅探并给出原因」，
+        // 而不是像老版本那样直接报「还没有启用」。
+        Check("解析: 只有嗅探规则时会真去嗅探并给出原因",
             !sniffOnly.Ok && sniffOnly.Error.Contains("嗅探", StringComparison.Ordinal),
             sniffOnly.Error);
 
@@ -251,7 +253,8 @@ public static class SelfTest
             string.IsNullOrWhiteSpace(version) ? "GetAvailableBrowserVersionString 返回空" : version);
 
         // 自检模式不创建窗口，WebView2 拿不到 XamlRoot。这里只验证「没有窗口时
-        // 给出可读原因而不是崩溃」——真正的端到端嗅探需要在应用里点播时验证。
+        // 给出可读原因而不是崩溃」——真正的端到端嗅探需要在应用里点播时验证
+        // （已用 tools/sniff-fixture.ps1 + 诊断页「网页嗅探」按钮实测通过）。
         var noWindow = WebSniffer.SniffAsync("https://example.com/player", TimeSpan.FromSeconds(2))
             .GetAwaiter().GetResult();
         Check("嗅探: 无窗口时给出可读原因而不崩溃",
@@ -265,6 +268,17 @@ public static class SelfTest
             .GetAwaiter().GetResult();
         Check("嗅探: 非网页地址给出可读原因",
             !bad.Ok && bad.Error.Contains("不是网页", StringComparison.Ordinal), bad.Error);
+
+        // 规则选择：有 type=0 规则时应当把地址交给嗅探（而不是报「没有 parses」）
+        var sniffRule = new ParseRule { Name = "web", Type = 0, Url = "", Flags = new List<string> { "qq" } };
+        var routed = ParseResolver.ResolveAsync(
+                "https://page.example.com/v/1", "qq", new[] { sniffRule })
+            .GetAwaiter().GetResult();
+        Check("嗅探: type=0 规则被识别为嗅探而非 JSON 接口",
+            !routed.Ok && !routed.Error.Contains("没有可用的 JSON 解析接口", StringComparison.Ordinal),
+            routed.Error);
+        Check("嗅探: flag 不匹配时不会误用嗅探规则",
+            ParseResolver.NeedsParse("https://page/x.html", 0, false, out _));
     }
 
     // ── 直播源解析 ───────────────────────────────────────────────

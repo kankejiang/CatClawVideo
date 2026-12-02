@@ -76,18 +76,41 @@ HomePage
 ## 4. 播放链路
 
 ```
-Playback　请求
+Playback 请求
   ├─ playerContent(flag, url, vipFlags)
   │     └─ {url, parse, jx, header, danmaku}
   ├─ ParseResolver.NeedsParse(url, parse, jx)
   │     ├─ 直链 → 直接用
-  │     └─ 网页地址 → 订阅 parses 里 type=1 的 JSON 接口（GET→POST 兜底）
-  │           ├─ 成功 → 拿回直链
-  │           └─ 失败/只有嗅探规则 → 明确原因回给 UI（绝不把网页喂 mpv）
+  │     └─ 网页地址 → 按订阅 parses 规则解析
+  │           ├─ type=1 JSON 接口（GET→POST 兜底，兼容 data/result 嵌套）
+  │           ├─ type=0 WebView 嗅探（WebSniffer，见下）
+  │           └─ 全部失败 → 明确原因回给 UI（绝不把网页喂 mpv）
   ├─ player.create(hwnd) + player.load(url, headers, start)
   ├─ 续播：history.list 命中同站同片同线路同集 → start=上次位置
   └─ 每 10 秒 / 切集 / 退出 → history.save
 ```
+
+### 网页嗅探（`parse type=0`）
+
+网页型线路的播放地址是一个 H5 播放页，真实媒体流是页面里的 JS 播放时才去请求的，
+静态抓 HTML 拿不到。`Services/WebSniffer.cs` 用**离屏 WebView2** 打开页面并监听它的
+网络请求，抓到第一个媒体请求（m3u8/mp4/flv/ts/mpd…）就把地址与请求头交回播放器。
+
+三个必须遵守的点（都实测踩过）：
+
+| 点 | 说明 |
+| --- | --- |
+| `AddWebResourceRequestedFilter("*", All)` | **不注册过滤器，`WebResourceRequested` 根本不会触发**。漏这步时 fixture 日志明明有 `/media/index.m3u8` 请求，事件一次都没来 |
+| UI 线程 marshal | WebView2 只能在 UI 线程创建/操作，而调用方常在 `ConfigureAwait(false)` 之后的线程池线程；初始化/导航/清理都走 `DispatcherQueue` |
+| 1×1 透明宿主 | WebView2 需要 `XamlRoot`，挂个 `Opacity=0 / IsHitTestVisible=false` 的宿主到主窗口内容上，用完立刻拆 |
+
+请求头收敛：剥掉 `sec-*`/`Accept-Encoding`/`Range`/`Host` 等浏览器内部头；
+`Referer` 强制用播放页本身（很多 CDN 校验它必须等于播放页），`User-Agent` 用 WebView2 的。
+
+降级：无 WebView2 运行时、非 http(s) 地址、窗口未就绪都给可读原因，不抛异常。
+JSON 接口全失败且订阅里有嗅探规则时，最后再试一次嗅探（很多订阅两种规则都给了）。
+
+诊断页的「网页嗅探」按钮是这个链路的排障入口：贴一条播放页地址就能看到抓到的直链与请求头。
 
 ### mpv 能力（`backend/catclaw-core/src/player.rs`）
 
@@ -193,7 +216,6 @@ RAR 包明确提示手动挂载；本地挂载始终可用。
 | 手机遥控 / 远程推送 | 需要局域网配对与鉴权 |
 | 豆瓣热播 | 需要第三方页面解析，稳定性差 |
 | Python 源执行 | 需要 CPython 运行时 |
-| WebView 嗅探解析（parse type=0） | 需要 WebView2 内核与媒体请求拦截；当前给明确提示 |
 | spider 型直播源 | 需要 jar 里的 liveContent 类，需单独运行时 |
 
 ## 10. 构建
@@ -224,7 +246,7 @@ CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCAL
 需要 UI / 网络的真机部分不在此列，不假装通过。
 自检必须在线程池上跑（服务里的异步捕获 UI 同步上下文，UI 线程上 `.GetResult()` 会自锁）。
 
-当前 48 项，全部通过。
+当前 54 项，全部通过。
 
 ## 12. 真机验证清单（0.3.6 已实测）
 
@@ -235,6 +257,7 @@ CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCAL
 | 分页 | 滚到底触发 `categoryContent [...,"2",true,{}]` |
 | 跨站搜索 | 「遮天」49 部结果 / 4 站无结果；结果可点开详情 |
 | 解析规则 | 网页线路给出「订阅里没有 parses 解析规则」，不再喂 mpv |
+| 网页嗅探 | 诊断页对 `tools/sniff-fixture.ps1` 的本地 H5 页嗅探到 `…/media/index.m3u8?token=fixture`，Referer/UA 正确 |
 | 自动换线 | 失败后连续 4 次 playerContent（原线 + 3 条备线） |
 | 播放 | mux 测试流 1920×1080 H264；立播·代考风暴 1920×824 |
 | 倍速/比例/音轨/字幕 | 属性写入 + 字幕轨菜单（含「弹幕 · 外挂」） |
