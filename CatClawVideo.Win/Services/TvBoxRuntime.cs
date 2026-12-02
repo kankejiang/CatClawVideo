@@ -782,6 +782,45 @@ public sealed class TvBoxRuntime : IDisposable
     public int BridgeChannelCount => _channels.Count(c => c.Ready);
 
     /// <summary>通道占用摘要（诊断用）：ch0=3 条站点，ch1=2 条…</summary>
+    /// <summary>
+    /// 逐条通道做一次真实 ping，返回「几条能用 / 共几条」。
+    /// <para>为什么要真实探测：<c>Ready</c> 只反映 TCP 连接还开着，
+    /// 但 guest 侧的桥进程可能因为 guardctrl 端口冲突而根本没起来 —— 连接在、
+    /// 服务不在。诊断页需要区分「连上」和「能用」。</para>
+    /// </summary>
+    public async Task<(int Alive, int Total)> ProbeChannelsAsync()
+    {
+        List<BridgeChannel> copy;
+        lock (_channelBindingLock)
+        {
+            copy = _channels.ToList();
+        }
+        if (copy.Count == 0)
+        {
+            return (0, 0);
+        }
+        var alive = 0;
+        foreach (var ch in copy)
+        {
+            try
+            {
+                var payload = new JsonObject { ["op"] = "ping" };
+                // 超时给短一点：诊断页要等这个结果，3 条通道各 2s 封顶也就 6s
+                var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(2))
+                    .ConfigureAwait(false);
+                if (reply.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
+                {
+                    alive++;
+                }
+            }
+            catch
+            {
+                // 单条通道探测失败不影响其它通道
+            }
+        }
+        return (alive, copy.Count);
+    }
+
     public string BridgeChannelSummary()
     {
         if (_channels.Count == 0)

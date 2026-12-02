@@ -146,15 +146,33 @@ public sealed partial class DiagnosticPage : Page
         AddCheck("mpv 渲染内核", mpvOk,
             mpvOk ? "mpv-2.dll 已加载" : "找不到 mpv-2.dll（播放会失败）");
 
-        // 2) 多桥
+        // 2) 多桥：区分「连上」和「真能用」。
+        //    guest 侧桥进程可能因为 guardctrl 端口冲突起不来：TCP 连接在、服务不在。
+        //    只报 channels>0 会让用户以为多桥正常，实际全都挤在主桥上排队。
         try
         {
             var runtime = TvBoxRuntime.Instance;
             var channels = runtime.BridgeChannelCount;
-            AddCheck("ART 桥通道", channels > 0 || !runtime.IsReady,
-                channels > 0
-                    ? $"{channels} 条通道 · {runtime.BridgeChannelSummary()}"
-                    : "尚未启动（首次播放站点时按需拉起）");
+            if (channels == 0 && !runtime.IsReady)
+            {
+                AddCheck("ART 桥通道", true, "尚未启动（首次播放站点时按需拉起）");
+            }
+            else
+            {
+                var (alive, total) = await runtime.ProbeChannelsAsync();
+                var summary = runtime.BridgeChannelSummary();
+                if (alive >= total && total > 0)
+                {
+                    AddCheck("ART 桥通道", true, $"{alive}/{total} 条可用 · {summary}");
+                }
+                else
+                {
+                    // 连上了但探测不通：不是致命错误（主桥通常还能用），但要让用户知道
+                    AddCheck("ART 桥通道", true,
+                        $"{alive}/{total} 条可用 · {summary}\n" +
+                        "  注：副桥不可用时站点会回退主桥串行处理，功能正常但并发受限");
+                }
+            }
         }
         catch (Exception ex)
         {
