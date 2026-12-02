@@ -34,6 +34,7 @@ public static class SelfTest
         {
             TestParseResolver();
             TestParseResolverHttp();
+            TestParseResolverEndToEnd();
             TestWebSniffer();
             TestLiveParsers();
             TestEpgParser();
@@ -180,6 +181,110 @@ public static class SelfTest
         }
         catch
         {
+        }
+    }
+
+    /// <summary>
+    /// 网页型线路的**完整链路**：网页地址 → NeedsParse 判定 → 规则匹配 → 解析接口 → 直链。
+    /// <para>上面那条测试只验「接口响应能被解析」；这条从「playerContent 给的是网页」开始，
+    /// 把 NeedsParse 的判定和 ResolveAsync 串起来跑，才是订阅里 parses 的真实使用路径。</para>
+    /// </summary>
+    private static void TestParseResolverEndToEnd()
+    {
+        var port = FreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        try
+        {
+            listener.Start();
+        }
+        catch (Exception ex)
+        {
+            Check("解析链路: fixture 启动", false, ex.Message);
+            return;
+        }
+
+        var directUrl = $"http://127.0.0.1:{port}/media/index.m3u8";
+        var parseHits = 0;
+        var server = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    return;
+                }
+                var raw = ctx.Request.RawUrl ?? "";
+                string body;
+                if (raw.StartsWith("/jx", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref parseHits);
+                    // 真实解析接口的形状：{data:{url}}，并且只认「带 url 参数」的调用
+                    var hasUrlParam = raw.Contains("url=", StringComparison.Ordinal);
+                    body = hasUrlParam
+                        ? $"{{\"code\":200,\"data\":{{\"url\":\"{directUrl}\"}}}}"
+                        : "{\"code\":400,\"msg\":\"missing url\"}";
+                }
+                else if (raw.StartsWith("/media", StringComparison.Ordinal))
+                {
+                    body = "#EXTM3U\n#EXT-X-ENDLIST\n";
+                }
+                else
+                {
+                    body = "<!doctype html><html><body>h5</body></html>";
+                }
+                var bytes = Encoding.UTF8.GetBytes(body);
+                ctx.Response.ContentType = body.StartsWith("<", StringComparison.Ordinal)
+                    ? "text/html; charset=utf-8"
+                    : body.StartsWith("#EXTM3U", StringComparison.Ordinal)
+                        ? "application/vnd.apple.mpegurl"
+                        : "application/json; charset=utf-8";
+                ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            var pageUrl = $"http://127.0.0.1:{port}/h5/player?vid=1";
+            var rules = new[]
+            {
+                new ParseRule
+                {
+                    Name = "jx-fixture",
+                    Type = 1,
+                    Url = $"http://127.0.0.1:{port}/jx/parse",
+                    Flags = new List<string> { "qq" },
+                },
+            };
+
+            // ① 判定：网页地址必须被识别为「需要解析」
+            var need = ParseResolver.NeedsParse(pageUrl, 0, false, out var reason);
+            Check("解析链路: 网页地址被判为需要解析", need && reason.Length > 0, reason);
+
+            // ② 直链不能被误判成需要解析（否则每次播放都多打一次解析接口）
+            Check("解析链路: 直链不触发解析",
+                !ParseResolver.NeedsParse(directUrl, 0, false, out _), directUrl);
+
+            // ③ 完整解析：网页 → 接口 → 直链
+            var outcome = ParseResolver.ResolveAsync(pageUrl, "qq", rules)
+                .GetAwaiter().GetResult();
+            Check("解析链路: 网页地址解析出可播直链",
+                outcome.Ok && outcome.Url == directUrl,
+                outcome.Ok ? outcome.Url : outcome.Error);
+            Check("解析链路: 解析结果本身是可播媒体",
+                outcome.Ok && ParseResolver.LooksLikeDirectMedia(outcome.Url), outcome.Url);
+            Check("解析链路: 解析接口真的被调用", parseHits > 0, $"命中 {parseHits} 次");
+        }
+        finally
+        {
+            try { listener.Stop(); } catch { }
+            try { server.Wait(TimeSpan.FromSeconds(2)); } catch { }
         }
     }
 
