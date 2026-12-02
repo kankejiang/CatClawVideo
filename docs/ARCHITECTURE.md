@@ -113,6 +113,31 @@ bridge.jar 里没有对应 `.class` 文件 —— 它们只能由 d8 整体重�
 `JavaBridge/qemu-src/tools/build_gb_dex.py`（完整重建）→
 `repack_x86_initrd.sh`（换 init + gb.dex）→ 重打包。init 与 Java 侧的改动已经就位，不用再改。
 
+#### 2026-12-03 追加：已修掉一个真 bug（宿主桥抢端口）
+
+排查中发现 `guardctrl` 的 `EADDRINUSE` 有两个来源，其中一个是**宿主侧**：
+
+宿主 JRE 桥（`bridge.Server`）会无条件执行 `GuardCtrl.start()`，把**宿主机的 18090**
+绑走。而 guest 里的桥也要绑 18090（不同网络命名空间，但 slirp 让它们看起来同源），
+于是 guest 的主桥拿不到端口。
+
+`Server.java` 的注释本来就写着「仅 spider guest 用」「桌面直跑模式该端口被占用时
+静默失败不影响主流程」—— 说明宿主桥根本不需要它。修法是加环境判别：
+
+```java
+if (Art.onArt()) {            // 只有真 ART guest 才启动
+    try { bridge.GuardCtrl.start(); } catch (Throwable ig) { }
+}
+```
+
+实测确认：宿主桥进程仍在（Guard 解密走本地 Java 实现，功能正常），
+但启动后 **18090 变为空闲**，不再和 guest 抢。
+
+另一半（guest 内部 3 个桥互相抢）仍未解决 —— 那部分要靠上面说的 gb.dex 完整重建。
+日志统计能看出这是重启竞态：`[guardctrl] 18090 就绪` 成功 20 次、
+`EADDRINUSE` 200 次。为此 `GuardCtrl.start()` 也加了 `setReuseAddress(true)` +
+5 次指数退避重试（对宿主与 guest 都生效，等 gb.dex 重建后即可用上）。
+
 ## 3. 数据流（首页 / 分类 / 搜索）
 
 ```

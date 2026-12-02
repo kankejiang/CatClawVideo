@@ -63,10 +63,36 @@ public final class GuardCtrl {
     public static void start() {
         final int listenPort = port;
         Thread t = new Thread(() -> {
-            try (ServerSocket ss = new ServerSocket(listenPort, 64, InetAddress.getByName("0.0.0.0"))) {
+            // 端口冲突时重试几次再放弃：桥进程被监督器重启时，上一个进程的 socket
+            // 可能还在 TIME_WAIT / 尚未释放（实测 [guardctrl] 就绪成功 20 次、
+            // EADDRINUSE 200 次，正是重启竞态）。显式 setReuseAddress + 短重试能大幅减少误报。
+            ServerSocket ss = null;
+            for (int attempt = 0; attempt < 5 && ss == null; attempt++) {
+                try {
+                    ss = new ServerSocket();
+                    ss.setReuseAddress(true);
+                    ss.bind(new java.net.InetSocketAddress(
+                            InetAddress.getByName("0.0.0.0"), listenPort), 64);
+                } catch (Throwable bindErr) {
+                    try { if (ss != null) ss.close(); } catch (Throwable ignored) { }
+                    ss = null;
+                    if (attempt == 4) {
+                        System.err.println("[guardctrl] 退出: " + bindErr);
+                        return;
+                    }
+                    try { Thread.sleep(500L * (attempt + 1)); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+            if (ss == null) {
+                return;
+            }
+            try (ServerSocket listen = ss) {
                 System.err.println("[guardctrl] " + listenPort + " 就绪（GLOAD + 资源服务）");
                 while (true) {
-                    Socket s = ss.accept();
+                    Socket s = listen.accept();
                     handle(s);
                 }
             } catch (Throwable th1) {

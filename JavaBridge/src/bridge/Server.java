@@ -245,9 +245,16 @@ public class Server {
                 for (StackTraceElement f : e.getStackTrace()) System.err.println("    at " + f);
             } catch (Throwable ignored) { }
         });
-        // Guard 资源控制口：guest 内 harness 的 GLOAD 下发与 so/dex 条目服务（仅 spider guest 用）。
-        // 桌面直跑模式该端口被占用时静默失败不影响主流程。
-        try { bridge.GuardCtrl.start(); } catch (Throwable ig) { }
+        // Guard 资源控制口：guest 内 harness 的 GLOAD 下发与 so/dex 条目服务。
+        //
+        // ⚠ 只在 ART guest 里启动。宿主 JRE 桥（bridge.keepStdio 模式）**不需要**它：
+        //   它的 Guard 解密走本地 Java 实现，harness 根本不在那个进程里跑。
+        //   以前无条件启动，宿主桥先占了 18090，guest 里主桥的 guardctrl 再绑同一个号就
+        //   EADDRINUSE 退出 —— 实测日志：[guardctrl] 退出: java.net.BindException: bind failed。
+        //   多桥时更糟：每个桥进程都去抢，副桥全挂。
+        if (Art.onArt()) {
+            try { bridge.GuardCtrl.start(); } catch (Throwable ig) { }
+        }
 
         // 把 AES/*/PKCS7 别名到 PKCS5（标准 JVM 不提供 PKCS7 命名）→ 否则爬虫的接口加解密直接失败。
         // ART 里不装：conscrypt 自带的 BC 原生就认 PKCS7Padding，我们的包装反而会盖掉真实现。
