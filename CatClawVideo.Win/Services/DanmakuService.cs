@@ -11,7 +11,16 @@ namespace CatClawVideo.Win.Services;
 public sealed class DanmakuBuildResult
 {
     public string FilePath { get; init; } = "";
+
+    /// <summary>本分片内的弹幕条数（挂到字幕轨上的实际数量）。</summary>
     public int Count { get; init; }
+
+    /// <summary>全片弹幕条数（跨分片用；未分片时与 Count 相同）。</summary>
+    public int TotalCount { get; init; }
+
+    /// <summary>当前是第几段（0 起）。</summary>
+    public int Chunk { get; init; }
+
     public string Message { get; init; } = "";
     public bool Ok => FilePath.Length > 0 && Count > 0;
 }
@@ -63,21 +72,33 @@ public static class DanmakuService
         return dir;
     }
 
+    /// <summary>分片窗口长度（秒）。长片上整片弹幕可达数万条，一次生成整份 ASS 会让
+    /// 文件很大、mpv 每次 seek 都要重解析整条字幕轨。改成按窗口分片，跨段时重挂。</summary>
+    public const double ChunkSeconds = 600;
+
+    /// <summary>Cue 缓存：下载到的原始弹幕按影片+集缓存在内存，切分片不必重新拉。</summary>
+    private static readonly Dictionary<string, List<DanmakuCue>> CueCache = new(StringComparer.Ordinal);
+    private static readonly object CueCacheGate = new();
+
     /// <summary>
-    /// 拉弹幕并生成 ASS。缓存按「站点 + 影片 + 集」哈希，开关弹幕不重复下载。
+    /// 拉弹幕并生成 ASS（按 <paramref name="positionSeconds"/> 所在分片）。
+    /// 缓存按「站点 + 影片 + 集 + 分片号」，同一段不重复生成。
     /// </summary>
     public static async Task<DanmakuBuildResult> BuildAssForAsync(
         Film film,
         string episodeName,
         double durationSeconds,
         string? danmakuHookUrl,
+        double positionSeconds = 0,
         CancellationToken cancellationToken = default)
     {
         PrefsData prefs = AppPrefs.Current;
         var name = film.Title;
         var episode = string.IsNullOrWhiteSpace(episodeName) ? "正片" : episodeName;
-
-        var assPath = Path.Combine(CacheDir(), $"{Key(film, episode)}.ass");
+        var key = Key(film, episode);
+        // 分片号：0,1,2…
+        var chunk = Math.Max(0, (int)Math.Floor(positionSeconds / ChunkSeconds));
+        var assPath = Path.Combine(CacheDir(), $"{key}-c{chunk}.ass");
         if (File.Exists(assPath))
         {
             var cached = ReadCachedAss(assPath);
@@ -88,57 +109,81 @@ public static class DanmakuService
                 {
                     FilePath = assPath,
                     Count = cached.Count,
-                    Message = $"弹幕已就绪（缓存 {cached.Count} 条）",
+                    Chunk = chunk,
+                    Message = $"弹幕已就绪（缓存 {cached.Count} 条 · 第 {chunk + 1} 段）",
                 };
             }
         }
 
-        List<DanmakuCue> cues = new();
+        // 原始 cue 只在第一次拉取时下载，后续分片直接用内存缓存
+        List<DanmakuCue>? cues;
         var errors = new List<string>();
-
-        // ① playerContent 的 danmaku 钩子：Guard 系源用它触发网盘配置，也可能直出弹幕文件。
-        if (!string.IsNullOrWhiteSpace(danmakuHookUrl))
+        lock (CueCacheGate)
         {
-            cues = await TryFetchAsync(danmakuHookUrl!, errors, cancellationToken).ConfigureAwait(false);
+            CueCache.TryGetValue(key, out cues);
         }
-
-        // ② 自定义 / 订阅 / 内置接口
-        if (cues.Count == 0)
+        if (cues is null || cues.Count == 0)
         {
-            var template = !string.IsNullOrWhiteSpace(prefs.DanmakuApi) ? prefs.DanmakuApi : "";
-            var subscription = TvBoxConfigService.CurrentDanmakuTemplate;
-            var api = !string.IsNullOrWhiteSpace(template)
-                ? template
-                : !string.IsNullOrWhiteSpace(subscription) && !IsLocalAddress(subscription)
-                    ? subscription
-                    : BuiltinApi;
-            cues = await SearchApiAsync(api, name, episode, errors, cancellationToken).ConfigureAwait(false);
-            if (cues.Count == 0 && !SameApi(api, BuiltinApi))
+            cues = new List<DanmakuCue>();
+
+            // ① playerContent 的 danmaku 钩子：Guard 系源用它触发网盘配置，也可能直出弹幕文件。
+            if (!string.IsNullOrWhiteSpace(danmakuHookUrl))
             {
-                cues = await SearchApiAsync(BuiltinApi, name, episode, errors, cancellationToken)
-                    .ConfigureAwait(false);
+                cues = await TryFetchAsync(danmakuHookUrl!, errors, cancellationToken).ConfigureAwait(false);
+            }
+
+            // ② 自定义 / 订阅 / 内置接口
+            if (cues.Count == 0)
+            {
+                var template = !string.IsNullOrWhiteSpace(prefs.DanmakuApi) ? prefs.DanmakuApi : "";
+                var subscription = TvBoxConfigService.CurrentDanmakuTemplate;
+                var api = !string.IsNullOrWhiteSpace(template)
+                    ? template
+                    : !string.IsNullOrWhiteSpace(subscription) && !IsLocalAddress(subscription)
+                        ? subscription
+                        : BuiltinApi;
+                cues = await SearchApiAsync(api, name, episode, errors, cancellationToken).ConfigureAwait(false);
+                if (cues.Count == 0 && !SameApi(api, BuiltinApi))
+                {
+                    cues = await SearchApiAsync(BuiltinApi, name, episode, errors, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            if (cues.Count == 0)
+            {
+                return new DanmakuBuildResult
+                {
+                    Message = errors.Count > 0
+                        ? "没有取到弹幕：" + string.Join("；", errors.Take(2))
+                        : $"没有找到《{name}》{episode} 的弹幕",
+                };
+            }
+
+            lock (CueCacheGate)
+            {
+                // 只留最近 4 部的 cue，避免长时间使用后内存无限涨
+                if (CueCache.Count > 4)
+                {
+                    CueCache.Clear();
+                }
+                CueCache[key] = cues;
             }
         }
 
-        if (cues.Count == 0)
-        {
-            return new DanmakuBuildResult
-            {
-                Message = errors.Count > 0
-                    ? "没有取到弹幕：" + string.Join("；", errors.Take(2))
-                    : $"没有找到《{name}》{episode} 的弹幕",
-            };
-        }
-
-        var ass = BuildAss(cues, durationSeconds, prefs);
+        var from = chunk * ChunkSeconds;
+        var ass = BuildAss(cues, durationSeconds, prefs, from, ChunkSeconds);
         await File.WriteAllTextAsync(assPath, ass, new UTF8Encoding(false), cancellationToken)
             .ConfigureAwait(false);
         LastTrackPath = assPath;
+        var inChunk = ass.Split('\n').Count(l => l.StartsWith("Dialogue:", StringComparison.Ordinal));
         return new DanmakuBuildResult
         {
             FilePath = assPath,
-            Count = cues.Count,
-            Message = $"弹幕已生成（{cues.Count} 条）",
+            Count = inChunk,
+            TotalCount = cues.Count,
+            Chunk = chunk,
+            Message = $"弹幕已生成（本段 {inChunk} 条 · 全片 {cues.Count} 条 · 第 {chunk + 1} 段）",
         };
     }
 
@@ -684,9 +729,23 @@ public static class DanmakuService
     private const int PlayResX = 1920;
     private const int PlayResY = 1080;
 
-    /// <summary>把弹幕生成 ASS：滚动 / 顶部 / 底部三种模式 + 简单避让轨道。</summary>
-    internal static string BuildAss(List<DanmakuCue> cues, double durationSeconds, PrefsData prefs)
+    /// <summary>
+    /// 把弹幕生成 ASS：滚动 / 顶部 / 底部三种模式 + 简单避让轨道。
+    /// </summary>
+    /// <param name="cues">全部弹幕</param>
+    /// <param name="durationSeconds">片长（用于丢掉明显越界的 cue）</param>
+    /// <param name="prefs">弹幕样式偏好</param>
+    /// <param name="windowStart">只生成 [windowStart, windowEnd] 内的 cue；null=不限（见 fromSeconds）</param>
+    /// <param name="fromSeconds">从第几秒开始生成（分片用）</param>
+    /// <param name="spanSeconds">生成多长时间（分片用）</param>
+    internal static string BuildAss(
+        List<DanmakuCue> cues, double durationSeconds, PrefsData prefs,
+        double fromSeconds = 0, double spanSeconds = 0)
     {
+        // 分片：长片上一部剧的弹幕动辄上万条，一次性生成整份 ASS 会让文件很大、
+        // mpv 每次 seek 都要重解析整条字幕轨。这里只生成「当前播放位置之后一段」，
+        // 由调用方在跨段时重新挂载（见 DanmakuService.MaxCues 的注释）。
+        var windowEnd = spanSeconds > 0 ? fromSeconds + spanSeconds : double.MaxValue;
         var fontName = "Microsoft YaHei";
         var fontSize = Math.Clamp(prefs.DanmakuFontSize, 16, 96);
         var opacity = Math.Clamp(prefs.DanmakuOpacity, 0.2, 1.0);
@@ -697,8 +756,10 @@ public static class DanmakuService
         var usable = (int)(PlayResY * area) - 24;
         var laneCount = Math.Max(3, usable / lineHeight);
         var alpha = (int)Math.Round((1.0 - opacity) * 255);
+        // 分片时时间轴要归零（ASS 的 Start 是相对字幕轨起点的）
+        var timeBase = spanSeconds > 0 ? fromSeconds : 0;
 
-        var sb = new StringBuilder(cues.Count * 96);
+        var sb = new StringBuilder(Math.Min(cues.Count, 4096) * 96);
         sb.AppendLine("[Script Info]");
         sb.AppendLine("ScriptType: v4.00+");
         sb.AppendLine($"PlayResX: {PlayResX}");
@@ -719,9 +780,16 @@ public static class DanmakuService
 
         var lanes = new double[laneCount];
         var emitted = 0;
+        // 分片窗口：只保留 [fromSeconds, windowEnd] 内的 cue。
+        // 交叉段要多留一点（滚动弹幕可能从上段跨进来），故起点放宽 1 个滚动时长。
+        var windowBegin = spanSeconds > 0 ? Math.Max(0, fromSeconds - scrollSeconds) : 0;
         foreach (var cue in cues)
         {
             if (cue.Time < 0 || (durationSeconds > 0 && cue.Time > durationSeconds + 60))
+            {
+                continue;
+            }
+            if (cue.Time < windowBegin || cue.Time > windowEnd)
             {
                 continue;
             }
@@ -768,8 +836,8 @@ public static class DanmakuService
             }
 
             sb.Append("Dialogue: 0,")
-                .Append(AssTime(cue.Time)).Append(',')
-                .Append(AssTime(endTime)).Append(",DM,,0,0,0,,")
+                .Append(AssTime(cue.Time - timeBase)).Append(',')
+                .Append(AssTime(endTime - timeBase)).Append(",DM,,0,0,0,,")
                 .Append(tag)
                 .Append(text)
                 .AppendLine();

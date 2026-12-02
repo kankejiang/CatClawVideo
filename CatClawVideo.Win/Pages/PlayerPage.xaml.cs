@@ -535,6 +535,8 @@ public sealed partial class PlayerPage : Page
             if (!_request.IsLive && _duration > 0)
             {
                 await SaveHistoryAsync(force: false);
+                // 跨过弹幕分片边界就换一段（内部自己有 10 分钟粒度与并发保护）
+                await EnsureDanmakuChunkAsync();
             }
             return;
         }
@@ -1039,11 +1041,13 @@ public sealed partial class PlayerPage : Page
             // 先摘掉上一次挂的弹幕轨，避免反复开关后堆一叠同名轨
             await RemoveDanmakuTrackAsync();
             App.MainWindow?.ShowStatus("正在拉取弹幕…");
+            // 按当前播放位置取分片（长片弹幕上万条，整份 ASS 太大）
             var ass = await DanmakuService.BuildAssForAsync(
                 _request.Film,
                 _request.EpisodeName is { Length: > 0 } ep ? ep : $"第 {_request.Episode} 集",
                 _duration,
-                _info?.DanmakuUrl);
+                _info?.DanmakuUrl,
+                _position);
             if (string.IsNullOrWhiteSpace(ass.FilePath))
             {
                 App.MainWindow?.ShowStatus(ass.Message);
@@ -1052,13 +1056,63 @@ public sealed partial class PlayerPage : Page
                 return;
             }
             await AttachDanmakuTrackAsync(ass.FilePath, ass.Count);
-            App.MainWindow?.ShowStatus($"弹幕已开启（{ass.Count} 条）");
+            _danmakuChunk = ass.Chunk;
+            App.MainWindow?.ShowStatus(ass.TotalCount > ass.Count
+                ? $"弹幕已开启（本段 {ass.Count} / 全片 {ass.TotalCount} 条）"
+                : $"弹幕已开启（{ass.Count} 条）");
         }
         catch (Exception ex)
         {
             App.MainWindow?.ShowStatus("弹幕失败：" + ex.Message);
             _danmakuOn = false;
             SetDanmakuLabel();
+        }
+    }
+
+    /// <summary>当前挂着的弹幕分片号；-1 = 没挂。</summary>
+    private int _danmakuChunk = -1;
+    private bool _danmakuChunkLoading;
+
+    /// <summary>
+    /// 播放位置跨过分片边界时换一段弹幕。
+    /// <para>长片整份 ASS 可达数万行，mpv 每次 seek 都重解析；分片后每段最多 10 分钟。</para>
+    /// </summary>
+    private async Task EnsureDanmakuChunkAsync()
+    {
+        if (!_danmakuOn || !_coreReady || _request.IsLive || _danmakuChunkLoading)
+        {
+            return;
+        }
+        var want = Math.Max(0, (int)Math.Floor(_position / DanmakuService.ChunkSeconds));
+        if (want == _danmakuChunk)
+        {
+            return;
+        }
+        _danmakuChunkLoading = true;
+        try
+        {
+            var ass = await DanmakuService.BuildAssForAsync(
+                _request.Film,
+                _request.EpisodeName is { Length: > 0 } ep ? ep : $"第 {_request.Episode} 集",
+                _duration,
+                _info?.DanmakuUrl,
+                _position);
+            if (string.IsNullOrWhiteSpace(ass.FilePath))
+            {
+                return;
+            }
+            await RemoveDanmakuTrackAsync();
+            await AttachDanmakuTrackAsync(ass.FilePath, ass.Count);
+            _danmakuChunk = ass.Chunk;
+            App.MainWindow?.ShowStatus($"弹幕第 {ass.Chunk + 1} 段（{ass.Count} 条）");
+        }
+        catch
+        {
+            // 分片切换失败不影响播放，下一段再试
+        }
+        finally
+        {
+            _danmakuChunkLoading = false;
         }
     }
 

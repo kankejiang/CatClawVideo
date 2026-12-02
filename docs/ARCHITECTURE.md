@@ -219,6 +219,16 @@ DanmakuService.BuildAssForAsync
 | 没有对白字幕 | 弹幕直接当 `sid` |
 | 关闭弹幕 | 先 `secondary-sid=no`，再 `sub-remove <id>`（不能只用 `sub-visibility=no`，那会把对白字幕一起关掉） |
 
+### 长片分片
+
+一部剧的弹幕可达数万条，整份 ASS 会让文件很大、mpv 每次 seek 都要重解析整条字幕轨。
+按 `DanmakuService.ChunkSeconds = 600` 分片：
+
+- 下载到的原始 cue 缓存在内存（`CueCache`，最多 4 部），切分片**不重新拉接口**；
+- 每个分片生成独立 ASS（`<key>-c<N>.ass`），只含 `[起点-滚动时长, 起点+600s]` 的 cue；
+- ASS 时间轴相对分片起点归零（ASS 的 Start 是相对字幕轨起点的）；
+- 播放器每 tick 检查 `floor(position / 600)`，跨段就摘旧轨挂新轨。
+
 ## 7.1 无公网时的验证办法
 
 弹幕源/EPG 常见被墙或限区域。`tools/danmaku-fixture.ps1` 起一个本地
@@ -278,7 +288,7 @@ CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCAL
 需要 UI / 网络的真机部分不在此列，不假装通过。
 自检必须在线程池上跑（服务里的异步捕获 UI 同步上下文，UI 线程上 `.GetResult()` 会自锁）。
 
-当前 66 项，全部通过。
+当前 71 项，全部通过。
 
 ## 12. 真机验证清单（0.3.6 已实测）
 

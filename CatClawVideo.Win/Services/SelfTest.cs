@@ -487,6 +487,29 @@ public static class SelfTest
             DanmakuService.MakeCuesForTest("1.0,1,25,16777215,0\tbad{tag}\\slash"), 60, prefs);
         Check("ASS: 花括号与反斜杠被转义（不破坏覆盖标签）",
             escaped.Contains("bad（tag）/slash"), escaped.Split('\n').Last());
+
+        // 分片：只生成窗口内的 cue，且时间轴相对窗口起点归零
+        var many = DanmakuService.MakeCuesForTest(string.Join("\n", Enumerable.Range(0, 40)
+            .Select(i => $"{i * 100.0},1,25,16777215,0\tcue-{i}")));
+        var chunk0 = DanmakuService.BuildAss(many, 4000, prefs, fromSeconds: 0, spanSeconds: 600);
+        var chunk1 = DanmakuService.BuildAss(many, 4000, prefs, fromSeconds: 600, spanSeconds: 600);
+        var full = DanmakuService.BuildAss(many, 4000, prefs);
+        var d0 = chunk0.Split('\n').Count(l => l.StartsWith("Dialogue:", StringComparison.Ordinal));
+        var d1 = chunk1.Split('\n').Count(l => l.StartsWith("Dialogue:", StringComparison.Ordinal));
+        var dFull = full.Split('\n').Count(l => l.StartsWith("Dialogue:", StringComparison.Ordinal));
+        Check("ASS 分片: 每段都少于全片", d0 > 0 && d0 < dFull && d1 > 0 && d1 < dFull,
+            $"第1段 {d0} / 第2段 {d1} / 全片 {dFull}");
+        // 分片的意义是「每段内容不同」：第 1 段含 cue-0，第 2 段不含
+        Check("ASS 分片: 第 1 段含开头 cue、第 2 段不含",
+            chunk0.Contains("cue-0") && !chunk1.Contains("cue-0"),
+            $"chunk0 含 cue-0={chunk0.Contains("cue-0")}, chunk1 含 cue-0={chunk1.Contains("cue-0")}");
+        Check("ASS 分片: 第 2 段含中段 cue、第 1 段不含",
+            chunk1.Contains("cue-10") && !chunk0.Contains("cue-10"),
+            $"chunk1 含 cue-10={chunk1.Contains("cue-10")}, chunk0 含 cue-10={chunk0.Contains("cue-10")}");
+        // 第 2 段（从 600s 起）时间轴应归零：cue-10 在 1000s，相对 600s 是 400s = 0:06:40
+        Check("ASS 分片: 第 2 段时间轴相对窗口起点归零",
+            chunk1.Contains("0:06:40"), chunk1.Split('\n').FirstOrDefault(l => l.Contains("cue-10")) ?? "");
+        Check("ASS 分片: 不分片时含全部 cue", dFull == 40, $"全片 {dFull} 条");
     }
 
     // ── 备份打包 ─────────────────────────────────────────────────
