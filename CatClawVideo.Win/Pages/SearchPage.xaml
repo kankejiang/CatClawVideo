@@ -90,6 +90,13 @@
                 </Grid>
             </Border>
 
+            <!-- 逐站结果：每个站点一行 chip（命中数 + 耗时，失败显示原因） -->
+            <ScrollViewer x:Name="SiteReportScroll" Margin="0,10,0,0" Visibility="Collapsed"
+                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                          HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                <StackPanel x:Name="SiteReportPanel" Orientation="Horizontal" Spacing="6" />
+            </ScrollViewer>
+
             <ListView x:Name="ResultList" Margin="0,2,0,0" Padding="0" Background="Transparent"
                       BorderThickness="0" SelectionMode="None" IsItemClickEnabled="True"
                       ItemClick="Result_ItemClick"

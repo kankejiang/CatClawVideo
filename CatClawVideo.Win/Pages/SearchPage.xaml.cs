@@ -18,6 +18,8 @@ public sealed partial class SearchPage : Page
     private CancellationTokenSource? _searchCts;
     private readonly List<Film> _aggregateHits = new();
     private readonly Dictionary<string, string> _siteErrors = new(StringComparer.Ordinal);
+    /// <summary>逐站摘要（命中数 + 耗时），按返回顺序展示。</summary>
+    private readonly List<RealCatalogService.SiteSearchReport> _siteReports = new();
 
     public SearchPage()
     {
@@ -85,7 +87,14 @@ public sealed partial class SearchPage : Page
         _aggregate = true;
         _aggregateHits.Clear();
         _siteErrors.Clear();
+        lock (_siteReports)
+        {
+            _siteReports.Clear();
+        }
+        SiteReportPanel.Children.Clear();
+        SiteReportScroll.Visibility = Visibility.Collapsed;
         RenderAggregate("正在搜索全部站点…");
+        _searchStarted = DateTime.UtcNow;
         try
         {
             await RealCatalogService.SearchAllAsync(
@@ -109,7 +118,19 @@ public sealed partial class SearchPage : Page
                     }
                     DispatcherQueue.TryEnqueue(() => RenderAggregate(null));
                 },
-                token);
+                token,
+                report =>
+                {
+                    lock (_siteReports)
+                    {
+                        _siteReports.Add(report);
+                    }
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        RenderSiteReport(report);
+                        RenderAggregate(null);
+                    });
+                });
         }
         catch (OperationCanceledException)
         {
@@ -143,8 +164,9 @@ public sealed partial class SearchPage : Page
             return;
         }
         var errs = _siteErrors.Count;
+        var seconds = (DateTime.UtcNow - _searchStarted).TotalSeconds;
         SearchCount.Text = finished
-            ? $"{rows.Count} 部结果" + (errs > 0 ? $" · {errs} 站无结果" : "")
+            ? $"{rows.Count} 部结果" + (errs > 0 ? $" · {errs} 站无结果" : "") + $" · {seconds:0.0}s"
             : $"{rows.Count} 部结果 · 搜索中…";
         if (finished && errs > 0)
         {
@@ -158,6 +180,33 @@ public sealed partial class SearchPage : Page
 
     private static string Shorten(string text, int max)
         => text.Length <= max ? text : text[..max] + "…";
+
+    private DateTime _searchStarted;
+
+    /// <summary>逐站 chip：命中的显示条数+耗时，失败的显示原因（悬停可看完整错误）。</summary>
+    private void RenderSiteReport(RealCatalogService.SiteSearchReport report)
+    {
+        SiteReportScroll.Visibility = Visibility.Visible;
+        var ok = report.Ok;
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Application.Current.Resources[
+                ok && report.Count > 0 ? "AccentSoftBrush" : "LineBrush"],
+            Padding = new Thickness(9, 4, 9, 5),
+            Child = new TextBlock
+            {
+                Text = report.Label,
+                FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
+                FontSize = 10,
+                Foreground = (Brush)Application.Current.Resources[
+                    ok ? (report.Count > 0 ? "AccentBrush" : "MutedBrush") : "BadBrush"],
+            },
+        };
+        ToolTipService.SetToolTip(chip,
+            ok ? $"{report.SiteName} · {report.Count} 条 · {report.Seconds:0.00}s" : report.Error);
+        SiteReportPanel.Children.Add(chip);    }
 
     private void ApplySearch()
     {

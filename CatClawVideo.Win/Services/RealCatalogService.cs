@@ -437,6 +437,22 @@ public static class RealCatalogService
         }
     }
 
+    /// <summary>一个站点的聚合搜索结果摘要（逐站展示用）。</summary>
+    public sealed class SiteSearchReport
+    {
+        public string SiteKey { get; init; } = "";
+        public string SiteName { get; init; } = "";
+        public int Count { get; init; }
+        public double Seconds { get; init; }
+        public string? Error { get; init; }
+        public bool Ok => string.IsNullOrEmpty(Error);
+
+        /// <summary>"光影 12 条 · 3.2s" / "小学课堂 失败"。界面直接用。</summary>
+        public string Label => Ok
+            ? $"{SiteName} {Count} 条 · {Seconds:0.0}s"
+            : $"{SiteName} 失败";
+    }
+
     /// <summary>
     /// 聚合搜索：对当前订阅里的全部可搜索站点并发搜索，边出结果边回调。
     /// 与 TVBox 一致——搜索是「所有站一起搜」，不是只搜当前站点。
@@ -445,7 +461,8 @@ public static class RealCatalogService
         string keyword,
         Action<Film> onResult,
         Action<string, string, string?>? onSiteDone = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<SiteSearchReport>? onSiteReport = null)
     {
         if (string.IsNullOrWhiteSpace(keyword))
         {
@@ -460,6 +477,8 @@ public static class RealCatalogService
             .ToList();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
+        // 逐站耗时：从开始搜索算起到该站返回（并发下就是这一站自己的往返时间）
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         await runtime.SearchAllAsync(targets, keyword, (siteKey, ok, result, error) =>
         {
             var site = config.Sites.FirstOrDefault(s =>
@@ -467,7 +486,16 @@ public static class RealCatalogService
             var name = site?.CleanName ?? siteKey;
             if (!ok || string.IsNullOrWhiteSpace(result))
             {
-                onSiteDone?.Invoke(siteKey, name, error);
+                // 区分「真的报错」和「站点正常但没搜到」：前者进错误统计，后者只显示 0 条。
+                var failed = !ok;
+                onSiteDone?.Invoke(siteKey, name, failed ? error ?? "无结果" : null);
+                onSiteReport?.Invoke(new SiteSearchReport
+                {
+                    SiteKey = siteKey,
+                    SiteName = name,
+                    Seconds = stopwatch.Elapsed.TotalSeconds,
+                    Error = failed ? (string.IsNullOrWhiteSpace(error) ? "无结果" : error) : null,
+                });
                 return;
             }
             var doc = ParseObject(result);
@@ -475,6 +503,12 @@ public static class RealCatalogService
                 !doc.TryGetProperty("list", out var list) || list.ValueKind != JsonValueKind.Array)
             {
                 onSiteDone?.Invoke(siteKey, name, null);
+                onSiteReport?.Invoke(new SiteSearchReport
+                {
+                    SiteKey = siteKey,
+                    SiteName = name,
+                    Seconds = stopwatch.Elapsed.TotalSeconds,
+                });
                 return;
             }
             var count = 0;
@@ -492,6 +526,13 @@ public static class RealCatalogService
                 onResult(film);
             }
             onSiteDone?.Invoke(siteKey, name, null);
+            onSiteReport?.Invoke(new SiteSearchReport
+            {
+                SiteKey = siteKey,
+                SiteName = name,
+                Count = count,
+                Seconds = stopwatch.Elapsed.TotalSeconds,
+            });
         }, maxSites: AppPrefs.Current.SearchMaxSites, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
