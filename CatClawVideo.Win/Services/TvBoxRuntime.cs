@@ -497,6 +497,12 @@ public static class TvBoxConfigService
                ?? config.Sites.FirstOrDefault();
     }
 
+    /// <summary>
+    /// 自检用：把一段订阅 JSON 解析成 <see cref="TvBoxConfigDoc"/>，不落盘、不激活。
+    /// 用来验证 parses/filters/lives 这类配置解析，不需要网络与桥。
+    /// </summary>
+    internal static TvBoxConfigDoc ParseForTest(string text, string path) => Parse(text, path);
+
     private static TvBoxConfigDoc Parse(string text, string path)
     {
         // 饭太硬 / 影视仓的部分订阅里带 // 注释和尾逗号，

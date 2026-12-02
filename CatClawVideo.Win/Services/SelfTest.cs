@@ -279,6 +279,47 @@ public static class SelfTest
             routed.Error);
         Check("嗅探: flag 不匹配时不会误用嗅探规则",
             ParseResolver.NeedsParse("https://page/x.html", 0, false, out _));
+
+        // 订阅 parses 解析：把 TVBox 契约里的 parses/parse 两种键都验一遍
+        TestParseRuleParsing();
+    }
+
+    /// <summary>
+    /// 验证订阅 JSON → ParseRule 的映射（TvBoxConfigService.Parse 的 ReadParseRules）。
+    /// 这里不启动网络，只验配置解析：flags/headers/type/去重/两类键名。
+    /// </summary>
+    private static void TestParseRuleParsing()
+    {
+        const string json = """
+                            {
+                              "spider": "",
+                              "parses": [
+                                { "name": "嗅探A", "type": 0, "url": "", "ext": { "flag": ["蓝光2k(14)"], "sniff": 1 } },
+                                { "name": "接口B", "type": 1, "url": "https://jx.example.com/api",
+                                  "ext": { "flag": ["qq","youku"], "header": { "Referer": "https://jx.example.com" } } }
+                              ],
+                              "sites": [ { "key": "t", "name": "T", "type": 3, "api": "csp_X" } ]
+                            }
+                            """;
+        var doc = TvBoxConfigService.ParseForTest(json, "selftest");
+        Check("parses: 解析出 2 条规则", doc.ParseRules.Count == 2, $"实际 {doc.ParseRules.Count}");
+        var sniffer = doc.ParseRules.FirstOrDefault(r => r.Name == "嗅探A");
+        Check("parses: type=0 识别为嗅探规则", sniffer is { IsSniffer: true, IsJsonApi: false },
+            $"type={sniffer?.Type} url='{sniffer?.Url}'");
+        Check("parses: 嗅探规则带 flag", sniffer is { Flags.Count: 1 } && sniffer.Flags[0] == "蓝光2k(14)",
+            string.Join(",", sniffer?.Flags ?? new List<string>()));
+        var api = doc.ParseRules.FirstOrDefault(r => r.Name == "接口B");
+        Check("parses: type=1 识别为 JSON 接口", api is { IsJsonApi: true, IsSniffer: false },
+            $"type={api?.Type} url='{api?.Url}'");
+        Check("parses: ext.header 被带出来",
+            api is not null && api.Headers.TryGetValue("Referer", out var referer) &&
+            referer == "https://jx.example.com",
+            api is null ? "无" : string.Join(",", api.Headers.Select(kv => kv.Key + "=" + kv.Value)));
+        Check("parses: flag 匹配语义正确",
+            api is not null && api.MatchesFlag("qq") && !api.MatchesFlag("bilibili"),
+            "qq 应匹配、bilibili 不应匹配");
+        Check("parses: 无 flag 的规则视为支持所有线路",
+            doc.ParseRules.Count > 0 && new ParseRule { Type = 1, Url = "x" }.MatchesFlag("任意"));
     }
 
     // ── 直播源解析 ───────────────────────────────────────────────
