@@ -84,6 +84,23 @@ WinUI 侧的应对（已实现，保证功能不受影响）：
 「聚合搜索真正并行」在这台机器上拿不到收益。等 guest 侧 `guardctrl` 端口冲突修好后，
 无需改 WinUI 代码即可生效。
 
+### 修 guest 侧要多长的路（留给下一期）
+
+根因在 guest init 脚本：三个桥进程都用同一个 `guardport`（来自 cmdline）当 `guardctrl` 端口。
+`artifacts/init_deployed.sh` 与 `init-from-initrd.sh` 是**已部署副本**；真正的构建模板是
+`JavaBridge/qemu-src/art/init.tmpl.sh`，而它**还没有多桥逻辑**（只有单桥 `$PORT`）。
+
+要真正修好需要：
+
+1. 给 `init.tmpl.sh` 补多桥循环（参考 `artifacts/init-from-initrd.sh` 第 120 行那段监督循环）；
+2. 让每个桥的 `guardctrl` 端口按序号偏移（`$PORT+i` 或独立区间），否则第二个桥起来就 `EADDRINUSE`；
+3. 用 `JavaBridge/qemu-src/tools/x86guest/mk_x86_initrd.sh` 重建 `art_initrd_x64.gz`
+   （需要 Linux/WSL 的 cpio + gzip）；
+4. 重新打包安装包。
+
+这条链路动的是 runtime 镜像，不属于「WinUI 端功能移植」的范围，因此本期只做了
+WinUI 侧的调度与回退，把缺陷位置和修复步骤记录在这里。
+
 ## 3. 数据流（首页 / 分类 / 搜索）
 
 ```
