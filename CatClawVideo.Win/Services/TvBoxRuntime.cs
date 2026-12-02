@@ -923,22 +923,27 @@ public sealed class TvBoxRuntime : IDisposable
     {
         await EnsureArtAsync().ConfigureAwait(false);
 
+        // ⚠ writefile 与 load 必须落在**同一条**通道：每条桥是独立 guest，
+        // /data/cache 不共享。之前 writefile 走默认通道（主桥）、load 走 PickChannel
+        // 选中的副桥，副桥里根本没有那个 jar → 写入方与读取方不是同一个 guest，
+        // 表现为 load 时 "Unable to write data to the transport connection (10053)"。
+        var channel = PickChannel(site.Key);
         var bytes = await File.ReadAllBytesAsync(jar).ConfigureAwait(false);
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(bytes))[..12].ToLowerInvariant();
         var guestPath = $"/data/cache/sharedb/{hash}.jar";
 
-        var write = await RequestAsync(new JsonObject
+        var write = await RequestOnPinnedChannelAsync(new JsonObject
         {
             ["op"] = "writefile",
             ["path"] = guestPath,
             ["data"] = Convert.ToBase64String(bytes),
-        }, TimeSpan.FromSeconds(120), useArt: true, siteKey: site.Key).ConfigureAwait(false);
+        }, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true, retries: 2).ConfigureAwait(false);
         if (!write.TryGetProperty("ok", out var wok) || !wok.GetBoolean())
         {
             throw new InvalidOperationException($"{site.CleanName} 送进 ART 失败：{write}");
         }
 
-        var response = await RequestAsync(new JsonObject
+        var response = await RequestOnPinnedChannelAsync(new JsonObject
         {
             ["op"] = "load",
             ["site"] = site.Key.ToLowerInvariant(),
@@ -946,7 +951,7 @@ public sealed class TvBoxRuntime : IDisposable
             ["ext"] = site.ExtJson,
             ["jars"] = new JsonArray(JsonValue.Create(guestPath)),
             ["rawJar"] = guestPath,
-        }, TimeSpan.FromSeconds(120), useArt: true, siteKey: site.Key).ConfigureAwait(false);
+        }, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true).ConfigureAwait(false);
 
         if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
         {
@@ -954,6 +959,56 @@ public sealed class TvBoxRuntime : IDisposable
             throw new InvalidOperationException($"装载 {site.CleanName} 失败（ART）：{error}");
         }
         _artSites.Add(site.Key);
+    }
+
+    /// <summary>
+    /// 在指定通道上发请求；该通道不可用/写失败时先短暂重试（副桥 ART 初始化比主桥慢，
+    /// guest 侧 Server 刚监听但还没进事件循环时会立刻断连），仍失败再回退主桥并重新绑定。
+    /// </summary>
+    private async Task<JsonElement> RequestOnPinnedChannelAsync(
+        JsonObject payload, TimeSpan timeout, BridgeChannel? channel,
+        bool fallbackToPrimary, int retries = 0)
+    {
+        if (channel is not null)
+        {
+            Exception? last = null;
+            for (var attempt = 0; attempt <= retries; attempt++)
+            {
+                try
+                {
+                    return await RequestOnChannelAsync(channel, payload, timeout).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    if (attempt < retries)
+                    {
+                        // 副桥刚起：给它一点时间进事件循环
+                        await Task.Delay(600).ConfigureAwait(false);
+                        LoadLog($"通道 ch{channel.Index} 第 {attempt + 1} 次失败，重试：{ex.Message}");
+                    }
+                }
+            }
+            if (fallbackToPrimary && channel.Index != 0 && last is not null)
+            {
+                LoadLog($"通道 ch{channel.Index} 不可用（{last.Message}），回退主桥并重新绑定");
+                lock (_channelBindingLock)
+                {
+                    // 重新绑定到主桥：后续 call 也必须走主桥，否则 spider 实例找不到。
+                    foreach (var key in _channelBinding.Where(kv => kv.Value == channel.Index)
+                                 .Select(kv => kv.Key).ToList())
+                    {
+                        _channelBinding[key] = 0;
+                    }
+                }
+                var primary = _channels.FirstOrDefault(c => c.Index == 0);
+                if (primary is not null)
+                {
+                    return await RequestOnChannelAsync(primary, payload, timeout).ConfigureAwait(false);
+                }
+            }
+        }
+        return await RequestAsync(payload, timeout, useArt: true).ConfigureAwait(false);
     }
 
     private async Task EnsureArtAsync()
@@ -1081,7 +1136,6 @@ public sealed class TvBoxRuntime : IDisposable
             _channels.Clear();
             _channels.Add(primary);
             _ = Task.Run(() => ReadLoopAsync(reader, primary));
-            _artReady = true;
 
             // 第三行（可选）：SIDEBRIDGES=<宿主端口>,<宿主端口>…；旧宿主没有这行 → 单桥。
             var sidePorts = new List<int>();
@@ -1109,12 +1163,24 @@ public sealed class TvBoxRuntime : IDisposable
             {
             }
 
+            // 多桥排障：宿主到底有没有给副桥端口、给了几个。
+            // 之前没有这行，副桥静默连不上时只能靠「通道数=3 但站点全在 ch0」反推。
+            LoadLog($"SIDEBRIDGES 解析结果：{sidePorts.Count} 个副桥端口" +
+                    (sidePorts.Count > 0 ? $" [{string.Join(",", sidePorts)}]" : ""));
+
             foreach (var sp in sidePorts)
             {
+                LoadLog($"副桥 {sp} 尝试连接…");
+                var sw = Stopwatch.StartNew();
+                TcpClient? sc = null;
                 try
                 {
-                    var sc = new TcpClient { NoDelay = true };
-                    await sc.ConnectAsync("127.0.0.1", sp).ConfigureAwait(false);
+                    sc = new TcpClient { NoDelay = true };
+                    // 用带 CancellationToken 的重载：TcpClient.ConnectAsync 返回的 ValueTask
+                    // 对 WaitAsync 的超时不可靠（实测副桥端口在监听，连接既不成功也不失败，
+                    // 整条 EnsureArtAsync 卡死 → _channels 永远只有 1 条、所有站点挤在 ch0）。
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await sc.ConnectAsync("127.0.0.1", sp, cts.Token).ConfigureAwait(false);
                     var ss = sc.GetStream();
                     var ch = new BridgeChannel
                     {
@@ -1126,12 +1192,21 @@ public sealed class TvBoxRuntime : IDisposable
                     };
                     _channels.Add(ch);
                     _ = Task.Run(() => ReadLoopAsync(ch.Reader!, ch));
+                    LoadLog($"副桥 {sp} 已连接 → ch{ch.Index}（{sw.ElapsedMilliseconds}ms，" +
+                            $"共 {_channels.Count} 条通道）");
                 }
                 catch (Exception ex)
                 {
-                    LoadLog($"副桥 {sp} 连接失败（忽略，仍用主桥）：{ex.Message}");
+                    try { sc?.Dispose(); } catch { }
+                    LoadLog($"副桥 {sp} 连接失败（{sw.ElapsedMilliseconds}ms，忽略，仍用主桥）：" +
+                            $"{ex.GetType().Name}: {ex.Message}");
                 }
             }
+            // ⚠ _artReady 必须等所有副桥连完再置位。
+            // 之前在主桥连上后就置 true，其他线程立刻看到「桥已就绪」进来 PickChannel，
+            // 那时 _channels 还只有 1 条，于是把站点永久绑到 ch0 —— 副桥连上了却永远用不到
+            // （实测：3 条通道全就绪，但 23 个站点全在 ch0，从未出现过 ch1/ch2）。
+            _artReady = true;
             LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} 通道数={_channels.Count}");
         }
         finally
@@ -1660,10 +1735,16 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 return _channels[bound];
             }
-            var alive = _channels.Where(c => c.Ready).ToList();
-            var pool = alive.Count > 0 ? alive : _channels;
+            // ⚠ 不要按 `Ready` 过滤候选池：副桥刚 Add 进 _channels 时读循环还没跑起来，
+            //   Ready 的可见性取决于调度，实测这里会读到 false，于是池只剩主桥 1 条，
+            //   所有站点被永久绑到 ch0（3 条通道全连上了却一条都没用上）。
+            //   通道可用性由 RequestAsync 失败时置 _artReady=false 兜底，不靠这里筛。
+            var pool = _channels;
             var index = _channelBindCursor++ % pool.Count;
             _channelBinding[siteKey] = pool[index].Index;
+            // 多桥排障：站点第一次绑到哪条通道、当时几条就绪。
+            LoadLog($"通道绑定 site={siteKey} 共{pool.Count}条(就绪{pool.Count(c => c.Ready)}) " +
+                    $"cursor={_channelBindCursor - 1} → ch{pool[index].Index}");
             return pool[index];
         }
     }

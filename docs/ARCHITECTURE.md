@@ -50,7 +50,39 @@ SIDEBRIDGES=<副桥端口,逗号分隔>
 **为什么要固定绑定**：每条桥是独立 ART 虚拟机，spider 实例只存在于当初 load 的那条桥。
 按 `hash % count` 分配会因通道数从 1 变 3 而让同一站点落到不同桥，表现为 `site not loaded`。
 
-副桥并行带来的收益：聚合搜索、多站并发不再全部串在主桥上。
+### 副桥当前状态（重要，别被「通道数=3」误导）
+
+宿主侧一切正常：`SIDEBRIDGES=19644,19648` 输出、hostfwd 配置、端口监听都对，
+guest 也打印了 `[init] 已拉起 3 个桥：端口 19600..19602`。
+
+但 **guest 侧只有主桥能真正服务**。实测直连 guest 内 19601/19602 与经 hostfwd 的
+19644/19648，都是「连上后被对端强制关闭」。guest 日志给出了原因：
+
+```
+[guardctrl] 退出: java.net.BindException: bind failed: EADDRINUSE (Address already in use)
+[proppreload] 拦下 vfork：桥进程 fork 会打死 ART（guest 陪葬）
+```
+
+三个桥进程同时启动时争抢同一个 `guardctrl` 端口，第二个起即 `EADDRINUSE` 退出；
+`proppreload` 又拦下了它的 fork，于是副桥永远完成不了初始化。**这是 QemuGuest init 的
+既有缺陷，不在 WinUI 侧。**
+
+WinUI 侧的应对（已实现，保证功能不受影响）：
+
+| 机制 | 行为 |
+| --- | --- |
+| 通道数就绪后才置 `_artReady` | 避免站点在副桥出现前就被绑死到 ch0 |
+| 绑定不看 `Ready` 过滤 | 否则副桥刚 Add 时读到 `Ready=false`，池只剩主桥 |
+| `writefile` 与 `load` 钉同一通道 | 每条 guest 的 `/data/cache` 不共享，跨通道写必然失败 |
+| 副桥失败先重试 2 次再回退主桥 | 副桥会在建连后立刻断连；回退后站点重新绑定主桥，功能不中断 |
+
+日志里能看到完整过程：
+`通道绑定 site=风云 共3条(就绪1) cursor=1 → ch1` → `通道 ch1 第 1/2 次失败，重试` →
+`通道 ch1 不可用，回退主桥并重新绑定` → `OK(ART) site=风云`。
+
+**结论**：多桥调度代码已正确，但当前 ART guest 实际只有 1 条可用通道，因此
+「聚合搜索真正并行」在这台机器上拿不到收益。等 guest 侧 `guardctrl` 端口冲突修好后，
+无需改 WinUI 代码即可生效。
 
 ## 3. 数据流（首页 / 分类 / 搜索）
 
@@ -252,7 +284,7 @@ CatClawVideo.exe --selftest        # 退出码 0=全通过，报告写到 %LOCAL
 
 | 能力 | 证据 |
 | --- | --- |
-| 多桥 | `art-bridge.log` 3 个通道（19600/19644/19648），应用侧 `通道数=3` |
+| 多桥 | 宿主输出 3 个通道、guest `已拉起 3 个桥`；但副桥因 guest `guardctrl` 端口冲突不可用，WinUI 侧回退主桥（详见 §2） |
 | 多维筛选 | 风云\|多线·电影 7 组筛选；点「国产剧」后 `categoryContent ["2","1",true,{"type":"2"}]` |
 | 分页 | 滚到底触发 `categoryContent [...,"2",true,{}]` |
 | 跨站搜索 | 「遮天」49 部结果 / 4 站无结果；结果可点开详情 |
