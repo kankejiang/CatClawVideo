@@ -1084,8 +1084,9 @@ private fun DetailPlayer(
                 .clickableNoRipple { controlsVisible = !controlsVisible },
         )
 
-        // 顶部信息条 / 全屏入口都跟着控制条一起显示隐藏：播放中只留画面，
-        // 触摸一下画面（或暂停）才出现，避免像以前那样一直挂着挡画面。
+        // 顶部信息条跟着控制条一起显示隐藏：播放中只留画面，
+        // 触摸一下画面（或暂停）才出现，避免一直挂着挡画面。
+        // 全屏入口只保留底部控制条右侧那一个，这里不再重复放「全屏」按钮。
         if (episode != null && (controlsVisible || !playing)) {
             Text(
                 text = "${source.name} · ${episode.name}",
@@ -1104,35 +1105,6 @@ private fun DetailPlayer(
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
-        }
-
-        if (controlsVisible || !playing) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 8.dp)
-                    .clip(RoundedCornerShape(Radius.pill))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
-                    .clickableNoRipple {
-                        openFullscreen()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Fullscreen,
-                    contentDescription = "全屏播放",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "全屏",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                )
-            }
         }
 
         when {
