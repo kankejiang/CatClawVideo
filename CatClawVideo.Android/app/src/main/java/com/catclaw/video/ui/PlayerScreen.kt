@@ -159,6 +159,15 @@ private val ResizeModes = listOf(
 )
 private val ResizeLabels = listOf("适应", "填充", "拉伸")
 
+/**
+ * 横向拖动的时间量程：屏幕最左划到最右 = 1 分钟。
+ *
+ * <p>以前按 `dx / width * duration` 算，两小时的片子划一下就是一两小时，
+ * 手指稍微一抖就飞过头。改成固定量程后，一次拖动最多 ±60 秒，
+ * 400dp 宽的手机约等于 150ms/dp（滑 6~7dp ≈ 1 秒），长片也能停在想看的位置。</p>
+ */
+private const val SeekFullWidthMs = 60_000L
+
 /** 可选倍速。 */
 private val SpeedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
 
@@ -180,7 +189,8 @@ private data class TrackOption(
  * <ul>
  *   <li><b>控制层</b>：播放/暂停、进度条、倍速、画面比例、音轨/字幕、画中画、选集；</li>
  *   <li><b>手势</b>：单击显隐控制，双击暂停/继续，长按 2 倍速；
- *       左半屏上下拖调亮度，右半屏上下拖调音量，横向拖快进/快退；</li>
+ *       左半屏上下拖调亮度，右半屏上下拖调音量，
+ *       横向拖快进/快退（固定量程：整屏宽度 = 1 分钟，不随片长放大）；</li>
  *   <li><b>画中画</b>：进入 PiP 后隐藏自绘控制层。</li>
  * </ul>
  */
@@ -211,26 +221,46 @@ fun PlayerScreen(
     /** 换线（手动或自动）时递增，用来重新触发解析；换集靠 episodeIndex 自身变化。 */
     var lineEpoch by remember { mutableIntStateOf(0) }
 
-    var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
-    var resolving by remember { mutableStateOf(true) }
+    // 详情页内嵌播放器点「全屏」时，会把正在播的 ExoPlayer 连同解析结果交过来。
+    // 这里在首帧就把它取走：不再解析线路、不重建播放器，画面与声音直接续上。
+    val initialHandoff = remember {
+        container.consumePlayerHandoff(item, initialSourceIndex, initialEpisodeIndex)
+    }
+    var playRequest by remember { mutableStateOf(initialHandoff?.request) }
+    var resolving by remember { mutableStateOf(initialHandoff == null) }
     var error by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(initialHandoff?.positionMs ?: 0L) }
+    var durationMs by remember {
+        mutableLongStateOf(initialHandoff?.player?.duration?.coerceAtLeast(0L) ?: 0L)
+    }
     var triedSourceIndexes by remember { mutableStateOf(setOf(initialSourceIndex)) }
     var statusText by remember { mutableStateOf("") }
     var danmakuCues by remember {
         mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList())
     }
     var danmakuOn by remember { mutableStateOf(Prefs.danmaku(context)) }
-    var playing by remember { mutableStateOf(false) }
-    var buffering by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(initialHandoff?.playing ?: false) }
+    var buffering by remember {
+        mutableStateOf(initialHandoff?.player?.playbackState == Player.STATE_BUFFERING)
+    }
     /** 当前视频是否竖屏（9:16 短剧）。null = 还没拿到画面尺寸，此时不改动屏幕方向。 */
-    var videoPortrait by remember { mutableStateOf<Boolean?>(null) }
+    var videoPortrait by remember {
+        val size = initialHandoff?.player?.videoSize
+        mutableStateOf(size?.takeIf { it.width > 0 && it.height > 0 }?.let { it.height > it.width })
+    }
     var showEpisodePicker by remember { mutableStateOf(false) }
-    /** 只消费一次的续播起点。 */
-    var pendingSeekMs by remember { mutableLongStateOf(initialPositionMs) }
+    /** 只消费一次的续播起点；接管播放器时它已经在正确位置，不能再 seek。 */
+    var pendingSeekMs by remember {
+        mutableLongStateOf(if (initialHandoff != null) 0L else initialPositionMs)
+    }
+    /** 待接管的播放器：只在首轮建播放器时消费一次。 */
+    var adoptedPlayer by remember { mutableStateOf(initialHandoff?.player) }
+    /** 接管时的播放意图（缓冲中也为 true）；null = 本次不是接管。 */
+    var adoptedPlayWhenReady by remember { mutableStateOf(initialHandoff?.playing) }
+    /** 首轮跳过解析（接管路径已经带着解析结果）。 */
+    var skipResolveOnce by remember { mutableStateOf(initialHandoff != null) }
 
     // ── 播放控制状态 ───────────────────────────────────────────
     // TVBox playerCfg：该影片记住上次的倍速与画面比例，新影片才用全局默认
@@ -792,6 +822,11 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(item.id, episodeIndex, lineEpoch) {
+        // 接管详情页播放器：解析结果已经拿到，不能再解析一次（那会换来另一个播放器、重新缓冲）
+        if (skipResolveOnce) {
+            skipResolveOnce = false
+            return@LaunchedEffect
+        }
         resolveAndPrepare(autoSwitch = Prefs.autoSwitch(context))
     }
 
@@ -825,8 +860,22 @@ fun PlayerScreen(
     // 建/重建 player（换集、换线、换外挂字幕、换播放器、换解码方式都会走这里）
     LaunchedEffect(playRequest, externalSubtitleUri, playerType, softwareDecode) {
         val req = playRequest ?: return@LaunchedEffect
+        // 详情页交接过来的播放器：只在这里消费一次
+        var adopted = adoptedPlayer
+        val adoptedWantPlay = adoptedPlayWhenReady
+        adoptedPlayer = null
+        adoptedPlayWhenReady = null
+        // 接管播放器只在「和常规起播等价」时才成立：
+        // 外挂字幕拼在 MediaSource 上、软解换的是 RenderersFactory，两者都改了解码链，
+        // 沿用旧实例会让设置静默失效 —— 这种情况释放掉，走下面常规重建 + seek 续播。
+        if (adopted != null && (externalSubtitleUri != null || softwareDecode)) {
+            runCatching { adopted.release() }
+            adopted = null
+            pendingSeekMs = initialPositionMs
+        }
         if (playerType != ThirdPartyPlayer.INTERNAL) {
             // 外部播放器：内置播放器不建，交给第三方应用（TVBox `pl >= 10`）
+            adopted?.release()
             player?.release()
             player = null
             playerView?.player = null
@@ -864,14 +913,18 @@ fun PlayerScreen(
         }
         externalNote = null
         player?.release()
-        val p = buildPlayer(req, externalSubtitleUri, softwareDecode)
+        // 接管路径不重建播放器：同一条流继续播，避免「黑一下再从头缓冲」
+        val p = adopted ?: buildPlayer(req, externalSubtitleUri, softwareDecode)
         player = p
         playerView?.player = p
         playerView?.resizeMode = ResizeModes[resizeIndex]
         p.setPlaybackSpeed(playbackSpeed)
-        p.playWhenReady = true
-        // 续播位置与片头跳过取较大值（TVBox getSavedProgress: max(history, st)）
-        val startAt = maxOf(pendingSeekMs, skipStartMs.toLong())
+        // 接管的播放器保持原来的播放意图：本来在播（哪怕还在缓冲）就继续，用户暂停的就别替人起播
+        p.playWhenReady = adoptedWantPlay ?: true
+        // 续播位置与片头跳过取较大值（TVBox getSavedProgress: max(history, st)）。
+        // 接管时播放器已经在正确位置，不能被片头跳过再拉回去。
+        val startAt =
+            if (adopted != null) pendingSeekMs else maxOf(pendingSeekMs, skipStartMs.toLong())
         if (startAt > 0) {
             p.seekTo(startAt)
             pendingSeekMs = 0L
@@ -944,6 +997,18 @@ fun PlayerScreen(
             }
         })
 
+        if (adopted != null) {
+            // 接管来的播放器已经在跑，监听器首帧未必派发全部状态：
+            // 这里显式对齐一次，避免首帧显示 00:00 / 黑屏遮罩。
+            playing = p.isPlaying
+            buffering = p.playbackState == Player.STATE_BUFFERING
+            positionMs = p.currentPosition.coerceAtLeast(0)
+            durationMs = p.duration.coerceAtLeast(0)
+            p.videoSize.takeIf { it.width > 0 && it.height > 0 }?.let {
+                videoPortrait = it.height > it.width
+            }
+        }
+
         // 进度轮询：500ms 足够驱动弹幕与进度文本，又不至于耗电
         while (true) {
             delay(500)
@@ -968,6 +1033,9 @@ fun PlayerScreen(
     DisposableEffect(Unit) {
         onDispose {
             saveProgress()
+            // 还没被接管就退出了（首帧前返回）：必须放掉，否则播放器留在后台继续出声
+            adoptedPlayer?.release()
+            adoptedPlayer = null
             player?.release()
             player = null
         }
@@ -1156,7 +1224,8 @@ fun PlayerScreen(
 
                                 if (dragAxis == 1) {
                                     if (durationMs > 0) {
-                                        val deltaMs = (dx / width * durationMs).toLong()
+                                        // 固定量程：整屏宽度只对应 1 分钟，不再按片长比例放大
+                                        val deltaMs = (dx / width * SeekFullWidthMs).toLong()
                                         seekTargetMs = (seekStartMs + deltaMs)
                                             .coerceIn(0L, durationMs)
                                         val diff = (seekTargetMs - seekStartMs) / 1000

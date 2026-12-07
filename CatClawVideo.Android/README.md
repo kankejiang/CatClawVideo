@@ -153,6 +153,11 @@ https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg
 - **网页型地址先嗅探**（`PlayUrlSniffer`）：实测 `.../share/xxx` 返回 `text/html`，
   直接交给 ExoPlayer 就是 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED`
 - **坏线路自动跳下一条**：换线时按同名剧集下标找对应集
+- **点全屏不重新起播**：详情页把已经解析好、正在播的 ExoPlayer 直接交接给全屏页
+  （`PlayerHandoff`），不重跑 `playerContent`、不重建播放器、不重新缓冲；
+  只有外挂字幕 / 软解这类改了解码链的情况才回退成重建 + seek 续播
+- **横滑固定量程**：整屏宽度 = 1 分钟（`SeekFullWidthMs`），不随片长放大。
+  按片长比例的写法在两小时的片子上划一下就是一两个小时，手指一抖就飞过头
 
 ## 复用的既有资产
 

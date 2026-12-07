@@ -1,13 +1,16 @@
 package com.catclaw.video.app
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.exoplayer.ExoPlayer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.model.ParseRule
+import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodItem
@@ -89,6 +92,38 @@ data class LiveApiRequest(
     val url: String,
     val id: Long = System.nanoTime(),
 )
+
+/**
+ * 详情页内嵌播放器 → 全屏播放页的「播放器交接」。
+ *
+ * <p>点全屏只是换一套控制层，**不该重新解析线路、重新起播**：以前做法是详情页释放播放器、
+ * 全屏页再跑一遍 `playerContent` 解析 + 建新播放器 + seek，中间黑屏重新缓冲，看起来就是
+ * 「又从头放了一遍」。这里把已经准备好的 ExoPlayer 连同解析结果直接交给全屏页，
+ * 同一条流不重开，声音和画面保持连续。</p>
+ */
+data class PlayerHandoff(
+    val player: ExoPlayer,
+    /** 已解析好的播放请求（含 header / referer / HLS 判定结果），全屏页直接复用。 */
+    val request: PlayRequest,
+    val sourceKey: String,
+    val itemId: String,
+    /** 线路下标：条目 + 线路 + 剧集三者都对得上才允许接管。 */
+    val sourceIndex: Int,
+    val episodeIndex: Int,
+    /** 交接瞬间的播放位置（毫秒）。 */
+    val positionMs: Long,
+    /**
+     * 交接瞬间的播放意图（源播放器的 `playWhenReady`）。
+     *
+     * <p>缓冲中但用户没暂停时也是 true —— 全屏页据此决定要不要自动续播。</p>
+     */
+    val playing: Boolean,
+    /** 交接时间戳：超时没被消费就丢弃，避免播放器泄漏。 */
+    val createdAtMs: Long = SystemClock.elapsedRealtime(),
+)
+
+/** 交接有效期：导航到播放页是一瞬间的事，超过这个时间说明没被消费。 */
+private const val PLAYER_HANDOFF_TTL_MS = 10_000L
 
 /** 当前播放信息，对应 TVBox `RemoteServer /media` 的返回字段。 */
 data class MediaInfo(
@@ -269,6 +304,45 @@ class AppContainer(context: Context) {
 
     /** 播放页待播参数（Compose 路由不适合传对象，用容器暂存）。 */
     var pendingPlay: com.catclaw.video.ui.PendingPlay? = null
+
+    // ── 内嵌预览 → 全屏 的播放器交接 ─────────────────────────────
+    // 同一时刻最多一条；详情页交出、播放页取走，中间不经过重新解析。
+
+    @Volatile
+    private var playerHandoff: PlayerHandoff? = null
+
+    /** 详情页把「正在播的播放器 + 解析结果」交给全屏页。未消费的旧交接在这里释放。 */
+    fun offerPlayerHandoff(handoff: PlayerHandoff) {
+        val stale = playerHandoff
+        playerHandoff = handoff
+        if (stale != null && stale.player !== handoff.player) {
+            runCatching { stale.player.release() }
+        }
+    }
+
+    /**
+     * 播放页尝试接管详情页交过来的播放器。
+     *
+     * <p>只有条目 / 线路 / 剧集都对得上、且交接足够新才接管；对不上就地释放并返回 null，
+     * 回退到常规解析流程 —— 宁可多解析一次，也不要让全屏页黑着屏等一个不对的播放器。</p>
+     */
+    fun consumePlayerHandoff(
+        item: com.catclaw.video.data.model.VodItem,
+        sourceIndex: Int,
+        episodeIndex: Int,
+    ): PlayerHandoff? {
+        val handoff = playerHandoff ?: return null
+        playerHandoff = null
+        val fresh = SystemClock.elapsedRealtime() - handoff.createdAtMs < PLAYER_HANDOFF_TTL_MS
+        val matches = fresh &&
+            handoff.sourceKey == item.sourceKey &&
+            handoff.itemId == item.id &&
+            handoff.sourceIndex == sourceIndex &&
+            handoff.episodeIndex == episodeIndex
+        if (matches) return handoff
+        runCatching { handoff.player.release() }
+        return null
+    }
 
     /** 直播播放参数（频道名 + 播放地址）。 */
     var pendingLive: com.catclaw.video.ui.PendingLive? = null

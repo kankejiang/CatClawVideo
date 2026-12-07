@@ -328,6 +328,7 @@ fun DetailScreen(
                                         container = container,
                                         item = item,
                                         source = source,
+                                        sourceIndex = selectedSourceIndex,
                                         episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
                                         playSignal = playSignal,
                                         startPositionMs = startPos,
@@ -477,6 +478,7 @@ private fun DetailLandscape(
                     container = container,
                     item = item,
                     source = source,
+                    sourceIndex = selectedSourceIndex,
                     episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
                     playSignal = playSignal,
                     startPositionMs = startPositionMs,
@@ -836,6 +838,8 @@ private fun DetailPlayer(
     container: AppContainer,
     item: VodItem,
     source: VodPlaySource,
+    /** 当前线路在 sources 里的下标：交接给全屏页时用来校验是不是同一条线路。 */
+    sourceIndex: Int,
     episodeIndex: Int,
     playSignal: Int,
     startPositionMs: Long,
@@ -851,6 +855,12 @@ private fun DetailPlayer(
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var preparedKey by remember { mutableStateOf<String?>(null) }
+    /** 已解析好的播放请求：点全屏时连同播放器一起交给播放页，避免二次解析。 */
+    var preparedReq by remember { mutableStateOf<PlayRequest?>(null) }
+    /** 内嵌播放器的监听器：交接时摘掉，免得详情页还在收全屏页的事件。 */
+    var previewListener by remember { mutableStateOf<Player.Listener?>(null) }
+    /** 播放器已交给全屏页：销毁时不能再 release，否则全屏画面会直接断掉。 */
+    var handedOff by remember { mutableStateOf(false) }
     var resolving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
@@ -872,9 +882,11 @@ private fun DetailPlayer(
 
     DisposableEffect(Unit) {
         onDispose {
-            player?.release()
-            player = null
             playerView?.player = null
+            // 交接给全屏页的播放器由播放页负责释放：这里 release 会让全屏画面当场断流
+            if (!handedOff) player?.release()
+            player = null
+            previewListener = null
         }
     }
 
@@ -915,7 +927,7 @@ private fun DetailPlayer(
             val p = buildDetailPlayer(req)
             p.playWhenReady = true
             if (startPositionMs > 3_000) p.seekTo(startPositionMs)
-            p.addListener(object : Player.Listener {
+            val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     playing = isPlaying
                 }
@@ -940,10 +952,13 @@ private fun DetailPlayer(
                     error = "播放失败：${e.errorCodeName}"
                     playing = false
                 }
-            })
+            }
+            p.addListener(listener)
+            previewListener = listener
             player = p
             playerView?.player = p
             preparedKey = targetKey
+            preparedReq = req
         } catch (t: Throwable) {
             error = t.message ?: t.javaClass.simpleName
         } finally {
@@ -957,6 +972,44 @@ private fun DetailPlayer(
             durationMs = player?.duration?.coerceAtLeast(0) ?: 0L
             delay(500)
         }
+    }
+
+    /**
+     * 进全屏：把**正在播的播放器**连同解析结果交给播放页。
+     *
+     * <p>这里不 pause、也不让播放页重新解析：以前是一条「释放播放器 → 全屏页再跑一遍
+     * playerContent → 建新播放器 → seek 回去」的路，中间黑屏重新缓冲，看起来像重放了一遍。
+     * 现在同一条流不重开，点下去画面/声音直接接管。</p>
+     */
+    fun openFullscreen() {
+        val p = player
+        val req = preparedReq
+        val position = p?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+        if (p != null && req != null) {
+            handedOff = true
+            previewListener?.let { runCatching { p.removeListener(it) } }
+            previewListener = null
+            // 先解绑画面：一个 ExoPlayer 只有一块 Surface，播放页接上后立刻重新出画
+            playerView?.player = null
+            container.offerPlayerHandoff(
+                com.catclaw.video.app.PlayerHandoff(
+                    player = p,
+                    request = req,
+                    sourceKey = item.sourceKey,
+                    itemId = item.id,
+                    sourceIndex = sourceIndex,
+                    episodeIndex = episodeIndex,
+                    positionMs = position,
+                    // 用 playWhenReady 而不是 isPlaying：正在缓冲时也算「用户想播」，
+                    // 否则全屏页会误判成暂停、停在黑屏上要用户再点一次。
+                    playing = p.playWhenReady,
+                )
+            )
+        } else {
+            // 还没有播放器（例如解析失败/未起播）：保持原行为，让播放页自己解析
+            player?.pause()
+        }
+        onFullscreen(episodeIndex, position)
     }
 
     // 播放中 4 秒后自动隐藏控制条（与全屏播放器一致）；触摸画面可再次唤出
@@ -1005,7 +1058,8 @@ private fun DetailPlayer(
                 update = { view ->
                     applySubtitleStyle(view, subtitleScale, subtitlePosition, subtitleStyle)
                     playerView = view
-                    view.player = player
+                    // 已交接给全屏页：退场动画期间不许再抢回 Surface，否则全屏会黑屏
+                    if (!handedOff) view.player = player
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1061,8 +1115,7 @@ private fun DetailPlayer(
                     .background(Color.Black.copy(alpha = 0.55f))
                     .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
                     .clickableNoRipple {
-                        player?.pause()
-                        onFullscreen(episodeIndex, positionMs)
+                        openFullscreen()
                     }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1193,8 +1246,7 @@ private fun DetailPlayer(
                         .clip(RoundedCornerShape(Radius.pill))
                         .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
                         .clickableNoRipple {
-                            player?.pause()
-                            onFullscreen(episodeIndex, positionMs)
+                            openFullscreen()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
