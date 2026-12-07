@@ -31,15 +31,6 @@ public sealed partial class PlayerPage : Page
     private static readonly IntPtr HwndTopMost = new(-1);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Margins
-    {
-        public int Left;
-        public int Right;
-        public int Top;
-        public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     private struct Point32
     {
         public int X;
@@ -48,9 +39,6 @@ public sealed partial class PlayerPage : Page
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out Point32 point);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     private static extern int GetWindowLongW(IntPtr hwnd, int index);
@@ -1521,12 +1509,14 @@ public sealed partial class PlayerPage : Page
 
             _fullScreenControlsWindow = new Window { Content = host };
             RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
-            MakeWindowTransparent(_fullScreenControlsWindow);
             PositionFullScreenControlsWindow();
             _fullScreenControlsWindow.Activate();
-            // 窗口客户区变成 DWM 玻璃后，透明处的按钮会看不清 —— 给按钮补实心底
+            // 窗口客户区会被裁剪成「只包含控件」的形状，空隙处透出视频
             ApplySolidControlsBackdrop(true);
             ShowControls(true);
+            // 等一帧让布局稳定（ActualWidth 才可信）再算裁剪区域
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                () => ApplyControlsWindowRegion());
             StartControlsAutoHide();
             StartMouseWatch();
             return;
@@ -1555,25 +1545,103 @@ public sealed partial class PlayerPage : Page
 
     /// <summary>
     /// 让控制条窗口的「空白处」真正透出下面的视频。
-    /// <para><b>为什么不用色键</b>：先试过 WS_EX_LAYERED + SetLayeredWindowAttributes
-    /// 的 LWA_COLORKEY，对 WinUI 3 无效 —— WinUI 内容走 DirectComposition 合成，
-    /// 不是 GDI 绘制的，色键匹配不到任何像素，结果整块仍然是黑的（实测截图确认）。</para>
-    /// <para><b>正确做法</b>：DwmExtendFrameIntoClientArea 传 -1 让整个客户区变成
-    /// DWM 玻璃，此时 XAML 里 Background=Transparent 的地方会真正透出下层窗口
-    /// （即 mpv 的画面），而按钮等有实心底色的控件照常不透明显示。</para>
+    /// <para><b>踩过的两条死路</b>：WS_EX_LAYERED + 色键、DwmExtendFrameIntoClientArea
+    /// 都试过，对 WinUI 3 全部无效 —— 内容走 DirectComposition 合成，不是 GDI 绘制，
+    /// 色键匹配不到像素；DWM 玻璃也只对「客户区背景」生效，而这里客户区里是 XAML 控件树。
+    /// 实测采样：控制条显示时像素是 (0,0,0)，隐藏时是视频画面色 (112,102,87)，确凿是黑的。</para>
+    /// <para><b>可行做法</b>：SetWindowRgn 把窗口裁剪成「只包含控件实际所在区域」的形状。
+    /// 区域之外根本不属于这个窗口，自然 100% 透出视频；区域内是按钮自己的不透明底，
+    /// 正好符合「背景透明、按钮不透明」的要求。</para>
+    /// <para><b>按横向条带裁而不是逐个控件</b>：控制条是三行（时间 / 进度条 / 按钮行），
+    /// 每行是一条水平长条。只把这三条真实占用的横带纳入窗口区域，横带之间的垂直空隙、
+    /// 以及整条控制条上方的大片空白都不属于窗口 → 完全透出视频。
+    /// 逐控件裁会留下断续的窗口底色小方块（实测 y≈1040 一排 (16,14,11) 就是这种现象）。</para>
     /// </summary>
-    private static void MakeWindowTransparent(Window window)
+    private void ApplyControlsWindowRegion()
     {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        var margins = new Margins
+        if (_fullScreenControlsWindow is null)
         {
-            Left = -1,
-            Right = -1,
-            Top = -1,
-            Bottom = -1,
-        };
-        DwmExtendFrameIntoClientArea(hwnd, ref margins);
+            return;
+        }
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow);
+        if (_fullScreenControlsWindow.Content is not FrameworkElement root)
+        {
+            return;
+        }
+        var scale = root.XamlRoot?.RasterizationScale ?? 1.0;
+
+        // 三个可交互行（都按可见性过滤，直播时进度条隐藏就不裁）
+        var bands = new List<Rect32>();
+        void AddBand(FrameworkElement fe)
+        {
+            if (fe.Visibility != Visibility.Visible || fe.ActualWidth <= 0 || fe.ActualHeight <= 0)
+            {
+                return;
+            }
+            try
+            {
+                var t = fe.TransformToVisual(root);
+                var b = t.TransformBounds(
+                    new Windows.Foundation.Rect(0, 0, fe.ActualWidth, fe.ActualHeight));
+                // 每条横带按窗口全宽裁（横带内部本来就要显示按钮和滑条）
+                var left = (int)Math.Floor(b.X * scale);
+                var right = (int)Math.Ceiling((b.X + b.Width) * scale);
+                var top = (int)Math.Floor(b.Y * scale);
+                var bottom = (int)Math.Ceiling((b.Y + b.Height) * scale);
+                if (right > left && bottom > top)
+                {
+                    bands.Add(new Rect32 { Left = left, Top = top, Right = right, Bottom = bottom });
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        AddBand(TimeRow);
+        AddBand(SeekSlider);
+        AddBand(ControlRow);
+
+        if (bands.Count == 0)
+        {
+            return;
+        }
+
+        IntPtr combined = CreateRectRgn(0, 0, 0, 0);
+        foreach (var r in bands)
+        {
+            IntPtr one = CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
+            CombineRgn(combined, combined, one, RgnOr);
+            DeleteObject(one);
+        }
+        if (SetWindowRgn(hwnd, combined, true) == 0)
+        {
+            DeleteObject(combined);
+        }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect32
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    private const int RgnOr = 2;
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("gdi32.dll")]
+    private static extern int CombineRgn(IntPtr dest, IntPtr src1, IntPtr src2, int mode);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 
     /// <summary>给控制条里的按钮加深色实心底，保证在任意画面上都看得清（透明背景下的对比度）。</summary>
     private void ApplySolidControlsBackdrop(bool apply)
@@ -1622,6 +1690,9 @@ public sealed partial class PlayerPage : Page
                 _fullScreenControlsWindow.AppWindow.MoveAndResize(
                     new RectInt32(position.X, position.Y + size.Height - controlsHeight,
                         size.Width, controlsHeight));
+                // 每次显示都重算裁剪区域（控件位置可能因内容变化而移动）
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                    () => ApplyControlsWindowRegion());
             }
             else
             {

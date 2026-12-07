@@ -93,7 +93,7 @@
 
         <!-- 底部控制 -->
         <StackPanel x:Name="BottomControls" VerticalAlignment="Bottom" Margin="34,0,34,22">
-            <Grid Margin="0,0,0,2">
+            <Grid x:Name="TimeRow" Margin="0,0,0,2">
                 <TextBlock x:Name="CurTime" Text="00:00" FontFamily="{StaticResource MonoFont}" FontSize="10"
                            CharacterSpacing="60" Foreground="{StaticResource PaperBrush}" />
                 <TextBlock x:Name="DurTime" Text="00:00" FontFamily="{StaticResource MonoFont}" FontSize="10"
@@ -102,7 +102,7 @@
             <Slider x:Name="SeekSlider" Minimum="0" Maximum="1" Value="0"
                     Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
                     Height="20" ValueChanged="Seek_ValueChanged" />
-            <Grid Margin="0,5,0,0" ColumnSpacing="8">
+            <Grid x:Name="ControlRow" Margin="0,5,0,0" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
