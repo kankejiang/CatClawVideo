@@ -273,7 +273,11 @@ fun HomeScreen(
         val site = currentSite ?: return
         refreshing = true
         try {
-            if (categories.isEmpty()) runCatching { container.selectSite(site) }
+            // 分类加载是容器级的：离开首页也不会被取消，这里只是等它跑完
+            if (categories.isEmpty()) {
+                container.selectSiteAsync(site)
+                container.awaitSiteSelected()
+            }
             val cat = container.categories.value
                 .firstOrNull { it.id == selectedCategoryId }
                 ?: container.categories.value.firstOrNull()
@@ -518,7 +522,8 @@ fun HomeScreen(
                                 container.homeCacheKey = null
                                 container.homeFeedSiteKey = null
                                 reloadTick++
-                                scope.launch { currentSite?.let { container.selectSite(it) } }
+                                // 换站/拉分类交给容器作用域，进详情或切 tab 不会把它取消
+                                currentSite?.let { container.selectSiteAsync(it) }
                             },
                             loadingMore = loadingMore,
                             hasMore = hasMore,
@@ -541,7 +546,8 @@ fun HomeScreen(
                         folderTrail = emptyList()
                         folderItems = emptyList()
                         scope.launch { gridState.scrollToItem(0) }
-                        scope.launch { container.selectSite(site) }
+                        // 同样交给容器作用域：切完片源马上进详情也不会中断分类加载
+                        container.selectSiteAsync(site)
                     }
                 },
                 onDismiss = { showSitePicker = false },

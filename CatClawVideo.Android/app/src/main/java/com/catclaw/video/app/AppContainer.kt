@@ -21,7 +21,11 @@ import com.catclaw.video.data.provider.VodRepository
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -573,7 +577,34 @@ class AppContainer(context: Context) {
 
     // ── 站点与分类 ──────────────────────────────────────────────
 
-    suspend fun selectSite(site: VodSite) {
+    /**
+     * 站点 / 分类是**容器级状态**，加载不能绑定某个页面的组合生命周期。
+     *
+     * <p>以前首页用 `rememberCoroutineScope().launch { selectSite(...) }`：
+     * 用户在分类还在拉的时候点进详情、切底部 tab，首页组合销毁 → 协程取消 →
+     * 取消异常被 [selectSite] 的 catch 吞掉，写成
+     * 「拉取分类失败：rememberCoroutineScope left the composition」，
+     * 回到首页就挂着这条假错误（真机上必现）。现在加载放在容器自己的作用域里跑完。</p>
+     */
+    private val siteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var siteJob: Job? = null
+    /** 换站请求代号：只有最新一次请求允许收尾 loading。 */
+    private var siteEpoch = 0
+
+    /** 换站 + 拉分类：立刻返回，不依赖调用方生命周期；连点只保留最后一次。 */
+    fun selectSiteAsync(site: VodSite) {
+        siteJob?.cancel()
+        siteJob = siteScope.launch { selectSiteInternal(site, ++siteEpoch) }
+    }
+
+    /** 等当前换站+分类跑完；调用方被取消也不会中断这次加载（它在 [siteScope] 里）。 */
+    suspend fun awaitSiteSelected() {
+        siteJob?.join()
+    }
+
+    suspend fun selectSite(site: VodSite) = selectSiteInternal(site, siteEpoch)
+
+    private suspend fun selectSiteInternal(site: VodSite, token: Int) {
         // 换站才清首页缓存；同站刷新（分类补拉/下拉刷新）要保留已加载的分页
         if (_currentSite.value?.key != site.key) {
             resetHomeState()
@@ -591,11 +622,15 @@ class AppContainer(context: Context) {
                 val note = repo.availabilityNote(site)
                 _error.value = note ?: "该站点没有返回分类（站点可能已失效）"
             }
+        } catch (c: CancellationException) {
+            // 被更新的换站请求取消（或应用退出）不是「拉取失败」，原样抛出让调用链感知取消
+            throw c
         } catch (t: Throwable) {
             _error.value = "拉取分类失败：${t.message}"
             _categories.value = emptyList()
         } finally {
-            _loading.value = false
+            // 只有最后一次请求才能收尾 loading；被取消的旧请求不能把新请求的 loading 关掉
+            if (token == siteEpoch) _loading.value = false
         }
     }
 

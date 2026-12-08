@@ -260,7 +260,9 @@ fun SourceConfigScreen(
                                         snackbar.show("已经是当前片源")
                                     } else {
                                         scope.launch {
-                                            container.selectSite(site)
+                                            // 换站在容器作用域里跑，离开本页也不会变成「拉取分类失败」
+                                            container.selectSiteAsync(site)
+                                            container.awaitSiteSelected()
                                             snackbar.show("已切换到 ${site.name}")
                                         }
                                     }
