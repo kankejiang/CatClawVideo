@@ -30,8 +30,8 @@ android {
         applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.3"
+        versionCode = 7
+        versionName = "0.4.4"
         // 只做 64 位：Python 运行时随 APK 打包，不再兼容 armeabi-v7a
         ndk {
             abiFilters += listOf("arm64-v8a")
