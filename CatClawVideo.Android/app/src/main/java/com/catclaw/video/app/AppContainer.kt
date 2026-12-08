@@ -390,23 +390,6 @@ class AppContainer(context: Context) {
     /** 首页/搜索列表里回查条目（详情页路由只带 key+id）。 */
     private val itemIndex = mutableMapOf<String, VodItem>()
 
-    init {
-        // 本地代理必须最早起来：爬虫的 getAddress()/getPort() 和网盘配置页都依赖它，
-        // 晚起会让首次请求拿到空端口（表现为「云盘配置页打不开」）。
-        runCatching { proxy.start() }
-            .onFailure { _error.value = "本地代理启动失败：${it.message}" }
-        // 手机推送服务常驻（与 TVBox ControlManager 一致）：先听端口，
-        // 用户点「手机推送」时二维码里的地址就是可用的，不用等启动。
-        startPushServer()
-        // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
-        // 少了这一步，重装/重启后首页永远是「还没有片源」。
-        restoreLastSubscription()
-        // 订阅列表要能立刻显示，不必等恢复完成
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            runCatching { refreshSavedSubscriptions() }
-        }
-    }
-
     private fun restoreLastSubscription() {
         // 列表按 added_at DESC，第一条就是最近加载的那条
         val saved = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
@@ -669,5 +652,29 @@ class AppContainer(context: Context) {
 
     fun clearError() {
         _error.value = null
+    }
+
+    // ── 构造收尾 ───────────────────────────────────────────────────
+    // 必须放在类体**最后**：Kotlin 按源码顺序执行属性初始化与 init 块，
+    // 这段里会启动协程去调 loadSubscription → resetHomeState()，
+    // 而 homeXxxState 这些 Compose 状态声明在上面。
+    // 以前这个 init 放在中间，IO 协程抢在状态字段初始化前跑到，
+    // resetHomeState() 写的是 null 的 MutableState → 启动时报
+    // 「恢复上次订阅失败：Attempt to invoke ... MutableState.setValue on a null object reference」。
+    init {
+        // 本地代理必须最早起来：爬虫的 getAddress()/getPort() 和网盘配置页都依赖它，
+        // 晚起会让首次请求拿到空端口（表现为「云盘配置页打不开」）。
+        runCatching { proxy.start() }
+            .onFailure { _error.value = "本地代理启动失败：${it.message}" }
+        // 手机推送服务常驻（与 TVBox ControlManager 一致）：先听端口，
+        // 用户点「手机推送」时二维码里的地址就是可用的，不用等启动。
+        startPushServer()
+        // 启动时恢复上次的订阅：原版是重启后由订阅重放恢复的，
+        // 少了这一步，重装/重启后首页永远是「还没有片源」。
+        restoreLastSubscription()
+        // 订阅列表要能立刻显示，不必等恢复完成
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { refreshSavedSubscriptions() }
+        }
     }
 }
