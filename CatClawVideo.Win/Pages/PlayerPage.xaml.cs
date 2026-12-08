@@ -81,8 +81,6 @@ public sealed partial class PlayerPage : Page
         InitializeComponent();
         Loaded += PlayerPage_Loaded;
         Unloaded += PlayerPage_Unloaded;
-        // 全屏时鼠标一动就唤出控制条（事件会从子元素冒泡到这里）
-        PointerMoved += PlayerPage_PointerMoved;
         _speed = AppPrefs.Current.DefaultSpeed;
         _aspect = AppPrefs.Current.VideoAspect;
         _subScale = AppPrefs.Current.SubtitleScale;
@@ -1442,14 +1440,40 @@ public sealed partial class PlayerPage : Page
         {
             appWindow.SetPresenter(entering ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
             _fullScreen = entering;
-            VideoHost.Margin = entering ? new Thickness(0) : new Thickness(0, 92, 0, 178);
             App.MainWindow?.SetPlayerFullScreen(entering);
+            // 只改一次 VideoHost 尺寸（进入/退出全屏），控制条显隐绝不再动它 ——
+            // 频繁改尺寸会让 mpv 的 D3D11 swapchain 崩（0xc0000005 @ mpv-2.dll）。
+            ApplyPlayerLayout();
             ShowFullScreenControls(entering);
+            if (entering)
+            {
+                StartControlsAutoHide();
+                StartMouseWatch();
+            }
+            else
+            {
+                StopControlsAutoHide();
+                StopMouseWatch();
+            }
         }
         catch (Exception ex)
         {
             App.MainWindow?.ShowStatus("全屏切换失败：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 按当前状态调整视频区位置。
+    /// <para><b>只在进入/退出全屏时调用</b>，绝不能在控制条显隐时调用：
+    /// 改 VideoHost.Margin 会触发 MpvHost.UpdateBounds → SetWindowPos 改变 mpv 渲染窗口尺寸，
+    /// 频繁变尺寸会让 mpv 的 D3D11 swapchain 崩溃（实测 0xc0000005 @ mpv-2.dll）。</para>
+    /// <para>全屏时视频铺满整个屏幕，控制条由独立置顶窗口叠加（不进 XAML 布局，不动 mpv 尺寸）。</para>
+    /// </summary>
+    private void ApplyPlayerLayout()
+    {
+        VideoHost.Margin = _fullScreen
+            ? new Thickness(0)
+            : new Thickness(0, 92, 0, 178);
     }
 
     private void ExitFullScreen()
@@ -1461,8 +1485,9 @@ public sealed partial class PlayerPage : Page
 
         _fullScreen = false;
         StopControlsAutoHide();
-        ShowFullScreenControls(false);
-        VideoHost.Margin = new Thickness(0, 92, 0, 178);
+        StopMouseWatch();
+        ShowControls(true);
+        ApplyPlayerLayout();
         App.MainWindow?.SetPlayerFullScreen(false);
         try
         {
@@ -1473,16 +1498,21 @@ public sealed partial class PlayerPage : Page
         }
     }
 
-    private Window? _fullScreenControlsWindow;
-    private Panel? _bottomControlsParent;
     /// <summary>全屏控制条的自动隐藏计时器（鼠标静止 N 秒后隐藏）。</summary>
     private DispatcherTimer? _controlsHideTimer;
-    /// <summary>控制条隐藏动画用（改 Opacity 让按钮淡出，而不是整个窗口消失）。</summary>
-    private Storyboard? _controlsFade;
     /// <summary>全屏时轮询鼠标位置（mpv 窗口会吃掉 XAML 的 PointerMoved）。</summary>
     private DispatcherTimer? _mouseWatchTimer;
     private Windows.Foundation.Point _lastMousePos;
-
+    private Window? _fullScreenControlsWindow;
+    private Panel? _bottomControlsParent;
+    /// <summary>
+    /// 显示/隐藏全屏控制条。
+    /// <para><b>为什么必须用独立窗口</b>：mpv 的渲染 HWND 是置顶的，会盖住同一位置的
+    /// XAML 元素。所以控制条既不能留在 XAML 里（会被盖住），也不能靠改 VideoHost 尺寸让位
+    /// （频繁改尺寸会让 mpv 的 D3D11 swapchain 崩，实测 0xc0000005 @ mpv-2.dll）。</para>
+    /// <para><b>怎么做到背景透明</b>：用 SetWindowRgn 把窗口裁剪成「只包含各个控件的矩形」，
+    /// 区域之外根本不属于这个窗口 → 100% 透出视频；区域之内是控件自己（按钮有实心底）。</para>
+    /// </summary>
     private void ShowFullScreenControls(bool show)
     {
         if (show)
@@ -1495,15 +1525,11 @@ public sealed partial class PlayerPage : Page
             _bottomControlsParent = BottomControls.Parent as Panel;
             _bottomControlsParent?.Children.Remove(BottomControls);
 
-            // ⚠ 背景必须**完全透明**：这个窗口是浮在 mpv 画面之上的独立 HWND，
-            //   以前用 235 不透明度的深色垫底，等于在画面底部糊了一条 280px 的黑带
-            //   （实测 2560x1080 全屏时挡住整条底边）。
-            //   现在窗口本体全透明，只让按钮/滑条自己带不透明底色，画面完全透出来。
             var host = new Grid
             {
+                // 窗口内容背景必须全透明；可见性完全靠 SetWindowRgn 裁剪出来
                 Background = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0)),
             };
-            // 控制条本身也不要有背景，靠内部控件的 Opacity/底色可见
             BottomControls.Opacity = 1;
             host.Children.Add(BottomControls);
 
@@ -1511,20 +1537,25 @@ public sealed partial class PlayerPage : Page
             RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
             PositionFullScreenControlsWindow();
             _fullScreenControlsWindow.Activate();
-            // 窗口客户区会被裁剪成「只包含控件」的形状，空隙处透出视频
             ApplySolidControlsBackdrop(true);
-            ShowControls(true);
-            // 等一帧让布局稳定（ActualWidth 才可信）再算裁剪区域
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                () => ApplyControlsWindowRegion());
+
+            // ⚠ 裁剪必须等布局完成：窗口刚创建时 ActualWidth 还是 0，
+            //   直接算出来 bands.Count==0 就 return 了，窗口保持整块不透明 ——
+            //   这正是「黑条看得见」的直接原因。用 LayoutUpdated 等到有尺寸再算一次。
+            _regionApplied = false;
+            host.LayoutUpdated -= ControlsHost_LayoutUpdated;
+            host.LayoutUpdated += ControlsHost_LayoutUpdated;
+
             StartControlsAutoHide();
             StartMouseWatch();
             return;
         }
 
         StopControlsAutoHide();
+        StopMouseWatch();
         var controlsWindow = _fullScreenControlsWindow;
         _fullScreenControlsWindow = null;
+        _regionApplied = false;
         if (_bottomControlsParent is not null)
         {
             (BottomControls.Parent as Panel)?.Children.Remove(BottomControls);
@@ -1543,36 +1574,45 @@ public sealed partial class PlayerPage : Page
         }
     }
 
-    /// <summary>
-    /// 让控制条窗口的「空白处」真正透出下面的视频。
-    /// <para><b>踩过的两条死路</b>：WS_EX_LAYERED + 色键、DwmExtendFrameIntoClientArea
-    /// 都试过，对 WinUI 3 全部无效 —— 内容走 DirectComposition 合成，不是 GDI 绘制，
-    /// 色键匹配不到像素；DWM 玻璃也只对「客户区背景」生效，而这里客户区里是 XAML 控件树。
-    /// 实测采样：控制条显示时像素是 (0,0,0)，隐藏时是视频画面色 (112,102,87)，确凿是黑的。</para>
-    /// <para><b>可行做法</b>：SetWindowRgn 把窗口裁剪成「只包含控件实际所在区域」的形状。
-    /// 区域之外根本不属于这个窗口，自然 100% 透出视频；区域内是按钮自己的不透明底，
-    /// 正好符合「背景透明、按钮不透明」的要求。</para>
-    /// <para><b>按横向条带裁而不是逐个控件</b>：控制条是三行（时间 / 进度条 / 按钮行），
-    /// 每行是一条水平长条。只把这三条真实占用的横带纳入窗口区域，横带之间的垂直空隙、
-    /// 以及整条控制条上方的大片空白都不属于窗口 → 完全透出视频。
-    /// 逐控件裁会留下断续的窗口底色小方块（实测 y≈1040 一排 (16,14,11) 就是这种现象）。</para>
-    /// </summary>
-    private void ApplyControlsWindowRegion()
+    private bool _regionApplied;
+
+    private void ControlsHost_LayoutUpdated(object? sender, object e)
     {
-        if (_fullScreenControlsWindow is null)
+        if (_regionApplied || _fullScreenControlsWindow is null)
         {
             return;
+        }
+        if (ApplyControlsWindowRegion())
+        {
+            _regionApplied = true;
+            if (sender is FrameworkElement fe)
+            {
+                fe.LayoutUpdated -= ControlsHost_LayoutUpdated;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把控制条窗口裁剪成「只包含可见控件的矩形集合」。
+    /// <para>这是背景透明的关键：区域之外根本不属于这个窗口，视频会 100% 透出来；
+    /// 区域内是控件本身（按钮有实心底色）。</para>
+    /// <para>逐个控件裁而不是整条横带裁：整条横带会让横带内按钮之间的空隙也变成
+    /// 不透明窗口区域（显示为黑色），逐控件裁才能真正只剩控件本身。</para>
+    /// </summary>
+    /// <returns>成功应用区域返回 true（布局还没就绪时返回 false，等下一次 LayoutUpdated）。</returns>
+    private bool ApplyControlsWindowRegion()
+    {
+        if (_fullScreenControlsWindow is null ||
+            _fullScreenControlsWindow.Content is not FrameworkElement root ||
+            BottomControls.ActualWidth <= 0 || BottomControls.ActualHeight <= 0)
+        {
+            return false;
         }
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow);
-        if (_fullScreenControlsWindow.Content is not FrameworkElement root)
-        {
-            return;
-        }
         var scale = root.XamlRoot?.RasterizationScale ?? 1.0;
 
-        // 三个可交互行（都按可见性过滤，直播时进度条隐藏就不裁）
-        var bands = new List<Rect32>();
-        void AddBand(FrameworkElement fe)
+        var rects = new List<Rect32>();
+        void Add(FrameworkElement fe)
         {
             if (fe.Visibility != Visibility.Visible || fe.ActualWidth <= 0 || fe.ActualHeight <= 0)
             {
@@ -1583,14 +1623,13 @@ public sealed partial class PlayerPage : Page
                 var t = fe.TransformToVisual(root);
                 var b = t.TransformBounds(
                     new Windows.Foundation.Rect(0, 0, fe.ActualWidth, fe.ActualHeight));
-                // 每条横带按窗口全宽裁（横带内部本来就要显示按钮和滑条）
                 var left = (int)Math.Floor(b.X * scale);
-                var right = (int)Math.Ceiling((b.X + b.Width) * scale);
                 var top = (int)Math.Floor(b.Y * scale);
+                var right = (int)Math.Ceiling((b.X + b.Width) * scale);
                 var bottom = (int)Math.Ceiling((b.Y + b.Height) * scale);
                 if (right > left && bottom > top)
                 {
-                    bands.Add(new Rect32 { Left = left, Top = top, Right = right, Bottom = bottom });
+                    rects.Add(new Rect32 { Left = left, Top = top, Right = right, Bottom = bottom });
                 }
             }
             catch
@@ -1598,17 +1637,24 @@ public sealed partial class PlayerPage : Page
             }
         }
 
-        AddBand(TimeRow);
-        AddBand(SeekSlider);
-        AddBand(ControlRow);
-
-        if (bands.Count == 0)
+        // 按钮与滑条是真正需要可见、可点的元素
+        foreach (var btn in EnumerateDescendants<Button>(BottomControls))
         {
-            return;
+            Add(btn);
+        }
+        foreach (var tb in EnumerateDescendants<TextBlock>(BottomControls))
+        {
+            Add(tb);
+        }
+        Add(SeekSlider);
+
+        if (rects.Count == 0)
+        {
+            return false;
         }
 
         IntPtr combined = CreateRectRgn(0, 0, 0, 0);
-        foreach (var r in bands)
+        foreach (var r in rects)
         {
             IntPtr one = CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
             CombineRgn(combined, combined, one, RgnOr);
@@ -1617,6 +1663,26 @@ public sealed partial class PlayerPage : Page
         if (SetWindowRgn(hwnd, combined, true) == 0)
         {
             DeleteObject(combined);
+            return false;
+        }
+        LogRegionResult(rects);
+        return true;
+    }
+
+    private static void LogRegionResult(List<Rect32> rects)
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append("[fs-controls] 裁剪区域 ").Append(rects.Count).Append(" 块 | ");
+            foreach (var r in rects.Take(6))
+            {
+                sb.Append($"({r.Left},{r.Top})-({r.Right},{r.Bottom}) ");
+            }
+            System.Diagnostics.Debug.WriteLine(sb.ToString());
+        }
+        catch
+        {
         }
     }
 
@@ -1643,15 +1709,40 @@ public sealed partial class PlayerPage : Page
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 
-    /// <summary>给控制条里的按钮加深色实心底，保证在任意画面上都看得清（透明背景下的对比度）。</summary>
+    private static void RemoveWindowFrame(IntPtr hwnd)
+    {
+        var style = GetWindowLongW(hwnd, GwlStyle);
+        SetWindowLongW(hwnd, GwlStyle,
+            style & ~(int)(WsCaption | WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu | WsBorder | WsDlgFrame));
+        var exStyle = GetWindowLongW(hwnd, GwlExStyle);
+        SetWindowLongW(hwnd, GwlExStyle, exStyle | WsExToolWindow);
+        SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0,
+            SwpNoMove | SwpNoSize | SwpFrameChanged | SwpNoActivate);
+    }
+
+    /// <summary>控制条窗口贴到屏幕底部，高度按控制条实际需要给足余量。</summary>
+    private void PositionFullScreenControlsWindow()
+    {
+        if (_fullScreenControlsWindow is null || App.MainWindow is null)
+        {
+            return;
+        }
+        var position = App.MainWindow.AppWindow.Position;
+        var size = App.MainWindow.AppWindow.Size;
+        const int controlsHeight = 200;
+        _fullScreenControlsWindow.AppWindow.MoveAndResize(
+            new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
+    }
+
+    /// <summary>给控制条里的按钮加深色实心底，保证在任意画面上都看得清。</summary>
     private void ApplySolidControlsBackdrop(bool apply)
     {
         var brush = apply
             ? new SolidColorBrush(ColorHelper.FromArgb(0xE6, 0x12, 0x10, 0x0C))
-            : null;
+            : new SolidColorBrush(Colors.Transparent);
         foreach (var button in EnumerateDescendants<Button>(BottomControls))
         {
-            button.Background = brush ?? new SolidColorBrush(Colors.Transparent);
+            button.Background = brush;
             button.CornerRadius = new CornerRadius(19);
             button.Padding = new Thickness(6, 0, 6, 0);
         }
@@ -1675,45 +1766,38 @@ public sealed partial class PlayerPage : Page
         }
     }
 
-    /// <summary>显示/隐藏控制条（淡入淡出，不销毁窗口，避免反复重建）。</summary>
+    /// <summary>
+    /// 显示/隐藏全屏控制条：靠挪动窗口而不是改 Opacity。
+    /// <para>不能只改 Opacity —— 窗口区域的裁剪是物理的，透明度要配合窗口位置才有意义；
+    /// 挪到屏幕下方之外最省事，也避免 WinUI 的 AppWindow.Hide 之后 Show 唤不回来。</para>
+    /// </summary>
     private void ShowControls(bool show)
     {
-        // 控制条在独立窗口里。淡出后再用 MoveAndResize 把它挪到屏幕外
-        // （不用 AppWindow.Hide：WinUI 的 Hide 之后 Show 不可靠，实测唤不回来）。
-        if (_fullScreenControlsWindow is not null && App.MainWindow is not null)
+        if (_fullScreenControlsWindow is null || App.MainWindow is null)
         {
-            var position = App.MainWindow.AppWindow.Position;
-            var size = App.MainWindow.AppWindow.Size;
-            const int controlsHeight = 220;
-            if (show)
+            return;
+        }
+        var position = App.MainWindow.AppWindow.Position;
+        var size = App.MainWindow.AppWindow.Size;
+        const int controlsHeight = 200;
+        if (show)
+        {
+            _fullScreenControlsWindow.AppWindow.MoveAndResize(
+                new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
+            if (!_regionApplied)
             {
-                _fullScreenControlsWindow.AppWindow.MoveAndResize(
-                    new RectInt32(position.X, position.Y + size.Height - controlsHeight,
-                        size.Width, controlsHeight));
-                // 每次显示都重算裁剪区域（控件位置可能因内容变化而移动）
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                    () => ApplyControlsWindowRegion());
-            }
-            else
-            {
-                // 挪到屏幕下方之外（保留窗口存活，避免重建闪烁）
-                _fullScreenControlsWindow.AppWindow.MoveAndResize(
-                    new RectInt32(position.X, position.Y + size.Height + 200,
-                        size.Width, controlsHeight));
+                // 区域还没算出来（首次显示），再催一次
+                if (ApplyControlsWindowRegion())
+                {
+                    _regionApplied = true;
+                }
             }
         }
-
-        var fade = new DoubleAnimation
+        else
         {
-            To = show ? 1.0 : 0.0,
-            Duration = new Duration(TimeSpan.FromMilliseconds(160)),
-            EnableDependentAnimation = true,
-        };
-        Storyboard.SetTarget(fade, BottomControls);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        _controlsFade = new Storyboard();
-        _controlsFade.Children.Add(fade);
-        _controlsFade.Begin();
+            _fullScreenControlsWindow.AppWindow.MoveAndResize(
+                new RectInt32(position.X, position.Y + size.Height + 300, size.Width, controlsHeight));
+        }
     }
 
     private void StartControlsAutoHide()
@@ -1732,14 +1816,50 @@ public sealed partial class PlayerPage : Page
             _controlsHideTimer.Stop();
             _controlsHideTimer.Tick -= ControlsHideTimer_Tick;
         }
-        StopMouseWatch();
+    }
+
+    private void ControlsHideTimer_Tick(object? sender, object e)
+    {
+        if (!_fullScreen)
+        {
+            StopControlsAutoHide();
+            return;
+        }
+        // 鼠标停在控制条上时不隐藏，避免用户正要点按钮它却消失了
+        var pos = GetCursorPoint();
+        if (_fullScreen && IsCursorOverControls(pos))
+        {
+            return;
+        }
+        ShowControls(false);
+        _controlsHideTimer?.Stop();
+    }
+
+    /// <summary>鼠标是否落在底部控制条条带内（用窗口坐标判断，不依赖 XAML 命中测试）。</summary>
+    private bool IsCursorOverControls(Windows.Foundation.Point cursor)
+    {
+        if (App.MainWindow is null)
+        {
+            return false;
+        }
+        try
+        {
+            var p = App.MainWindow.AppWindow.Position;
+            var s = App.MainWindow.AppWindow.Size;
+            var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
+            var bandTop = p.Y + s.Height - (int)(120 * scale);
+            return cursor.Y >= bandTop && cursor.Y <= p.Y + s.Height;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
     /// 全屏时轮询全局鼠标位置来唤出控制条。
-    /// <para><b>为什么不用 PointerMoved</b>：mpv 的渲染窗口是独立 HWND 且置顶，
-    /// 鼠标在画面上移动时事件被它吃掉，XAML 的 PointerMoved 根本收不到
-    /// （实测唤不出控制条）。用 GetCursorPos 轮询最可靠，开销也可忽略。</para>
+    /// <para>为什么不用 PointerMoved：鼠标在视频画面上移动时，事件被 mpv 的 HWND 吃掉，
+    /// XAML 的 PointerMoved 收不到。GetCursorPos 轮询最可靠，200ms 开销可忽略。</para>
     /// </summary>
     private void StartMouseWatch()
     {
@@ -1777,57 +1897,11 @@ public sealed partial class PlayerPage : Page
 
     private static Windows.Foundation.Point GetCursorPoint()
     {
-        return GetCursorPos(out var pt) ? new Windows.Foundation.Point(pt.X, pt.Y)
-            : new Windows.Foundation.Point(0, 0);
-    }
-
-    /// <summary>鼠标静止 3 秒后隐藏控制条；任何鼠标移动都会重新计时并显示。</summary>
-    private void ControlsHideTimer_Tick(object? sender, object e)
-    {
-        if (!_fullScreen)
+        if (GetCursorPos(out var pt))
         {
-            StopControlsAutoHide();
-            return;
+            return new Windows.Foundation.Point(pt.X, pt.Y);
         }
-        ShowControls(false);
-        _controlsHideTimer?.Stop();
-    }
-
-    private void PlayerPage_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_fullScreen)
-        {
-            return;
-        }
-        ShowControls(true);
-        StartControlsAutoHide();
-    }
-
-    private void PositionFullScreenControlsWindow()
-    {
-        if (_fullScreenControlsWindow is null || App.MainWindow is null)
-        {
-            return;
-        }
-
-        var position = App.MainWindow.AppWindow.Position;
-        var size = App.MainWindow.AppWindow.Size;
-        // 高度给足：控制条本体约 150px，留出余量避免按钮被裁；
-        // 窗口背景全透明，所以「窗口比控制条大」不会产生黑边。
-        const int controlsHeight = 220;
-        _fullScreenControlsWindow.AppWindow.MoveAndResize(
-            new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
-    }
-
-    private static void RemoveWindowFrame(IntPtr hwnd)
-    {
-        var style = GetWindowLongW(hwnd, GwlStyle);
-        SetWindowLongW(hwnd, GwlStyle,
-            style & ~(WsCaption | WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu | WsBorder | WsDlgFrame));
-        var exStyle = GetWindowLongW(hwnd, GwlExStyle);
-        SetWindowLongW(hwnd, GwlExStyle, exStyle | WsExToolWindow);
-        SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0,
-            SwpNoMove | SwpNoSize | SwpFrameChanged | SwpNoActivate);
+        return new Windows.Foundation.Point(0, 0);
     }
 
     private async void TestSignal_Click(object sender, RoutedEventArgs e)
