@@ -1527,8 +1527,8 @@ public sealed partial class PlayerPage : Page
 
             var host = new Grid
             {
-                // 窗口内容背景必须全透明；可见性完全靠 SetWindowRgn 裁剪出来
-                Background = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0)),
+                // 不透明黑底：窗口整体 alpha 负责让它「半透明」，合成后就是 TVBox 那种暗带
+                Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0A, 0x0A, 0x0A)),
             };
             BottomControls.Opacity = 1;
             host.Children.Add(BottomControls);
@@ -1593,115 +1593,54 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>
-    /// 把控制条窗口裁剪成「只包含可见控件的矩形集合」。
-    /// <para>这是背景透明的关键：区域之外根本不属于这个窗口，视频会 100% 透出来；
-    /// 区域内是控件本身（按钮有实心底色）。</para>
-    /// <para>逐个控件裁而不是整条横带裁：整条横带会让横带内按钮之间的空隙也变成
-    /// 不透明窗口区域（显示为黑色），逐控件裁才能真正只剩控件本身。</para>
+    /// 把控制条窗口做成「整条半透明暗底 + 半透明按钮」，对齐 TVBox 的观感。
+    /// <para><b>为什么不是逐控件裁剪</b>：TVBox 的控制条是一整条半透明暗色带（能看到画面透出来），
+    /// 按钮是比底更亮一点的半透明圆角块。逐控件裁剪只能做「完全不透明或完全不存在」，
+    /// 做不出这种层次。</para>
+    /// <para><b>怎么实现半透明</b>：WS_EX_LAYERED + SetLayeredWindowAttributes(LWA_ALPHA)。
+    /// 这是整窗统一 alpha，由 DWM 合成时应用，不像色键那样要求 GDI 绘制，对 WinUI 3 有效。</para>
     /// </summary>
-    /// <returns>成功应用区域返回 true（布局还没就绪时返回 false，等下一次 LayoutUpdated）。</returns>
+    /// <returns>成功应用返回 true（布局还没就绪时返回 false，等下一次 LayoutUpdated）。</returns>
     private bool ApplyControlsWindowRegion()
     {
         if (_fullScreenControlsWindow is null ||
             _fullScreenControlsWindow.Content is not FrameworkElement root ||
-            BottomControls.ActualWidth <= 0 || BottomControls.ActualHeight <= 0)
+            App.MainWindow is null)
         {
             return false;
         }
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow);
+        var size = App.MainWindow.AppWindow.Size;
+        const int controlsHeight = 200;
         var scale = root.XamlRoot?.RasterizationScale ?? 1.0;
+        _ = scale;
 
-        var rects = new List<Rect32>();
-        void Add(FrameworkElement fe)
+        // 区域 = 整条底带（全宽 × 控制条高度），不再逐控件抠洞
+        IntPtr rgn = CreateRectRgn(0, 0, size.Width, controlsHeight);
+        if (SetWindowRgn(hwnd, rgn, true) == 0)
         {
-            if (fe.Visibility != Visibility.Visible || fe.ActualWidth <= 0 || fe.ActualHeight <= 0)
-            {
-                return;
-            }
-            try
-            {
-                var t = fe.TransformToVisual(root);
-                var b = t.TransformBounds(
-                    new Windows.Foundation.Rect(0, 0, fe.ActualWidth, fe.ActualHeight));
-                var left = (int)Math.Floor(b.X * scale);
-                var top = (int)Math.Floor(b.Y * scale);
-                var right = (int)Math.Ceiling((b.X + b.Width) * scale);
-                var bottom = (int)Math.Ceiling((b.Y + b.Height) * scale);
-                if (right > left && bottom > top)
-                {
-                    rects.Add(new Rect32 { Left = left, Top = top, Right = right, Bottom = bottom });
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        // 按钮与滑条是真正需要可见、可点的元素
-        foreach (var btn in EnumerateDescendants<Button>(BottomControls))
-        {
-            Add(btn);
-        }
-        foreach (var tb in EnumerateDescendants<TextBlock>(BottomControls))
-        {
-            Add(tb);
-        }
-        Add(SeekSlider);
-
-        if (rects.Count == 0)
-        {
+            DeleteObject(rgn);
             return false;
         }
 
-        IntPtr combined = CreateRectRgn(0, 0, 0, 0);
-        foreach (var r in rects)
-        {
-            IntPtr one = CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
-            CombineRgn(combined, combined, one, RgnOr);
-            DeleteObject(one);
-        }
-        if (SetWindowRgn(hwnd, combined, true) == 0)
-        {
-            DeleteObject(combined);
-            return false;
-        }
-        LogRegionResult(rects);
+        // 整窗半透明：alpha=200/255 ≈ 78%，能明显看到视频透出但不影响按钮可读性
+        var ex = GetWindowLongW(hwnd, GwlExStyle);
+        SetWindowLongW(hwnd, GwlExStyle, ex | WsExLayered);
+        SetLayeredWindowAttributes(hwnd, 0, ControlsAlpha, LwaAlpha);
         return true;
     }
 
-    private static void LogRegionResult(List<Rect32> rects)
-    {
-        try
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.Append("[fs-controls] 裁剪区域 ").Append(rects.Count).Append(" 块 | ");
-            foreach (var r in rects.Take(6))
-            {
-                sb.Append($"({r.Left},{r.Top})-({r.Right},{r.Bottom}) ");
-            }
-            System.Diagnostics.Debug.WriteLine(sb.ToString());
-        }
-        catch
-        {
-        }
-    }
+    /// <summary>控制条窗口整体不透明度（0-255）。对齐 TVBox：暗底约 78%，按钮再亮一档。</summary>
+    private const byte ControlsAlpha = 200;
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Rect32
-    {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
+    private const int WsExLayered = 0x00080000;
+    private const uint LwaAlpha = 0x00000002;
 
-    private const int RgnOr = 2;
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint colorKey, byte alpha, uint flags);
 
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
-
-    [DllImport("gdi32.dll")]
-    private static extern int CombineRgn(IntPtr dest, IntPtr src1, IntPtr src2, int mode);
 
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr obj);
@@ -1734,17 +1673,21 @@ public sealed partial class PlayerPage : Page
             new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
     }
 
-    /// <summary>给控制条里的按钮加深色实心底，保证在任意画面上都看得清。</summary>
+    /// <summary>
+    /// 控制条配色对齐 TVBox：整条半透明暗底 + 比底略亮的半透明圆角按钮。
+    /// <para>窗口整体已经有 alpha（见 <see cref="ControlsAlpha"/>），所以这里用
+    /// 「不透明黑底 + 浅灰按钮」，合成后自然变成 TVBox 那种层次。</para>
+    /// </summary>
     private void ApplySolidControlsBackdrop(bool apply)
     {
         var brush = apply
-            ? new SolidColorBrush(ColorHelper.FromArgb(0xE6, 0x12, 0x10, 0x0C))
+            ? new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x28, 0x28, 0x28))
             : new SolidColorBrush(Colors.Transparent);
         foreach (var button in EnumerateDescendants<Button>(BottomControls))
         {
             button.Background = brush;
-            button.CornerRadius = new CornerRadius(19);
-            button.Padding = new Thickness(6, 0, 6, 0);
+            button.CornerRadius = new CornerRadius(8);
+            button.Padding = new Thickness(10, 0, 10, 0);
         }
     }
 
