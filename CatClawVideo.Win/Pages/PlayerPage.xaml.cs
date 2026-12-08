@@ -1610,12 +1610,16 @@ public sealed partial class PlayerPage : Page
             return false;
         }
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow);
-        var size = App.MainWindow.AppWindow.Size;
-        const int controlsHeight = 200;
         var scale = root.XamlRoot?.RasterizationScale ?? 1.0;
-        _ = scale;
+        var controlsHeight = GetControlsWindowHeight(scale);
 
-        // 区域 = 整条底带（全宽 × 控制条高度），不再逐控件抠洞
+        // 布局定下来后按真实高度重新贴底（初始用的是兜底高度，可能偏大）
+        var position = App.MainWindow.AppWindow.Position;
+        var size = App.MainWindow.AppWindow.Size;
+        _fullScreenControlsWindow.AppWindow.MoveAndResize(
+            new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
+
+        // 区域 = 整条底带（全宽 × 控制条真实高度）
         IntPtr rgn = CreateRectRgn(0, 0, size.Width, controlsHeight);
         if (SetWindowRgn(hwnd, rgn, true) == 0)
         {
@@ -1628,6 +1632,26 @@ public sealed partial class PlayerPage : Page
         SetWindowLongW(hwnd, GwlExStyle, ex | WsExLayered);
         SetLayeredWindowAttributes(hwnd, 0, ControlsAlpha, LwaAlpha);
         return true;
+    }
+
+    /// <summary>
+    /// 控制条窗口需要的高度 = 内容实际高度 + 上下留白。
+    /// <para>不再写死 200px：那样底部会有一大片「有半透明黑底但没有任何控件」的空白，
+    /// 视觉上就是「工具栏占了一大块」。</para>
+    /// </summary>
+    private int GetControlsWindowHeight(double scale)
+    {
+        // BottomControls 的 Margin 是 "34,0,34,22"，上下留白都要算进去
+        var contentHeight = BottomControls.ActualHeight;
+        if (contentHeight <= 0)
+        {
+            // 布局还没就绪：给一个够用的兜底（三行内容约 100 逻辑像素）
+            contentHeight = 100;
+        }
+        var topGap = 8.0;
+        var bottomGap = Math.Max(BottomControls.Margin.Bottom, 10.0);
+        var logical = contentHeight + topGap + bottomGap;
+        return Math.Max(80, (int)Math.Ceiling(logical * scale));
     }
 
     /// <summary>控制条窗口整体不透明度（0-255）。对齐 TVBox：暗底约 78%，按钮再亮一档。</summary>
@@ -1668,7 +1692,8 @@ public sealed partial class PlayerPage : Page
         }
         var position = App.MainWindow.AppWindow.Position;
         var size = App.MainWindow.AppWindow.Size;
-        const int controlsHeight = 200;
+        var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
+        var controlsHeight = GetControlsWindowHeight(scale);
         _fullScreenControlsWindow.AppWindow.MoveAndResize(
             new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
     }
@@ -1722,7 +1747,8 @@ public sealed partial class PlayerPage : Page
         }
         var position = App.MainWindow.AppWindow.Position;
         var size = App.MainWindow.AppWindow.Size;
-        const int controlsHeight = 200;
+        var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
+        var controlsHeight = GetControlsWindowHeight(scale);
         if (show)
         {
             _fullScreenControlsWindow.AppWindow.MoveAndResize(
