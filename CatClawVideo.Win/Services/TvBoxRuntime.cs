@@ -728,10 +728,20 @@ public sealed class TvBoxRuntime : IDisposable
     private sealed class BridgeChannel
     {
         public int Index;
+        /// <summary>宿主侧端口（重连时用）。</summary>
+        public int HostPort;
         public TcpClient? Client;
         public StreamWriter? Out;
         public StreamReader? Reader;
+        /// <summary>TCP 连接是否还活着（连接层）。</summary>
         public volatile bool Ready;
+        /// <summary>
+        /// 服务是否真的可用（启动时 ping 通过）。
+        /// <para>⚠ 与 <see cref="Ready"/> 不同：qemu 的 hostfwd 会替 guest 接受 TCP 连接，
+        /// 所以「连上了」不代表「桥进程在监听」。实测主桥 TCP 可连但 ping 无响应，
+        /// 而 C# 把 23 个站点全绑到它上面 → 每个请求都等到超时，这就是卡顿的根因。</para>
+        /// </summary>
+        public volatile bool Usable;
         public readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> Pending = new();
         public readonly SemaphoreSlim WriteGate = new(1, 1);
     }
@@ -747,6 +757,8 @@ public sealed class TvBoxRuntime : IDisposable
     private readonly Dictionary<string, int> _channelBinding = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _channelBindingLock = new();
     private int _channelBindCursor;
+    /// <summary>后台通道健康检查的取消源（桥就绪后启动，关桥时取消）。</summary>
+    private CancellationTokenSource? _channelProbeCts;
 
     // guest 里爬虫的 /proxy 与 GoProxy 都绑在 guest 回环，宿主经 hostfwd 隧道才可达。
     // 端口由 ArtBridgeHost 的 TUNNELS= 行给出（每次起 VM 动态分配）。
@@ -778,8 +790,159 @@ public sealed class TvBoxRuntime : IDisposable
 
     public bool IsReady => _ready && _process is { HasExited: false };
 
+    /// <summary>
+    /// 启动时逐条 ping 所有桥通道，把「连得上但不响应」的通道标成不可用。
+    /// <para>为什么必须做：qemu 的 hostfwd 会替 guest 接受 TCP 连接，所以主桥可能
+    /// TCP 可连、但 guest 里的桥进程没在监听（实测 19600 端口 ping 一直超时，
+    /// 而 19644/19648 能正常回 pong）。不做这一步，所有站点都会被绑到死通道上，
+    /// 每个请求都等超时 —— 表现为「加载/搜索特别卡」。</para>
+    /// <para>注意：guest 的 GuestMain 是**单连接串行服务**，C# 刚连上时它可能还在
+    /// 初始化（加载 gb.dex / ART），accept 了连接但还没开始读 —— 这时 ping 会超时。
+    /// 所以这里失败不代表永久不可用，后续由 <see cref="StartChannelHealthMonitor"/>
+    /// 定期重探，恢复了就重新纳入调度。</para>
+    /// </summary>
+    private async Task ProbeChannelsAtStartupAsync()
+    {
+        List<BridgeChannel> copy;
+        lock (_channelBindingLock)
+        {
+            copy = _channels.ToList();
+        }
+        foreach (var ch in copy)
+        {
+            var sw = Stopwatch.StartNew();
+            var ok = false;
+            string why = "";
+            try
+            {
+                var payload = new JsonObject { ["op"] = "ping" };
+                // 3s：只是快速筛掉明显没响应的，慢的交给后台重探，别拖慢启动
+                var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(3))
+                    .ConfigureAwait(false);
+                ok = reply.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True;
+                if (!ok)
+                {
+                    why = " 返回不是 pong";
+                }
+            }
+            catch (Exception ex)
+            {
+                why = " " + ex.GetType().Name;
+            }
+            ch.Usable = ok;
+            LoadLog($"通道 ch{ch.Index} 启动探测：{(ok ? "可用" : "暂未响应，后台重试")}" +
+                    $"（{sw.ElapsedMilliseconds}ms{why}）");
+        }
+    }
+
+    /// <summary>
+    /// 后台健康检查：定期重探「暂不可用」的通道，恢复后重新纳入调度。
+    /// <para>没有这个的话，启动瞬间没响应的桥会被永久判死，多桥并行就永远起不来
+    /// （实测副桥在 ART 初始化期间 ping 超时，几分钟后完全正常）。</para>
+    /// </summary>
+    private void StartChannelHealthMonitor()
+    {
+        _channelProbeCts?.Cancel();
+        _channelProbeCts = new CancellationTokenSource();
+        var token = _channelProbeCts.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+                    await ReProbeDeadChannelsAsync(token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    // 健康检查本身不允许影响主流程
+                }
+            }
+        }, token);
+    }
+
+    private void StopChannelHealthMonitor()
+    {
+        try
+        {
+            _channelProbeCts?.Cancel();
+        }
+        catch
+        {
+        }
+        _channelProbeCts = null;
+    }
+
+    private async Task ReProbeDeadChannelsAsync(CancellationToken token)
+    {
+        List<BridgeChannel> dead;
+        lock (_channelBindingLock)
+        {
+            dead = _channels.Where(c => !c.Usable).ToList();
+        }
+        foreach (var ch in dead)
+        {
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+            // ⚠ 必须重连再探，不能复用旧连接：
+            // C# 启动时连副桥那一刻 guest 里的桥还没开始监听，qemu 的 hostfwd
+            // 接受了 TCP 但转发失败，这条连接从此是死的（发什么都收不到回包）。
+            // 只重发 ping 永远超时，只有换一条新连接才行。
+            if (await TryReconnectAndPingAsync(ch, token).ConfigureAwait(false))
+            {
+                ch.Usable = true;
+                LoadLog($"通道 ch{ch.Index} 恢复可用（重连后探测通过），现已纳入调度");
+            }
+        }
+    }
+
+    /// <summary>断开旧连接 → 重新建立 → ping 一次。成功返回 true。</summary>
+    private async Task<bool> TryReconnectAndPingAsync(BridgeChannel ch, CancellationToken token)
+    {
+        if (ch.HostPort <= 0)
+        {
+            return false;
+        }
+        TcpClient? sc = null;
+        try
+        {
+            try { ch.Client?.Close(); } catch { }
+            try { ch.Out?.Dispose(); } catch { }
+            try { ch.Reader?.Dispose(); } catch { }
+            ch.Ready = false;
+
+            sc = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(TimeSpan.FromSeconds(6));
+            await sc.ConnectAsync("127.0.0.1", ch.HostPort, cts.Token).ConfigureAwait(false);
+            var ss = sc.GetStream();
+            ch.Client = sc;
+            ch.Out = new StreamWriter(ss, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            ch.Reader = new StreamReader(ss, Encoding.UTF8);
+            ch.Ready = true;
+            _ = Task.Run(() => ReadLoopAsync(ch.Reader!, ch));
+
+            var payload = new JsonObject { ["op"] = "ping" };
+            var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(4))
+                .ConfigureAwait(false);
+            return reply.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True;
+        }
+        catch
+        {
+            try { sc?.Dispose(); } catch { }
+            return false;
+        }
+    }
+
     /// <summary>已连上且可用的 ART 桥通道数（1 = 单桥；诊断页显示）。</summary>
-    public int BridgeChannelCount => _channels.Count(c => c.Ready);
+    public int BridgeChannelCount => _channels.Count(c => c.Usable);
 
     /// <summary>通道占用摘要（诊断用）：ch0=3 条站点，ch1=2 条…</summary>
     /// <summary>
@@ -1167,6 +1330,7 @@ public sealed class TvBoxRuntime : IDisposable
             var primary = new BridgeChannel
             {
                 Index = 0,
+                HostPort = port,
                 Client = client,
                 Out = _artOut,
                 Reader = reader,
@@ -1224,6 +1388,7 @@ public sealed class TvBoxRuntime : IDisposable
                     var ch = new BridgeChannel
                     {
                         Index = _channels.Count,
+                        HostPort = sp,
                         Client = sc,
                         Out = new StreamWriter(ss, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" },
                         Reader = new StreamReader(ss, Encoding.UTF8),
@@ -1245,8 +1410,20 @@ public sealed class TvBoxRuntime : IDisposable
             // 之前在主桥连上后就置 true，其他线程立刻看到「桥已就绪」进来 PickChannel，
             // 那时 _channels 还只有 1 条，于是把站点永久绑到 ch0 —— 副桥连上了却永远用不到
             // （实测：3 条通道全就绪，但 23 个站点全在 ch0，从未出现过 ch1/ch2）。
+            //
+            // 连接成功 ≠ 服务可用：qemu hostfwd 会替 guest 接受 TCP，所以主桥可能
+            // 「连得上但不响应」。这里逐条 ping 一次，只有真回 pong 的才允许分配站点。
+            await ProbeChannelsAtStartupAsync().ConfigureAwait(false);
             _artReady = true;
-            LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} 通道数={_channels.Count}");
+            StartChannelHealthMonitor();
+            var usableCount = _channels.Count(c => c.Usable);
+            LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} " +
+                    $"通道数={_channels.Count}（可用 {usableCount}）");
+            if (usableCount == 0)
+            {
+                LoadLog("⚠ 所有桥通道 ping 都不通：站点调用会回退主桥并可能超时，" +
+                        "请在诊断页查看「ART 桥通道」与 art-bridge.log 的 guest 日志");
+            }
         }
         finally
         {
@@ -1783,33 +1960,78 @@ public sealed class TvBoxRuntime : IDisposable
     /// 按站点 key 稳定哈希选一条可用桥通道。同一站点永远落到同一通道：
     /// 每条桥是独立 ART 虚拟机，spider 实例与 jar 缓存不共享，换通道必须重新 load。
     /// </summary>
+    /// <summary>
+    /// 从「可用通道池」里按站点 key 稳定分配一条通道（纯函数，便于自检）。
+    /// <para>binding 存的是**物理通道号**，不是池下标 —— 池会因某条通道挂掉而变化，
+    /// 存池下标会让同一个站点指到另一条桥（spider 实例在原来的桥里，换了就找不到）。</para>
+    /// </summary>
+    /// <param name="siteKey">站点 key；空则取池里第一条</param>
+    /// <param name="poolIndices">可用通道的物理号，例如主桥挂了就是 [1,2]</param>
+    /// <param name="binding">站点 → 物理通道号</param>
+    /// <param name="cursor">轮转游标（会被就地更新）</param>
+    internal static int PickFromPool(
+        string? siteKey, IReadOnlyList<int> poolIndices,
+        Dictionary<string, int> binding, ref int cursor)
+    {
+        if (poolIndices.Count == 0)
+        {
+            return 0;
+        }
+        if (string.IsNullOrEmpty(siteKey) || poolIndices.Count == 1)
+        {
+            return poolIndices[0];
+        }
+        if (binding.TryGetValue(siteKey, out var bound) && poolIndices.Contains(bound))
+        {
+            return bound;
+        }
+        var pick = poolIndices[cursor++ % poolIndices.Count];
+        binding[siteKey] = pick;
+        return pick;
+    }
+
+    /// <summary>
+    /// 从「可用通道池」里按站点 key 稳定分配一条通道。
+    /// <para>binding 存的是**物理通道号**（BridgeChannel.Index），不是池下标 ——
+    /// 池会因某条通道挂掉而变化，存池下标会导致同一个站点指到别的桥。</para>
+    /// <para>如果站点原来绑的通道已经不可用，会重新绑到池里的一条（该站点需要重新 load，
+    /// 因为 spider 实例只存在于原桥）。</para>
+    /// </summary>
     private BridgeChannel? PickChannel(string? siteKey)
     {
-        if (_channels.Count == 0)
+        List<BridgeChannel> all;
+        List<BridgeChannel> usable;
+        lock (_channelBindingLock)
+        {
+            all = _channels.ToList();
+            usable = _channels.Where(c => c.Usable).ToList();
+        }
+        if (all.Count == 0)
         {
             return null;
         }
-        if (_channels.Count == 1 || string.IsNullOrEmpty(siteKey))
+        // 全都不通时退回全部通道（至少还能试，比直接失败好）
+        var pool = usable.Count > 0 ? usable : all;
+        if (pool.Count == 1)
         {
-            var firstAlive = _channels.FirstOrDefault(c => c.Ready);
-            return firstAlive ?? _channels[0];
+            return pool[0];
         }
-        // 站点 → 通道必须**永久稳定**：spider 实例只存在于它当初 load 的那条桥，
-        // load 与后续 call 一旦落到不同通道就会命中空实例（实测 site not loaded / init NPE）。
-        // ⚠ 不能用「哈希 % _channels.Count」：通道数是握手后才确定的（先 1 后 3），
-        //   同一站点会算出不同下标。规则见 AssignChannel。
+
+        var poolIndices = pool.Select(c => c.Index).ToList();
         lock (_channelBindingLock)
         {
-            var before = _channelBinding.Count;
-            var bound = AssignChannel(siteKey, _channels.Count, _channelBinding, ref _channelBindCursor);
-            if (_channelBinding.Count != before)
+            var had = _channelBinding.TryGetValue(siteKey ?? "", out var boundIndex);
+            var pick = PickFromPool(siteKey, poolIndices, _channelBinding, ref _channelBindCursor);
+            var pickChannel = pool.FirstOrDefault(c => c.Index == pick) ?? pool[0];
+            if (had && boundIndex != pick)
             {
-                // 多桥排障：站点第一次绑到哪条通道、当时几条就绪。
-                // 没有这行时「所有站点都落在 ch0」只能靠猜（实测踩过）。
-                LoadLog($"通道绑定 site={siteKey} 共{_channels.Count}条" +
-                        $"(就绪{_channels.Count(c => c.Ready)}) → ch{bound}");
+                LoadLog($"通道重绑 site={siteKey}：原 ch{boundIndex} 已不可用 → ch{pickChannel.Index}");
             }
-            return _channels[bound];
+            else if (!had)
+            {
+                LoadLog($"通道绑定 site={siteKey} 共{all.Count}条(可用{usable.Count}) → ch{pickChannel.Index}");
+            }
+            return pickChannel;
         }
     }
 
@@ -2147,6 +2369,7 @@ public sealed class TvBoxRuntime : IDisposable
 
     public void Dispose()
     {
+        StopChannelHealthMonitor();
         try
         {
             _process?.Kill(entireProcessTree: true);

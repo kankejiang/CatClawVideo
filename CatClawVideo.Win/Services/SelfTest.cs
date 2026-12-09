@@ -396,40 +396,57 @@ public static class SelfTest
     /// </summary>
     private static void TestChannelAssignment()
     {
-        // ① 单通道：全部落 0
+        // ① 单通道：全部落该通道
         var b1 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var c1 = 0;
         Check("通道分配: 单通道全落 ch0",
-            TvBoxRuntime.AssignChannel("a", 1, b1, ref c1) == 0 &&
-            TvBoxRuntime.AssignChannel("b", 1, b1, ref c1) == 0);
+            TvBoxRuntime.PickFromPool("a", new[] { 0 }, b1, ref c1) == 0 &&
+            TvBoxRuntime.PickFromPool("b", new[] { 0 }, b1, ref c1) == 0);
 
         // ② 三通道轮转：a→0 b→1 c→2 d→0
         var b2 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var c2 = 0;
         var seq = new[] { "a", "b", "c", "d" }
-            .Select(k => TvBoxRuntime.AssignChannel(k, 3, b2, ref c2)).ToArray();
+            .Select(k => TvBoxRuntime.PickFromPool(k, new[] { 0, 1, 2 }, b2, ref c2)).ToArray();
         Check("通道分配: 三通道按到达顺序轮转",
             seq.SequenceEqual(new[] { 0, 1, 2, 0 }), string.Join(",", seq));
 
         // ③ 同站点永远同通道（重复调用不改变）
         var same = new[] { 1, 1, 1, 1 }
-            .Select(_ => TvBoxRuntime.AssignChannel("b", 3, b2, ref c2)).ToArray();
+            .Select(_ => TvBoxRuntime.PickFromPool("b", new[] { 0, 1, 2 }, b2, ref c2)).ToArray();
         Check("通道分配: 同站点重复调用结果稳定",
             same.All(x => x == 1), string.Join(",", same));
 
-        // ④ 通道数后来从 1 变 3：已绑定站点不重算（否则 spider 实例找不到）
+        // ④ 池从 [0] 变 [0,1,2]：已绑定站点不漂移（否则 spider 实例找不到）
         var b4 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var c4 = 0;
-        var first = TvBoxRuntime.AssignChannel("x", 1, b4, ref c4);   // 单通道时落 0
-        var after = TvBoxRuntime.AssignChannel("x", 3, b4, ref c4);   // 之后变 3 通道
-        Check("通道分配: 通道数变化后已绑定站点不漂移",
+        var first = TvBoxRuntime.PickFromPool("x", new[] { 0 }, b4, ref c4);
+        var after = TvBoxRuntime.PickFromPool("x", new[] { 0, 1, 2 }, b4, ref c4);
+        Check("通道分配: 池扩容后已绑定站点不漂移",
             first == 0 && after == 0 && b4["x"] == 0, $"first={first} after={after}");
 
-        // ⑤ 空站点 key 落主桥
+        // ⑤ 空站点 key 落池里第一条
         var b5 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var c5 = 0;
-        Check("通道分配: 空 key 落 ch0",
-            TvBoxRuntime.AssignChannel(null, 3, b5, ref c5) == 0);
+        Check("通道分配: 空 key 落池首条",
+            TvBoxRuntime.PickFromPool(null, new[] { 1, 2 }, b5, ref c5) == 1);
+
+        // ⑥ 核心修复：主桥挂掉时池是 [1,2]，站点必须落到 1/2 而不是死掉的 0。
+        //    之前所有站点都绑 ch0（主桥 TCP 可连但 ping 不通），每个请求都等超时。
+        var b6 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var c6 = 0;
+        var healthy = new[] { "s1", "s2", "s3", "s4" }
+            .Select(k => TvBoxRuntime.PickFromPool(k, new[] { 1, 2 }, b6, ref c6)).ToArray();
+        Check("通道分配: 主桥不可用时只用副桥（不落到 ch0）",
+            healthy.All(x => x is 1 or 2) && healthy.Contains(1) && healthy.Contains(2),
+            string.Join(",", healthy));
+
+        // ⑦ 绑定的通道后来从池里消失 → 自动重绑到可用通道
+        var b7 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["y"] = 1 };
+        var c7 = 0;
+        var rebound = TvBoxRuntime.PickFromPool("y", new[] { 0, 2 }, b7, ref c7);
+        Check("通道分配: 绑定通道挂掉后自动重绑",
+            rebound is 0 or 2 && b7["y"] == rebound, $"rebound={rebound} bound={b7["y"]}");
     }
 
     /// <summary>
