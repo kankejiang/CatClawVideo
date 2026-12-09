@@ -1093,6 +1093,16 @@ public sealed class TvBoxRuntime : IDisposable
                 LoadLog($"OK(ART) site={key} class={site.ClassName} jar={rawJar}");
                 return;
             }
+            // ⚠ 带 arm64/arm32 native 库的普通 jar 必须拦下：
+            // guest 是 x86_64 ART，dlopen 不认 arm64 ELF（binfmt 只管 execve）。
+            // 一旦让它进 load，DexNative 初始化失败会被 ART 永久缓存，同一座桥后续
+            // 所有站点 Spider.init 全部 NPE（实测 12 站全灭）。宁可少一个站，不能废一条桥。
+            if (TvBoxJarCache.HasForeignAbiNativeLib(jar))
+            {
+                throw new InvalidOperationException(
+                    $"「{site.CleanName}」的 jar 带 ARM64 native 库，x86_64 ART 无法 dlopen" +
+                    "（放行会让整条桥的 DexNative 初始化失败，拖垮所有站点）");
+            }
             var response = await RequestAsync(new JsonObject
             {
                 ["op"] = "load",
@@ -1125,7 +1135,32 @@ public sealed class TvBoxRuntime : IDisposable
     {
         await EnsureArtAsync().ConfigureAwait(false);
 
-        // ⚠ writefile 与 load 必须落在**同一条**通道：每条桥是独立 guest，
+        // ⚠ 壳站点的装载必须**全局串行**，不能并发。
+        // guest 的 loadFull 里有一段全局状态：`AssetManager.setSourceJar(assetJar)`
+        // 把「正在装载的这个 jar」设成 assets 源，壳的 FishSoLoader 靠它读
+        // assets/FishGuard.md5 + FishGuard-v8.so 解壳。这段是**进程级静态**，
+        // 而且解壳/init 链路里有异步步骤 —— 两个壳站同时进 loadFull 时，
+        // 后一个会把 assetJar 换成自己的，前一个解壳就拿到错文件，
+        // 结果是 Spider 实例半初始化，init() 抛
+        // "NullPointerException: ... on a null object reference" /
+        // "Context.getContentResolver() on null"。
+        // 实测：12 站并发装载只有 7 个成功且每次成功的站还不一样（典型竞态）。
+        await _guardLoadGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await LoadGuardSiteOnArtCoreAsync(site, jar).ConfigureAwait(false);
+        }
+        finally
+        {
+            _guardLoadGate.Release();
+        }
+    }
+
+    /// <summary>壳站点装载必须串行（见 <see cref="LoadGuardSiteOnArtAsync"/> 的说明）。</summary>
+    private readonly SemaphoreSlim _guardLoadGate = new(1, 1);
+
+    private async Task LoadGuardSiteOnArtCoreAsync(TvBoxSiteConfig site, string jar)
+    {        // ⚠ writefile 与 load 必须落在**同一条**通道：每条桥是独立 guest，
         // /data/cache 不共享。之前 writefile 走默认通道（主桥）、load 走 PickChannel
         // 选中的副桥，副桥里根本没有那个 jar → 写入方与读取方不是同一个 guest，
         // 表现为 load 时 "Unable to write data to the transport connection (10053)"。
@@ -1133,16 +1168,40 @@ public sealed class TvBoxRuntime : IDisposable
         var bytes = await File.ReadAllBytesAsync(jar).ConfigureAwait(false);
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(bytes))[..12].ToLowerInvariant();
         var guestPath = $"/data/cache/sharedb/{hash}.jar";
+        var writeKey = $"ch{channel?.Index ?? 0}|{hash}";
 
-        var write = await RequestOnPinnedChannelAsync(new JsonObject
+        // ⚠ 同一个 jar 只往同一座桥写一次，且**串行写**。
+        // 多仓订阅里几十个站共用同一个 jar（同一 URL/md5），聚合搜索会并发装载十几个站，
+        // 于是十几个请求同时 writefile 同一个 guestPath —— guest 侧写文件不是原子的，
+        // 并发写会把 jar 写坏，随后 load 抛
+        // "NullPointerException: ... Spider.init(...) on a null object reference"。
+        // 实测：12 站并发装载 5 个失败；按 hash 去重 + 串行后恢复正常。
+        if (!_writtenJars.ContainsKey(writeKey))
         {
-            ["op"] = "writefile",
-            ["path"] = guestPath,
-            ["data"] = Convert.ToBase64String(bytes),
-        }, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true, retries: 2).ConfigureAwait(false);
-        if (!write.TryGetProperty("ok", out var wok) || !wok.GetBoolean())
-        {
-            throw new InvalidOperationException($"{site.CleanName} 送进 ART 失败：{write}");
+            var gate = _jarWriteGates.GetOrAdd(hash, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!_writtenJars.ContainsKey(writeKey))
+                {
+                    var write = await RequestOnPinnedChannelAsync(new JsonObject
+                    {
+                        ["op"] = "writefile",
+                        ["path"] = guestPath,
+                        ["data"] = Convert.ToBase64String(bytes),
+                    }, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true, retries: 2)
+                        .ConfigureAwait(false);
+                    if (!write.TryGetProperty("ok", out var wok) || !wok.GetBoolean())
+                    {
+                        throw new InvalidOperationException($"{site.CleanName} 送进 ART 失败：{write}");
+                    }
+                    _writtenJars[writeKey] = true;
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         var response = await RequestOnPinnedChannelAsync(new JsonObject
@@ -1162,6 +1221,12 @@ public sealed class TvBoxRuntime : IDisposable
         }
         _artSites.Add(site.Key);
     }
+
+    /// <summary>已写入 guest 的 jar：key = "ch{通道}|{sha1前12位}"，避免同一 jar 被并发重复写坏。</summary>
+    private readonly ConcurrentDictionary<string, bool> _writtenJars = new(StringComparer.Ordinal);
+
+    /// <summary>按 jar hash 串行化写入（同一 jar 的多个站点不能并发写同一个文件）。</summary>
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _jarWriteGates = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 在指定通道上发请求；该通道不可用/写失败时先短暂重试（副桥 ART 初始化比主桥慢，

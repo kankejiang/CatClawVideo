@@ -71,6 +71,47 @@ internal static class TvBoxJarCache
     }
 
     /// <summary>
+    /// jar 里是否带了 ARM64/ARM32 的 native 库。
+    /// <para><b>为什么必须提前拦</b>：guest 是 x86_64 ART，<c>dlopen</c> 只认 x86_64 ELF
+    /// （binfmt 只在 execve 生效，dlopen 不走它）。一旦某个站点触发
+    /// <c>com.github.catvod.spider.DexNative</c> 去加载 arm64 的 .so，ART 会把这个类
+    /// 永久标记为「初始化失败」（Rejecting re-init on previously-failed class），
+    /// 之后**同一座桥上所有站点**的 Spider.init 全部 NullPointerException ——
+    /// 实测一次聚合搜索 12 个站全灭，就是这个原因。</para>
+    /// <para>ftyguard 加固包是例外：它故意把真实类放在 assets/*.guard，靠 arm64 so
+    /// 在 guest 里经 native bridge 解壳，走的是另一条路径（见 LooksLikeNativeGuard）。</para>
+    /// </summary>
+    public static bool HasForeignAbiNativeLib(string? specOrPath)
+    {
+        var local = LocalPathOf(specOrPath);
+        if (local is null || !File.Exists(local) || new FileInfo(local).Length == 0)
+        {
+            return false;
+        }
+        try
+        {
+            using var zip = ZipFile.OpenRead(local);
+            return zip.Entries.Any(x =>
+            {
+                var n = x.FullName;
+                // 标准 Android 布局：lib/<abi>/*.so
+                if (n.StartsWith("lib/", StringComparison.OrdinalIgnoreCase) &&
+                    n.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+                {
+                    return n.Contains("/arm64", StringComparison.OrdinalIgnoreCase) ||
+                           n.Contains("/armeabi", StringComparison.OrdinalIgnoreCase) ||
+                           n.Contains("/arm", StringComparison.OrdinalIgnoreCase);
+                }
+                return false;
+            });
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 壳 jar 的**原始 dex jar**（jars-http 下那份，含 classes.dex）。
     /// ART 通道必须用它：jars-runtime 里是 dex2jar 产出的 .class 包，ART 的 DexClassLoader 不认。
     /// 没有原件（例如只留下运行期 jar）时返回 null。
