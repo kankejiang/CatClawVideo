@@ -6,12 +6,12 @@
 
 ## 目标与状态
 
-| 指标 | 基线 | 目标 | 当前（slim1 候选） |
+| 指标 | 基线 | 目标 | 当前 |
 |---|---|---|---|
-| 本地 `QemuGuest/` 体积 | 1.31 GB（3 份 initrd） | ≤ 550 MB | **525 MB**（已删重复副本；换 slim1 后 ≈ 346 MB） |
-| initrd 体积 | 390.9 MB | ≤ 250 MB | **211.3 MB**（-46%） |
-| 冷启到桥就绪 | 11.5 s | ≤ 12 s，目标 ≤ 10 s | **7.5–8.2 s** |
-| guard 回归 | YGP/AiDj load + AiDj 片单 | 每批裁剪都通过 | ✅ YGP.homeContent、AiDj.categoryContent（18 条真实数据） |
+| 本地 `QemuGuest/` 体积 | 1.31 GB（3 份 initrd） | ≤ 550 MB | **525 MB**（已删重复副本） |
+| initrd 体积 | 390.9 MB | ≤ 250 MB | **211.3 MB（-46%，已启用）** |
+| 冷启到桥就绪 | 11.5 s | ≤ 12 s，目标 ≤ 10 s | **7.5 s（-35%，已启用）** |
+| guard 回归 | YGP/AiDj load + AiDj 片单 | 每批裁剪都通过 | ✅ YGP.homeContent、AiDj.categoryContent（18 条真实数据）；2026-12-10 复测全站搜索 12/12 |
 | guest 内存 | ~600 MB WS（上限 8 GB） | 上限 3 GB 通过 | 待 P4 |
 
 ## 阶段
@@ -68,7 +68,34 @@
 - `AiDjGuard.categoryContent`：load 701 ms、call 1.7 s，返回 **18 条真实片单**。
 
 产物：`.zwork/slim/art_initrd_slim1.gz`（211.3 MB，gitignored）。
-**原 `art_initrd_x64.gz` 未替换**，等全部批次验收后再切。
+
+### P3 Batch A 启用 ✅（2026-12-10）
+**slim1 已切为默认**（此前一直是「已构建、未替换」状态，实际跑的还是 390.9 MB 原版）。
+新增 `tools/slim_initrd.py apply` 子命令把「构建候选」和「启用候选」分开（原 `slim`
+只产出候选，运行时读的是 `QemuGuest/x86guest/art_initrd_x64.gz`）：
+
+```
+python tools/slim_initrd.py apply            # 启用 .zwork/slim/art_initrd_slim1.gz
+python tools/slim_initrd.py apply --restore  # 回滚到 .gz.bak 原件
+```
+
+⚠ `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore，**重新跑
+`tools/fetch-assets.ps1` 会覆盖回原版**，拉完要再 `apply` 一次。
+
+实测（Ryzen 5 5600 / WHPX / 6 GB / 4 vCPU，宿主侧 `guest 桥就绪，用时 X s`，各 3 次）：
+
+| initrd | 体积 | 各次 | 平均 |
+|---|---|---|---|
+| 原版 gzip | 390.9 MB | 11.5 / 11.5 / 11.5 | **11.5 s** |
+| slim1 | **211.3 MB** | 7.5 / 7.5 / 7.5 | **7.5 s** |
+
+→ **冷启快 4 秒（-35%），体积小 46%**。
+
+功能回归（关键词「繁花」全站搜索）：**12/12 站点全部命中，零装载失败**
+（点我切源/MDrive/alllive/玩偶/MTV1/爱刷/粤迷/seed/韩剧/厂长/YGP/光影）。
+
+补充：试过「不裁剪 + 改未压缩 cpio」（682.5 MB）也能到 7.5 s，但体积是 slim1 的
+3.2 倍，且打包后反而更小（gzip -mx1 → 310.9 MB）—— 收益相同、代价更高，**不采用**。
 
 ### P3+ 后续批次（待做）
 1. `system/bin/` 仅保留 `linker*` / `artlaunch` / ndk runner / tcpfwd 等必需项（47 MB）；

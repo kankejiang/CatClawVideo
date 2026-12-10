@@ -18,7 +18,9 @@
 """
 import argparse
 import gzip
+import os
 import re
+import shutil
 import sys
 
 HDR = 110
@@ -198,6 +200,53 @@ def cmd_slim(args):
     return 0
 
 
+def cmd_apply(args):
+    """把已构建好的 slim 候选部署到运行时目录（带自动备份，可 --restore 回滚）。
+
+    为什么需要这一步：`slim` 只产出候选文件（如 `.zwork/slim/art_initrd_slim1.gz`），
+    而实际被 QEMU 读取的是 `QemuGuest/x86guest/art_initrd_x64.gz`。
+    `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore，重新 fetch-assets 会覆盖，
+    所以「构建候选」和「启用候选」必须分成两步，且启用后要能被记录/回滚。
+    """
+    target = args.target
+    backup = target + ".bak"
+
+    if args.restore:
+        if not os.path.isfile(backup):
+            print("没有备份可恢复：{}".format(backup), file=sys.stderr)
+            return 1
+        shutil.copyfile(backup, target)
+        print("已从备份恢复：{}（{:.1f} MB）".format(target, os.path.getsize(target) / 1048576))
+        return 0
+
+    src = args.candidate
+    if not os.path.isfile(src):
+        print("候选不存在：{}（先跑 slim 生成）".format(src), file=sys.stderr)
+        return 1
+    if not os.path.isdir(os.path.dirname(target) or "."):
+        print("目标目录不存在：{}".format(target), file=sys.stderr)
+        return 1
+
+    # 只在目标确实是「原始未裁剪」时才备份，避免把已启用版当原件
+    if os.path.isfile(target) and not os.path.isfile(backup):
+        try:
+            shutil.copyfile(target, backup)
+            print("已备份当前 initrd → {}（{:.1f} MB）".format(backup, os.path.getsize(backup) / 1048576))
+        except OSError as e:
+            print("备份失败（{}）：先关掉 CatClawVideo / qemu 再试".format(e), file=sys.stderr)
+            return 1
+
+    try:
+        shutil.copyfile(src, target)
+    except OSError as e:
+        # Windows 上 QEMU 用 map 方式打开 initrd，运行中会报 Errno 22 / 被占用
+        print("启用失败（{}）：先关掉 CatClawVideo / qemu 再试".format(e), file=sys.stderr)
+        return 1
+    print("已启用：{} → {}（{:.1f} MB）".format(
+        src, target, os.path.getsize(target) / 1048576))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="initrd 查看/裁剪工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -214,6 +263,14 @@ def main():
     p_slim.add_argument("--drop-regex", action="append", default=[], metavar="REGEX")
     p_slim.add_argument("--level", type=int, default=6, help="gzip 压缩级别（默认 6）")
     p_slim.set_defaults(func=cmd_slim)
+
+    p_apply = sub.add_parser("apply", help="把 slim 候选部署到运行时（自动备份 / --restore 回滚）")
+    p_apply.add_argument("--candidate", default=".zwork/slim/art_initrd_slim1.gz",
+                         help="slim 候选（默认 .zwork/slim/art_initrd_slim1.gz）")
+    p_apply.add_argument("--target", default="QemuGuest/x86guest/art_initrd_x64.gz",
+                         help="运行时 initrd（默认 QemuGuest/x86guest/art_initrd_x64.gz）")
+    p_apply.add_argument("--restore", action="store_true", help="从 .bak 恢复原始 initrd")
+    p_apply.set_defaults(func=cmd_apply)
 
     args = ap.parse_args()
     sys.exit(args.func(args) or 0)
