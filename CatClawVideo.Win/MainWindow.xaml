@@ -119,24 +119,6 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="RailHistory" Style="{StaticResource RailButtonStyle}" Tag="history"
-                                Click="Rail_Click" ToolTipService.ToolTip="历史">
-                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon x:Name="RailHistoryIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE81C;" FontSize="19" />
-                                <TextBlock x:Name="RailHistoryText" Text="历史" FontSize="11"
-                                           CharacterSpacing="60" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="RailFavorites" Style="{StaticResource RailButtonStyle}" Tag="favorites"
-                                Click="Rail_Click" ToolTipService.ToolTip="收藏">
-                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon x:Name="RailFavoritesIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE734;" FontSize="19" />
-                                <TextBlock x:Name="RailFavoritesText" Text="收藏" FontSize="11"
-                                           CharacterSpacing="60" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
                     </StackPanel>
 
                     <StackPanel Grid.Row="3" Spacing="14" HorizontalAlignment="Center">
