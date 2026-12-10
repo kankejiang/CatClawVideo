@@ -1,0 +1,108 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.HistoryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <Grid>
+        <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="38,26,38,40">
+                <!-- 页头 -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
+                        <TextBlock Text="HISTORY / 历史" Style="{StaticResource EyebrowText}" />
+                        <TextBlock Text="看过的，接着看" Style="{StaticResource SerifPageTitle}"
+                                   Margin="0,11,0,0" />
+                        <TextBlock x:Name="IntroText" Text="播放进度会自动记在本机。"
+                                   Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                VerticalAlignment="Bottom" Margin="0,0,0,3">
+                        <Button x:Name="ClearButton" Style="{StaticResource SmallGhostButtonStyle}"
+                                Height="34" Padding="12,0" Click="Clear_Click"
+                                AutomationProperties.Name="清空历史">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE74D;"
+                                          FontSize="12" Foreground="{StaticResource MutedBrush}" />
+                                <TextBlock Text="清空历史" FontSize="11.5"
+                                           Foreground="{StaticResource MutedBrush}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource GhostButtonStyle}" Height="34" Padding="12,0"
+                                CornerRadius="8" Click="Favorites_Click"
+                                AutomationProperties.Name="收藏">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE734;"
+                                          FontSize="13" Foreground="{StaticResource PaperBrush}" />
+                                <TextBlock Text="收藏" FontSize="12"
+                                           Foreground="{StaticResource PaperBrush}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 统计条 -->
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,22,0,0">
+                    <Border Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="10" Padding="18,12" MinWidth="150">
+                        <StackPanel>
+                            <TextBlock x:Name="StatCount" Text="0"
+                                       FontFamily="{StaticResource SerifFont}" FontSize="26"
+                                       Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="条记录" Style="{StaticResource EyebrowText}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="10" Padding="18,12" MinWidth="150">
+                        <StackPanel>
+                            <TextBlock x:Name="StatHours" Text="0m"
+                                       FontFamily="{StaticResource SerifFont}" FontSize="26"
+                                       Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="累计时长" Style="{StaticResource EyebrowText}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="10" Padding="18,12" MinWidth="150">
+                        <StackPanel>
+                            <TextBlock x:Name="StatSites" Text="0"
+                                       FontFamily="{StaticResource SerifFont}" FontSize="26"
+                                       Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="来源站点" Style="{StaticResource EyebrowText}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 列表 -->
+                <StackPanel x:Name="RowList" Spacing="8" Margin="0,20,0,0" />
+
+                <!-- 空态 -->
+                <StackPanel x:Name="EmptyState" Visibility="Collapsed" Margin="0,50,0,0"
+                            HorizontalAlignment="Center" Spacing="10">
+                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE81C;"
+                              FontSize="34" Foreground="{StaticResource FaintBrush}" />
+                    <TextBlock Text="还没有观看记录" FontFamily="{StaticResource SerifFont}"
+                               FontSize="19" Foreground="{StaticResource PaperBrush}"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="随便点开一部片子，这里就会记下进度。"
+                               Style="{StaticResource BodyMutedText}" FontSize="13"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <ProgressRing x:Name="LoadingRing" Width="22" Height="22" IsActive="False"
+                              Visibility="Collapsed" Margin="0,20,0,0"
+                              HorizontalAlignment="Center" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

@@ -39,6 +39,8 @@ public sealed partial class MainWindow : Window
             ["sources"] = (RailSources, RailSourcesIcon, RailSourcesText),
             ["live"] = (RailLive, RailLiveIcon, RailLiveText),
             ["library"] = (RailLibrary, RailLibraryIcon, RailLibraryText),
+            ["history"] = (RailHistory, RailHistoryIcon, RailHistoryText),
+            ["favorites"] = (RailFavorites, RailFavoritesIcon, RailFavoritesText),
             ["settings"] = (RailSettings, RailSettingsIcon, RailSettingsText),
         };
 
@@ -52,7 +54,8 @@ public sealed partial class MainWindow : Window
         var savedTheme = string.IsNullOrWhiteSpace(prefs.Theme) ? ThemeService.LoadSaved() : prefs.Theme;
         ThemeService.Apply(savedTheme);
 
-        var startPage = prefs.StartPage is "search" or "sources" or "settings" or "live" or "library"
+        var startPage = prefs.StartPage is "search" or "sources" or "settings" or "live"
+            or "library" or "history" or "favorites"
             ? prefs.StartPage
             : "home";
         _lastRailPage = startPage;
@@ -142,9 +145,12 @@ public sealed partial class MainWindow : Window
             "settings" => typeof(SettingsPage),
             "live" => typeof(LivePage),
             "library" => typeof(LibraryPage),
+            "history" => typeof(HistoryPage),
+            "favorites" => typeof(FavoritesPage),
             _ => typeof(HomePage),
         };
-        _lastRailPage = page is "home" or "search" or "sources" or "settings" or "live" or "library"
+        _lastRailPage = page is "home" or "search" or "sources" or "settings" or "live"
+            or "library" or "history" or "favorites"
             ? page
             : _lastRailPage;
         SetRailActive(_lastRailPage);
