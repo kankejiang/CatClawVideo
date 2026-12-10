@@ -184,7 +184,8 @@ public static class TvBoxConfigService
             var path = ActiveSourcePath();
             if (File.Exists(path))
             {
-                return File.ReadAllText(path, Encoding.UTF8).Trim().TrimStart('\uFEFF');
+                // 落盘是相对 DataRoot 的路径；兼容旧版的绝对路径写法
+                return FromStoredPath(File.ReadAllText(path, Encoding.UTF8).Trim().TrimStart('\uFEFF'));
             }
         }
         catch
@@ -199,7 +200,7 @@ public static class TvBoxConfigService
         {
             var path = ActiveSourcePath();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, cachePath ?? "", new UTF8Encoding(false));
+            File.WriteAllText(path, ToStoredPath(cachePath), new UTF8Encoding(false));
         }
         catch
         {
@@ -318,6 +319,69 @@ public static class TvBoxConfigService
         return dir;
     }
 
+    /// <summary>用户数据根（<c>%LOCALAPPDATA%\CatClawVideo</c>）。</summary>
+    internal static string DataRoot()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(root, "CatClawVideo");
+    }
+
+    /// <summary>
+    /// 绝对路径 → 落盘用的相对路径（相对 <see cref="DataRoot"/>）。
+    /// <para><b>为什么存相对</b>：imports.json / active-source.txt 以前存绝对路径，
+    /// 换机器、换 Windows 用户名、或把数据目录整个挪到别处时这些路径全部失效 ——
+    /// 实测把数据目录复制到一个「干净用户」位置后，应用认为「还没有片源」，
+    /// 订阅明明在磁盘上却不认。</para>
+    /// <para>外部路径（不在数据根下）保持绝对，理论上不会出现。</para>
+    /// </summary>
+    private static string ToStoredPath(string? absPath)
+    {
+        if (string.IsNullOrWhiteSpace(absPath))
+        {
+            return "";
+        }
+        try
+        {
+            var rootFull = Path.GetFullPath(DataRoot());
+            var full = Path.GetFullPath(absPath);
+            var prefix = rootFull.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                // 统一用正斜杠，跨平台/跨工具都不会因为分隔符差异匹配不上
+                return full[prefix.Length..].Replace('\\', '/');
+            }
+        }
+        catch
+        {
+        }
+        return absPath;
+    }
+
+    /// <summary>
+    /// 落盘的相对路径 → 本机绝对路径。
+    /// <para>兼容旧数据：如果本来就是绝对路径（老版本写的），原样返回。</para>
+    /// </summary>
+    private static string FromStoredPath(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+        {
+            return "";
+        }
+        try
+        {
+            if (Path.IsPathRooted(stored))
+            {
+                return stored;
+            }
+            return Path.GetFullPath(
+                Path.Combine(DataRoot(), stored.Replace('/', Path.DirectorySeparatorChar)));
+        }
+        catch
+        {
+            return stored;
+        }
+    }
+
     private static string CacheSnapshot(string url, TvBoxConfigDoc doc, string text)
     {
         try
@@ -367,13 +431,30 @@ public static class TvBoxConfigService
             {
                 return Array.Empty<ImportedSource>();
             }
-            return JsonSerializer.Deserialize<List<ImportedSource>>(File.ReadAllText(path, Encoding.UTF8))
-                   ?? new List<ImportedSource>();
+            var stored = JsonSerializer.Deserialize<List<ImportedSource>>(
+                File.ReadAllText(path, Encoding.UTF8));
+            if (stored is null)
+            {
+                return Array.Empty<ImportedSource>();
+            }
+            // 落盘存的是相对 DataRoot 的路径；对上层永远给出可直接 File.* 的本机绝对路径。
+            return stored.Select(x => x with { CachePath = FromStoredPath(x.CachePath) }).ToList();
         }
         catch
         {
             return Array.Empty<ImportedSource>();
         }
+    }
+
+    /// <summary>把订阅记录写回 imports.json（CachePath 转成相对 DataRoot 再落盘）。</summary>
+    private static void WriteImports(IEnumerable<ImportedSource> items)
+    {
+        var stored = items
+            .Select(x => x with { CachePath = ToStoredPath(x.CachePath) })
+            .ToList();
+        File.WriteAllText(Path.Combine(SourceDir(), "imports.json"),
+            JsonSerializer.Serialize(stored, new JsonSerializerOptions { WriteIndented = true }),
+            new UTF8Encoding(false));
     }
 
     public static void SaveImported(ImportedSource item)
@@ -390,9 +471,7 @@ public static class TvBoxConfigService
             {
                 list.Add(item);
             }
-            File.WriteAllText(Path.Combine(SourceDir(), "imports.json"),
-                JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(false));
+            WriteImports(list);
         }
         catch
         {
@@ -404,12 +483,8 @@ public static class TvBoxConfigService
     {
         try
         {
-            var list = LoadImports()
-                .Where(x => !string.Equals(x.Url, url, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            File.WriteAllText(Path.Combine(SourceDir(), "imports.json"),
-                JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(false));
+            WriteImports(LoadImports()
+                .Where(x => !string.Equals(x.Url, url, StringComparison.OrdinalIgnoreCase)));
         }
         catch
         {
