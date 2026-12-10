@@ -29,6 +29,29 @@ public sealed partial class MainWindow : Window
         AppTitleBar.Visibility = fullScreen ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    /// <summary>
+    /// 首次启动向导模式：隐藏左侧导航栏和标题栏，让引导页占满整个窗口。
+    /// 向导结束后必须调用一次 <c>SetOnboardingMode(false)</c> 恢复。
+    /// </summary>
+    public void SetOnboardingMode(bool on)
+    {
+        RailColumn.Width = new GridLength(on ? 0 : 88);
+        Rail.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        AppTitleBar.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        TitleBarRow.Height = new GridLength(on ? 0 : 38);
+        ExtendsContentIntoTitleBar = !on;
+    }
+
+    /// <summary>向导完成：恢复导航栏、标记首次运行结束，然后进首页。</summary>
+    public void FinishOnboarding()
+    {
+        SetOnboardingMode(false);
+        AppPrefs.Current.FirstRunDone = true;
+        AppPrefs.Save();
+        _lastRailPage = "home";
+        NavigateRoot("home");
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -51,6 +74,18 @@ public sealed partial class MainWindow : Window
         var prefs = AppPrefs.Current;
         var savedTheme = string.IsNullOrWhiteSpace(prefs.Theme) ? ThemeService.LoadSaved() : prefs.Theme;
         ThemeService.Apply(savedTheme);
+
+        // 首次启动（没走过向导、且一条导入订阅都没有）直接进引导页，
+        // 而不是让用户面对一个空片库自己猜下一步。
+        var needsOnboarding = !prefs.FirstRunDone
+                              && TvBoxConfigService.LoadImports().Count == 0;
+        if (needsOnboarding)
+        {
+            SetOnboardingMode(true);
+            ContentFrame.Navigate(typeof(OnboardingPage));
+            ContentFrame.BackStack.Clear();
+            return;
+        }
 
         var startPage = prefs.StartPage is "search" or "sources" or "settings" or "live" or "library"
             ? prefs.StartPage
@@ -195,6 +230,17 @@ public sealed partial class MainWindow : Window
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
     {
         var pageType = e.SourcePageType;
+        // 首次启动向导：整窗独占，不显示导航栏/标题栏。
+        // ⚠ 必须在这里处理：本方法对「非播放器页面」会把 rail 恢复成可见，
+        // 而 Navigate(OnboardingPage) 同样会触发本方法 —— 只在构造函数里隐藏会被覆盖回来。
+        if (pageType == typeof(OnboardingPage))
+        {
+            RailColumn.Width = new GridLength(0);
+            Rail.Visibility = Visibility.Collapsed;
+            AppTitleBar.Visibility = Visibility.Collapsed;
+            TitleBarRow.Height = new GridLength(0);
+            return;
+        }
         if (pageType == typeof(PlayerPage))
         {
             RailColumn.Width = new GridLength(0);
