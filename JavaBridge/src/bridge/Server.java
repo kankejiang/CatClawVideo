@@ -1501,9 +1501,90 @@ public class Server {
             preloadAll(loader, loader);
             setAllBooleans(loader, loader);
             readFieldValues(loader);
+            hookSpiderHttpClient(loader);
             return "loaded";
         }
     }
+
+    /**
+     * 给 spider 内部的 OkHttpClient 挂日志拦截器。
+     *
+     * <p>背景：FishGuard 系站点（Wogg/云集/云岫/文才/凝光…）的 detailContent 能拿到
+     * 完整元数据，但 vod_play_from / vod_play_url 恒为空。把调用链挖出来后：
+     * <pre>
+     *   Wogg.detailContent
+     *     → FishCrypto.beginHostEntry（准入门）
+     *     → Wogg.$host$（真实实现）
+     *         → Cloud.a/b → Cloud.c（网盘解析）
+     *             → AppUn.x
+     *                 → moyu.fucking.*（混淆的字符串处理）
+     *                     → merge.a.I（内部握着 OkHttpClient）
+     *     → FishCrypto.endHostEntry
+     * </pre>
+     * 也就是说最后一步是用 OkHttp 打网盘 API 把分享链接换成直链。guest 网络已经打通
+     * （eth0/ping/DNS 都正常），所以要看的是 spider 究竟发了什么请求、收到什么响应。
+     * </p>
+     */
+    private static void hookSpiderHttpClient(ClassLoader loader) {
+        if (loader == null) return;
+        synchronized (HTTP_HOOKED) {
+            if (HTTP_HOOKED.contains(loader)) return;
+        }
+        try {
+            Class<?> cls = Class.forName("com.github.catvod.spider.merge.a.I", true, loader);
+            java.lang.reflect.Field vf;
+            try {
+                vf = cls.getDeclaredField("v");
+            } catch (NoSuchFieldException e) {
+                System.err.println("[http] merge.a.I 没有 v 字段，跳过");
+                return;
+            }
+            vf.setAccessible(true);
+            Object client = vf.get(null);
+            if (client == null) {
+                // 字段是懒初始化的：先调同名静态方法 v() 触发一次
+                try {
+                    java.lang.reflect.Method vm = cls.getDeclaredMethod("v");
+                    vm.setAccessible(true);
+                    Object r = vm.invoke(null);
+                    if (r instanceof okhttp3.OkHttpClient) client = r;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!(client instanceof okhttp3.OkHttpClient)) {
+                System.err.println("[http] merge.a.I.v 尚不可用（" + client + "），跳过");
+                return;
+            }
+            okhttp3.OkHttpClient hooked = ((okhttp3.OkHttpClient) client).newBuilder()
+                    .addInterceptor(chain -> {
+                        okhttp3.Request req = chain.request();
+                        System.err.println("[http] → " + req.method() + " " + req.url());
+                        System.err.println("[http]   hdr=" + req.headers());
+                        try {
+                            okhttp3.Response resp = chain.proceed(req);
+                            System.err.println("[http] ← " + resp.code()
+                                    + " ct=" + resp.header("Content-Type")
+                                    + " len=" + resp.header("Content-Length"));
+                            return resp;
+                        } catch (Throwable t) {
+                            System.err.println("[http] !! " + t);
+                            throw t;
+                        }
+                    })
+                    .build();
+            vf.set(null, hooked);
+            synchronized (HTTP_HOOKED) {
+                HTTP_HOOKED.add(loader);
+            }
+            System.err.println("[http] 已给 merge.a.I.v 挂上日志拦截器");
+        } catch (Throwable t) {
+            System.err.println("[http] 挂载失败: " + t);
+        }
+    }
+
+    /** 已挂过 HTTP 拦截器的 classloader；用弱引用避免把壳的 loader 钉住。 */
+    private static final java.util.Set<ClassLoader> HTTP_HOOKED =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
 
 
 
@@ -2006,6 +2087,9 @@ public class Server {
             Object instance = SPIDERS.get(site);
             if (instance == null) throw new IllegalStateException("site not loaded: " + site);
             Class<?> cls = instance.getClass();
+            // 壳的 OkHttpClient（merge.a.I.v）是懒创建的：loadFull 时还是 null，
+            // 要等第一次真正发请求才建出来。所以每次 call 前都探一次，挂上就标记不再试。
+            hookSpiderHttpClient(cls.getClassLoader());
             Object result;
             switch (method) {
                 case "homeContent" -> result = cls.getMethod("homeContent", boolean.class)

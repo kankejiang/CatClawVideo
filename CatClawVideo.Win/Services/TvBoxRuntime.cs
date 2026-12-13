@@ -2433,6 +2433,12 @@ public sealed class TvBoxRuntime : IDisposable
             // qemu 起不来的原因只在它自己的输出里（找不到 rom / 参数错 / DLL 缺失），
             // 默认被 DISCARD 掉就完全看不到。
             psi.ArgumentList.Add("-Darmlayer.qemuErr=" + Path.Combine(Path.GetTempPath(), "arm_qemu.err"));
+            // TLS 握手日志：打印每个 HTTPS 连接的目标域名（SNI）。
+            // 排查「元数据拿到了但播放地址空」时，需要确认蜘蛛到底请求了哪些域。
+            if (Environment.GetEnvironmentVariable("CATCLAW_TLS_DEBUG") == "1")
+            {
+                psi.ArgumentList.Add("-Djavax.net.debug=ssl:handshake");
+            }
         }
         else
         {

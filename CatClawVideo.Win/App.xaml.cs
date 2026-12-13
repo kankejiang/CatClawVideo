@@ -42,7 +42,19 @@ public partial class App : Application
                     }
                     report.AppendLine($"site={site.Key} class={site.Api} jar={site.Jar}");
                     await runtime.LoadSiteAsync(site).ConfigureAwait(false);
-                    report.AppendLine("装载完成，请求 detailContent…");
+                    // 预热：壳的 OkHttpClient（merge.a.I.v）要等第一次真正发请求才建出来，
+                    // 而 bridge 侧的 HTTP 拦截器只能在它存在之后挂上去。先走一次
+                    // homeContent 让它建好，后面的 detailContent 才能被完整记录。
+                    try
+                    {
+                        await runtime.CallAsync(site.Key, "homeContent", true).ConfigureAwait(false);
+                        report.AppendLine("预热 homeContent 完成");
+                    }
+                    catch (Exception ex)
+                    {
+                        report.AppendLine($"预热失败（不影响后续）: {ex.Message}");
+                    }
+                    report.AppendLine("请求 detailContent…");
                     var response = await runtime
                         .CallAsync(site.Key, "detailContent", new List<string> { probeVod })
                         .ConfigureAwait(false);
