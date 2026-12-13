@@ -66,25 +66,14 @@ public class CatClawAgent {
         // 维护 StackMapTable 的偏移，比手写 visitCode 稳。Cloud 类异常处理器很多，
         // 用 COMPUTE_FRAMES 会 NegativeArraySizeException，这里配 EXPAND_FRAMES +
         // COMPUTE_MAXS。
-        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES) {
-            @Override
-            protected String getCommonSuperClass(String type1, String type2) {
-                try {
-                    ClassLoader cl = loader != null ? loader : ClassLoader.getSystemClassLoader();
-                    Class<?> c1 = Class.forName(type1.replace('/', '.'), false, cl);
-                    Class<?> c2 = Class.forName(type2.replace('/', '.'), false, cl);
-                    if (c1.isAssignableFrom(c2)) return type1;
-                    if (c2.isAssignableFrom(c1)) return type2;
-                    if (c1.isInterface() || c2.isInterface()) return "java/lang/Object";
-                    do {
-                        c1 = c1.getSuperclass();
-                    } while (c1 != null && !c1.isAssignableFrom(c2));
-                    return c1 == null ? "java/lang/Object" : c1.getName().replace('.', '/');
-                } catch (Throwable t) {
-                    return "java/lang/Object";
-                }
-            }
-        };
+        // 三种策略都试过：
+        //   1) COMPUTE_MAXS          → VerifyError（插入指令后原 StackMapTable 偏移失效）
+        //   2) COMPUTE_FRAMES        → NegativeArraySizeException（Cloud 是 dex2jar 产物，
+        //                              Frame.merge 算不出栈帧）
+        //   3) 0 / 不计算（本方案）   → 保留原栈帧、EXPAND_FRAMES 展开后由 ClassWriter
+        //                              按新偏移重新压缩，不需要重算类型
+        // 方案 3 是唯一不依赖类型推断的路子；代价是 maxStack 要自己加余量。
+        ClassWriter cw = new ClassWriter(cr, 0);
         ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
             @Override
             public MethodVisitor visitMethod(int access, String name, String desc,
@@ -105,6 +94,13 @@ public class CatClawAgent {
                                 "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;", false);
                         visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream",
                                 "println", "(Ljava/lang/String;)V", false);
+                    }
+
+                    @Override
+                    public void visitMaxs(int maxStack, int maxLocals) {
+                        // 入口插了 4 条指令（getstatic/ldc/invokevirtual 等），最坏要 2 个槽，
+                        // 这里给足余量，避免 StackOverflow 式的 VerifyError。
+                        super.visitMaxs(maxStack + 4, maxLocals);
                     }
                 };
             }
