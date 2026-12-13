@@ -1093,6 +1093,34 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// 清掉上一次会话遗留的 arm64 qemu。
+    /// <para>那些 qemu 是 JVM 桥（armlayer）拉起的子进程，JVM 被强杀时不会自动带走它们。
+    /// 残留进程会一直占着 <c>%TEMP%\arm_console.log</c>，新 qemu 打不开这个 chardev
+    /// 就直接 rc=1 退出 —— 表现是 FishGuard 一直报「qemu 已退出 rc=1」，重启应用也没用。</para>
+    /// </summary>
+    private static void KillOrphanArmQemu()
+    {
+        try
+        {
+            foreach (var proc in Process.GetProcessesByName("qemu-system-aarch64"))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit(4000);
+                    LoadLog($"清理遗留 arm64 qemu pid={proc.Id}（会占用 arm_console.log）");
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public async Task EnsureStartedAsync()
     {
         if (IsReady)
@@ -1106,6 +1134,7 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 return;
             }
+            KillOrphanArmQemu();
             StartProcess();
             _ready = true;
             await Task.Delay(4800);
@@ -1820,7 +1849,7 @@ public sealed class TvBoxRuntime : IDisposable
             ["args"] = node,
         }, TimeSpan.FromSeconds(28), useArt, siteKey);
         var preview = response.ToString();
-        LoadLog($"CALL-RESP {method} {preview.Length}B {(preview.Length > 400 ? preview[..400] : preview)}");
+        LoadLog($"CALL-RESP {method} {preview.Length}B {(preview.Length > 1600 ? preview[..1600] : preview)}");
 
         if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
         {

@@ -371,12 +371,22 @@ internal static class TvBoxJarCache
         }
     }
 
+    /// <summary>
+    /// runtime jar 的构建逻辑版本。逻辑变更时提升它 → 旧缓存自动失效。
+    /// <para>踩过的坑：11-29 生成的 runtime jar 只有 .class，没有从原始 jar 补回
+    /// <c>assets/FishGuard-*.so</c> 和 <c>FishGuard.md5</c>。FishGuard 解壳器要从
+    /// jar 的 assets 里读这些，拿不到就抛 IllegalStateException，表现是
+    /// 「detailContent 失败 / 拿不到播放线路」，而缓存检查只看「文件存在且非空」，
+    /// 于是这份坏缓存一直复用，无论怎么重启都好不了。</para>
+    /// </summary>
+    private const string RuntimeJarBuildTag = "b2";
+
     private static string BuildRuntimeJar(string rawJar, string classJar, string tag)
     {
         var dir = Path.Combine(DataRoot(), "jars-runtime");
         Directory.CreateDirectory(dir);
         var output = Path.Combine(dir,
-            $"{Path.GetFileNameWithoutExtension(rawJar)}-{tag}-runtime.jar");
+            $"{Path.GetFileNameWithoutExtension(rawJar)}-{tag}-{RuntimeJarBuildTag}-runtime.jar");
         if (File.Exists(output) && new FileInfo(output).Length > 0)
         {
             return output;
