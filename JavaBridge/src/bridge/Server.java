@@ -2127,6 +2127,28 @@ public class Server {
             // 壳的 OkHttpClient（merge.a.I.v）是懒创建的：loadFull 时还是 null，
             // 要等第一次真正发请求才建出来。所以每次 call 前都探一次，挂上就标记不再试。
             hookSpiderHttpClient(cls.getClassLoader());
+            // 诊断：网盘调用（playerContent）没有读超时，壳里一 hang 就是几十秒。
+            // 用 -Dcatclaw.callWatch=秒数 打开：超时就把当前线程堆栈打到 stderr，
+            // 直接看出卡在哪个网盘/哪个 URL，不用外部 jstack 卡时间窗。
+            final String callWatch = System.getProperty("catclaw.callWatch");
+            if (callWatch != null && !callWatch.isEmpty()) {
+                final Thread me = Thread.currentThread();
+                final long watchMs = Long.parseLong(callWatch) * 1000L;
+                Thread wd = new Thread(() -> {
+                    try {
+                        Thread.sleep(watchMs);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    System.err.println("[watch] " + method + " 超过 " + (watchMs / 1000)
+                            + "s 仍未返回，当前线程堆栈：");
+                    for (StackTraceElement e : me.getStackTrace()) {
+                        System.err.println("    at " + e);
+                    }
+                }, "call-watchdog");
+                wd.setDaemon(true);
+                wd.start();
+            }
             Object result;
             switch (method) {
                 case "homeContent" -> result = cls.getMethod("homeContent", boolean.class)

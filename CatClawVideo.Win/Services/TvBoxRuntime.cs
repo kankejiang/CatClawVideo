@@ -2465,6 +2465,11 @@ public sealed class TvBoxRuntime : IDisposable
             psi.ArgumentList.Add("-Darmlayer.host=/mnt/d/Code/CatClawVideo/JavaBridge/armlayer/runtime/jnihost_arm64");
         }
         psi.ArgumentList.Add($"-Ddata.dir={DataDir()}");
+        // 诊断：网盘调用没有读超时，卡住时把线程堆栈打出来（秒）。
+        if (Environment.GetEnvironmentVariable("CATCLAW_CALLWATCH") is { Length: > 0 } cw)
+        {
+            psi.ArgumentList.Add("-Dcatclaw.callWatch=" + cw);
+        }
         psi.ArgumentList.Add("-cp");
         psi.ArgumentList.Add(cp);
         psi.ArgumentList.Add("bridge.Server");
