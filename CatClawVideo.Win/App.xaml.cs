@@ -1,4 +1,4 @@
-using CatClawVideo.Win.Services;
+﻿using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 
 namespace CatClawVideo.Win;
@@ -76,23 +76,61 @@ public partial class App : Application
                     report.AppendLine(response);
                     // 播放器实际走的是 playerContent（见 RealCatalogService），detailContent 有
                     // 播放地址只是第一步，这里再验证一步解析结果。
+                    //
+                    // ★ 2026-12-14：原来只测第一条线路（夸克原画#0102），卡在「夸克授权失败，
+                    //   请扫码登录」就结束，把「所有线路都要夸克登录」当成了结论。但 vod_play_from
+                    //   其实有 12 条：夸克 x9 + **优视 x3**（优视原画/优视智/优视无限#0101）。
+                    //   优视是另一家网盘，登录态要求不同 —— 必须逐条试，不能只看第一条。
                     try
                     {
                         using var doc = System.Text.Json.JsonDocument.Parse(response);
                         var v = doc.RootElement.GetProperty("list")[0];
                         var from = v.GetProperty("vod_play_from").GetString() ?? "";
                         var url = v.GetProperty("vod_play_url").GetString() ?? "";
-                        var firstFrom = from.Split("$$$")[0];
-                        var firstUrl = url.Split("$$$")[0].Split('#')[0];
-                        var idx = firstUrl.IndexOf('$');
-                        // 播放器（RealCatalogService）传的是：line.Name、episode.Url（$ 之后的纯地址）、
-                        // config.VipFlags。CallAsync 是 params object?[]，必须平铺传，不能塞 List。
-                        var epName = idx > 0 ? firstUrl[..idx] : firstUrl;
-                        var epUrl = idx > 0 ? firstUrl[(idx + 1)..] : "";
-                        report.AppendLine($"---- playerContent 入参 from=[{firstFrom}] ep=[{epName}] url=[{epUrl}] ----");
-                        var pv = await runtime.CallAsync(site.Key, "playerContent",
-                            firstFrom, epUrl, "").ConfigureAwait(false);
-                        report.AppendLine(pv ?? "(null)");
+                        var froms = from.Split("$$$");
+                        var urls = url.Split("$$$");
+                        report.AppendLine($"---- 共 {froms.Length} 条线路，逐条测试 playerContent ----");
+                        var defaultTimeout = Environment.GetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT");
+                        // ★ 顺序很关键：callInner 用 siteLock.tryLock(10s)，而壳的网盘调用没有读超时。
+                        //   一条没登录网盘的线路会 hang 几十秒并一直持锁 ⇒ 后面每条都撞
+                        //   「上一次调用仍未结束」。所以不能按 vod_play_from 原顺序（夸克 x9 在前）
+                        //   傻测：要么先测最可能成功的，要么每次都等上一条真正结束。
+                        //   这里按「非夸克优先」排序（优视/其他盘在前），并且让每条之间留足间隔。
+                        var lineOrder = Enumerable.Range(0, Math.Min(froms.Length, urls.Length))
+                            .OrderBy(i => froms[i].Contains("夸克", StringComparison.Ordinal) ? 1 : 0)
+                            .ToArray();
+                        int okLine = -1;
+                        foreach (var li in lineOrder)
+                        {
+                            var lineFrom = froms[li];
+                            // 每条线路取第一集的播放地址：url 段内用 # 分集，用 $ 分「名字$地址」
+                            var firstEp = urls[li].Split('#')[0];
+                            var sep = firstEp.LastIndexOf('$');
+                            var epName = sep > 0 ? firstEp[..sep] : firstEp;
+                            var epUrl = sep > 0 ? firstEp[(sep + 1)..] : "";
+                            if (epUrl.Length == 0) { continue; }
+                            report.AppendLine($"[线路{li}] from=[{lineFrom}] ep=[{epName}]");
+                            try
+                            {
+                                // 单条线路别用超长超时，否则 12 条要等太久；默认压到 45s。
+                                Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", "45");
+                                var pv = await runtime.CallAsync(site.Key, "playerContent",
+                                    lineFrom, epUrl, "").ConfigureAwait(false);
+                                Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", defaultTimeout);
+                                report.AppendLine($"   → {pv}");
+                                if (!string.IsNullOrEmpty(pv) && pv.Contains("\"url\""))
+                                {
+                                    report.AppendLine($"   ★ 线路 {li} ({lineFrom}) 拿到播放地址");
+                                    okLine = li;
+                                    break;
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", defaultTimeout);
+                                report.AppendLine($"   → 失败 {ex.GetType().Name}: {ex.Message}");
+                            }
+                        }
                     }
                     catch (Exception ex)
                     {
