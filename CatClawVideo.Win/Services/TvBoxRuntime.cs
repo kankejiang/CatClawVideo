@@ -2479,6 +2479,15 @@ public sealed class TvBoxRuntime : IDisposable
         {
             psi.ArgumentList.Add("-Dcatclaw.fastSleep=1");
         }
+        // 诊断：追踪 moyu VM 分派器的指定 id（打印参数 + 返回值）。
+        // CATCLAW_VMTRACE 的格式：<id>[,<id>...]；例：76782 是 A0.R() 开头那个判定。
+        if (Environment.GetEnvironmentVariable("CATCLAW_VMTRACE") is { Length: > 0 } vt)
+        {
+            var traceFile = Path.Combine(DataDir(), "vm_trace.log");
+            psi.ArgumentList.Add("-Dcatclaw.vmtrace=1");
+            psi.ArgumentList.Add("-Dcatclaw.vmtrace.only=" + vt);
+            psi.ArgumentList.Add("-Dcatclaw.vmtrace.file=" + traceFile);
+        }
         psi.ArgumentList.Add("-cp");
         psi.ArgumentList.Add(cp);
         psi.ArgumentList.Add("bridge.Server");
