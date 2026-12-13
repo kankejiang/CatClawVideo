@@ -1,4 +1,4 @@
-﻿using CatClawVideo.Win.Services;
+using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 
 namespace CatClawVideo.Win;
@@ -99,6 +99,22 @@ public partial class App : Application
                         var lineOrder = Enumerable.Range(0, Math.Min(froms.Length, urls.Length))
                             .OrderBy(i => froms[i].Contains("夸克", StringComparison.Ordinal) ? 1 : 0)
                             .ToArray();
+                        // ★ 扫码场景下必须只测一条线路：spider 每进入一条新线路都会重新弹
+                        //   登录框（夸克/UC 各一个），逐线路测试会让它们来回切换、把上一个
+                        //   二维码 dismiss 掉 —— 用户扫的码可能已经失效（2026-12-14 02:45
+                        //   实测：seq=3 弹出 → seq=2 二维码被 dismiss → seq=4 换成 UC 的码）。
+                        //   CATCLAW_PROBE_LINE=<线路名子串> 指定只测匹配的第一条。
+                        var onlyLine = Environment.GetEnvironmentVariable("CATCLAW_PROBE_LINE");
+                        if (!string.IsNullOrWhiteSpace(onlyLine))
+                        {
+                            var pick = lineOrder.FirstOrDefault(
+                                i => froms[i].Contains(onlyLine, StringComparison.Ordinal), -1);
+                            if (pick >= 0)
+                            {
+                                lineOrder = new[] { pick };
+                                report.AppendLine($"---- 只测线路 [{froms[pick]}]（CATCLAW_PROBE_LINE={onlyLine}）----");
+                            }
+                        }
                         int okLine = -1;
                         foreach (var li in lineOrder)
                         {
@@ -112,8 +128,14 @@ public partial class App : Application
                             report.AppendLine($"[线路{li}] from=[{lineFrom}] ep=[{epName}]");
                             try
                             {
-                                // 单条线路别用超长超时，否则 12 条要等太久；默认压到 45s。
-                                Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", "45");
+                                // 单条线路默认压到 45s（12 条全测时不至于等太久），
+                                // 但外部显式设了 CATCLAW_PROBE_TIMEOUT 时必须尊重它 ——
+                                // 扫码场景就是要靠长超时等用户点手机，硬盖掉会导致
+                                // 45s 就抛 TimeoutException 把进程带退出（2026-12-14 实测）。
+                                if (string.IsNullOrEmpty(defaultTimeout))
+                                {
+                                    Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", "45");
+                                }
                                 var pv = await runtime.CallAsync(site.Key, "playerContent",
                                     lineFrom, epUrl, "").ConfigureAwait(false);
                                 Environment.SetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT", defaultTimeout);
