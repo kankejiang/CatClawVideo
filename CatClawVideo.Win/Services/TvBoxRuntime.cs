@@ -2420,6 +2420,9 @@ public sealed class TvBoxRuntime : IDisposable
             psi.ArgumentList.Add("-Darmlayer.initrd=" + armInitrd);
             psi.ArgumentList.Add("-Darmlayer.console=" + Path.Combine(Path.GetTempPath(), "arm_console.log"));
             psi.ArgumentList.Add("-Darmlayer.qemuDllDir=" + armDllDir);
+            // jnihost 的诊断日志（"未实现 JNI 槽位 #N" 就写在这里）。
+            // 解壳失败时靠它定位缺哪个 JNI 函数 —— 不打开的话只能看到笼统的异常。
+            psi.ArgumentList.Add("-Darmlayer.log=" + Path.Combine(Path.GetTempPath(), "jnihost.log"));
         }
         else
         {

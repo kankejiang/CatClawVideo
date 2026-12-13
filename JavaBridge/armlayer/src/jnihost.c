@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <link.h>
 #include <pthread.h>
@@ -59,10 +60,19 @@ static char g_statusOverride[4096];   /* --status <hex>：宿主直接给 hostSt
 static JavaVM* g_vm = NULL;
 static char g_lastError[512];
 FILE* g_log = NULL;
+/* guest 的 /init 把 jnihost.log 留在内存盘里，guest 一销毁就没了 ——
+   诊断时根本拿不到。ttyAMA0 是 console 串口（RPC 走的是 ttyAMA1，两者独立），
+   所以这里额外开一路 console 日志，宿主能直接从 arm_console.log 读到。 */
+FILE* g_console = NULL;
 
 /* 壳有可能 freopen /dev/null 掉 stdout/stderr（反调试常见手段）——
    所以诊断日志一律写独立文件，且在 dlopen 之前就打开并立即 flush。 */
-#define LOGF(...) do { if (g_log) { fprintf(g_log, __VA_ARGS__); fflush(g_log); } } while (0)
+/* console 串口在 921600 下，高频日志会被内核 tty 缓冲丢掉整行（实测 cfgUrls 的
+   5 条 URL、_sv 的 8 行全丢了）。这里给 console 那一路加个小节流，保证行不丢。 */
+#define LOGF(...) do { \
+    if (g_log) { fprintf(g_log, __VA_ARGS__); fflush(g_log); } \
+    if (g_console) { fprintf(g_console, __VA_ARGS__); fflush(g_console); usleep(3000); } \
+} while (0)
 
 /* ── 字符串/数组 ── */
 static StrObj* newStr(const char* utf8) {
@@ -469,22 +479,28 @@ static void autoInit(JNIEnv* env) {
         LOGF("[jnihost] cfgUrls 探针 = %p\n", (void*)arr);
         if (arr) {
             jsize n = impl_GetArrayLength(env, (jarray)arr);
-            LOGF("[jnihost] cfgUrls 内容（%d 条）:\n", (int)n);
-            for (jsize k = 0; k < n && k < 8; k++) {
+            /* 串口下多行容易被 tty 缓冲丢掉整行，这里合并成一行输出 */
+            char cfgLine[4096];
+            int cfgPos = snprintf(cfgLine, sizeof cfgLine, "[jnihost] cfgUrls(%d)=", (int)n);
+            for (jsize k = 0; k < n && k < 8 && cfgPos < (int)sizeof(cfgLine) - 64; k++) {
                 jobject el = impl_GetObjectArrayElement(env, arr, k);
                 const char* s = el ? impl_GetStringUTFChars(env, (jstring)el, NULL) : NULL;
-                LOGF("    [%d] %.200s\n", (int)k, s ? s : "(null)");
+                cfgPos += snprintf(cfgLine + cfgPos, sizeof(cfgLine) - cfgPos, "[%d]%s |", (int)k, s ? s : "(null)");
             }
+            LOGF("%s\n", cfgLine);
         }
     }
     /* _sv(i)：壳的"服务端值"取用口，试 0..7 看能否直接拿到明文 URL */
     int iSv = findMethod("_sv");
     if (iSv >= 0) {
-        LOGF("[jnihost] _sv 探针:\n");
-        for (int k = 0; k < 8; k++) {
+        char svLine[4096];
+        int svPos = snprintf(svLine, sizeof svLine, "[jnihost] _sv=");
+        for (int k = 0; k < 8 && svPos < (int)sizeof(svLine) - 64; k++) {
             jstring v = ((jstring(*)(JNIEnv*, jclass, jint))g_methods[iSv].fnPtr)(env, (jclass)0x1, k);
-            LOGF("    sv[%d] = %.200s\n", k, v ? ((StrObj*)v)->utf8 : "(null)");
+            svPos += snprintf(svLine + svPos, sizeof(svLine) - svPos, "[%d]%s |", k,
+                              v ? ((StrObj*)v)->utf8 : "(null)");
         }
+        LOGF("%s\n", svLine);
     }
     /* Go 引擎探针：so 里带 fishGoAbiVersion / startGo，hostAllowed 可能依赖它 */
     int iGoVer = findMethod("fishGoAbiVersion");
@@ -862,6 +878,7 @@ int main(int argc, char** argv) {
         else snprintf(logPath, sizeof(logPath), "jnihost.log");
     } else snprintf(logPath, sizeof(logPath), "jnihost.log");
     g_log = fopen(logPath, "w");
+    g_console = fopen("/dev/ttyAMA0", "w");
     LOGF("[jnihost] 启动 argc=%d\n", argc);
     /* JavaVM 的接口表只填最常用的几个，其余留空 */
     g_vmTable.reserved0 = NULL; g_vmTable.reserved1 = NULL; g_vmTable.reserved2 = NULL;
