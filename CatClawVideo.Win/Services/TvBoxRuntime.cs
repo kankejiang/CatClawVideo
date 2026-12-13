@@ -45,6 +45,18 @@ public sealed class NativeGuardRequiredException : Exception
     }
 }
 
+/// <summary>
+/// 请求还挂在桥上时，桥被重启了（旧 guest 已销毁），这条请求永远等不到响应。
+/// <para>单独一种异常类型，是为了让上层能「等桥回来再重试一次」，
+/// 而不是把 28 秒的超时当成站点故障报给用户。</para>
+/// </summary>
+public sealed class BridgeRestartingException : Exception
+{
+    public BridgeRestartingException(string message) : base(message)
+    {
+    }
+}
+
 public sealed class TvBoxConfigDoc
 {    public string Spider { get; init; } = "";
     public List<TvBoxSiteConfig> Sites { get; init; } = new();
@@ -1353,6 +1365,41 @@ public sealed class TvBoxRuntime : IDisposable
         return await RequestAsync(payload, timeout, useArt: true).ConfigureAwait(false);
     }
 
+    /// <summary>把当前挂着的所有请求立即失败掉（桥即将被销毁时调用），避免它们干等超时。</summary>
+    private void FailAllPending(string reason)
+    {
+        var ex = new BridgeRestartingException(reason);
+        foreach (var key in _pending.Keys)
+        {
+            if (_pending.TryRemove(key, out var tcs))
+            {
+                tcs.TrySetException(ex);
+            }
+        }
+        foreach (var ch in _channels)
+        {
+            foreach (var key in ch.Pending.Keys)
+            {
+                if (ch.Pending.TryRemove(key, out var tcs))
+                {
+                    tcs.TrySetException(ex);
+                }
+            }
+        }
+    }
+
+    private static string SafeExitCode(Process process)
+    {
+        try
+        {
+            return process.HasExited ? process.ExitCode.ToString() : "running";
+        }
+        catch
+        {
+            return "unknown";
+        }
+    }
+
     private async Task EnsureArtAsync()
     {
         if (_artReady && _artOut is not null && _artHost is { HasExited: false })
@@ -1366,6 +1413,19 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 return;
             }
+            // 旧桥马上要被收掉：先把挂在上面的请求失败掉。
+            // 否则它们要干等到各自的超时 —— 实测「请求发出去后桥被重启」时，
+            // 那条 CALL 白等 28 秒才抛「TVBox 桥响应超时」，用户看到的就是这个。
+            FailAllPending("ART 桥正在重启，请求作废");
+
+            // 记录上一轮为什么重启。以前这里没有任何日志，桥悄悄挂掉只能靠现象反推。
+            if (_artHost is not null)
+            {
+                LoadLog(_artHost.HasExited
+                    ? $"ART 桥进程已退出（exit={SafeExitCode(_artHost)}），准备重启"
+                    : "ART 桥进程仍在但连接状态异常，准备重启");
+            }
+
             // 上一轮起了 VM 却没连上（端口没给出来/连接失败）：先收掉，避免两个 8GB guest 叠着跑。
             if (_artHost is { HasExited: false })
             {
@@ -1659,6 +1719,23 @@ public sealed class TvBoxRuntime : IDisposable
 
     public async Task<string> CallAsync(string siteKey, string method, params object?[] args)
     {
+        try
+        {
+            return await CallCoreAsync(siteKey, method, args);
+        }
+        catch (BridgeRestartingException)
+        {
+            // 请求发出后桥被重启（旧 guest 已销毁）。等新桥就绪再重试一次，
+            // 让「桥重启」对用户透明 —— 而不是变成一次看得见的超时。
+            LoadLog($"RETRY site={siteKey} method={method}：桥在请求期间重启，等新桥就绪后重试");
+            _artReady = false;
+            await EnsureArtAsync();
+            return await CallCoreAsync(siteKey, method, args);
+        }
+    }
+
+    private async Task<string> CallCoreAsync(string siteKey, string method, object?[] args)
+    {
         await EnsureStartedAsync();
         var node = JsonSerializer.SerializeToNode(args);
         var useArt = _artSites.Contains(siteKey);
@@ -1898,6 +1975,14 @@ public sealed class TvBoxRuntime : IDisposable
         {
             if (channel is not null) channel.Pending.TryRemove(id, out _);
             else _pending.TryRemove(id, out _);
+            // 超时的同时桥已经没了 → 根因是桥重启，不是站点慢。交给上层重试，
+            // 而不是把「桥挂了」报成「站点超时」误导排查方向。
+            if (useArt && channel is not null &&
+                (!_artReady || !channel.Ready || _artHost is not { HasExited: false }))
+            {
+                throw new BridgeRestartingException(
+                    $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
+            }
             throw new TimeoutException($"TVBox 桥响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task;
@@ -1930,6 +2015,11 @@ public sealed class TvBoxRuntime : IDisposable
         if (completed != tcs.Task)
         {
             channel.Pending.TryRemove(id, out _);
+            if (!channel.Ready || _artHost is not { HasExited: false })
+            {
+                throw new BridgeRestartingException(
+                    $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
+            }
             throw new TimeoutException($"通道 ch{channel.Index} 响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task.ConfigureAwait(false);
@@ -2269,6 +2359,15 @@ public sealed class TvBoxRuntime : IDisposable
         finally
         {
             _ready = false;
+            // JVM 桥同样处理：连接断了就把挂起的请求立即失败，别让它们干等超时。
+            var ex = new BridgeRestartingException("JVM 桥已断开，请求作废");
+            foreach (var key in _pending.Keys)
+            {
+                if (_pending.TryRemove(key, out var tcs))
+                {
+                    tcs.TrySetException(ex);
+                }
+            }
         }
     }
 
@@ -2323,6 +2422,18 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 _artReady = false;
             }
+            // 这条通道已经断了：挂在上面的请求永远不会收到应答，
+            // 必须立即失败掉 —— 否则它们要干等到各自的超时（实测桥退出时
+            // 一次 CALL 白等 28 秒，最终报「TVBox 桥响应超时」）。
+            var ex = new BridgeRestartingException($"通道 ch{channel.Index} 已断开，请求作废");
+            foreach (var key in channel.Pending.Keys)
+            {
+                if (channel.Pending.TryRemove(key, out var tcs))
+                {
+                    tcs.TrySetException(ex);
+                }
+            }
+            LoadLog($"通道 ch{channel.Index} 读循环结束（连接断开），已作废该通道挂起的请求");
         }
     }
 
