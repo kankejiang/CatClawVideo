@@ -60,6 +60,30 @@ public partial class App : Application
                         .ConfigureAwait(false);
                     report.AppendLine("---- 原始响应 ----");
                     report.AppendLine(response);
+                    // 播放器实际走的是 playerContent（见 RealCatalogService），detailContent 有
+                    // 播放地址只是第一步，这里再验证一步解析结果。
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(response);
+                        var v = doc.RootElement.GetProperty("list")[0];
+                        var from = v.GetProperty("vod_play_from").GetString() ?? "";
+                        var url = v.GetProperty("vod_play_url").GetString() ?? "";
+                        var firstFrom = from.Split("$$$")[0];
+                        var firstUrl = url.Split("$$$")[0].Split('#')[0];
+                        var idx = firstUrl.IndexOf('$');
+                        // 播放器（RealCatalogService）传的是：line.Name、episode.Url（$ 之后的纯地址）、
+                        // config.VipFlags。CallAsync 是 params object?[]，必须平铺传，不能塞 List。
+                        var epName = idx > 0 ? firstUrl[..idx] : firstUrl;
+                        var epUrl = idx > 0 ? firstUrl[(idx + 1)..] : "";
+                        report.AppendLine($"---- playerContent 入参 from=[{firstFrom}] ep=[{epName}] url=[{epUrl}] ----");
+                        var pv = await runtime.CallAsync(site.Key, "playerContent",
+                            firstFrom, epUrl, "").ConfigureAwait(false);
+                        report.AppendLine(pv ?? "(null)");
+                    }
+                    catch (Exception ex)
+                    {
+                        report.AppendLine($"playerContent 失败: {ex.GetType().Name}: {ex.Message}");
+                    }
                     return 0;
                 }
                 catch (Exception ex)
