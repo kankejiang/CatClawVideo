@@ -9,7 +9,6 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.commons.AdviceAdapter;
 
 /**
  * 诊断用 Java Agent：在 FishGuard 系 spider 的网盘解析方法入口打印入参。
@@ -66,13 +65,16 @@ public class CatClawAgent {
         // 维护 StackMapTable 的偏移，比手写 visitCode 稳。Cloud 类异常处理器很多，
         // 用 COMPUTE_FRAMES 会 NegativeArraySizeException，这里配 EXPAND_FRAMES +
         // COMPUTE_MAXS。
-        // 三种策略都试过：
-        //   1) COMPUTE_MAXS          → VerifyError（插入指令后原 StackMapTable 偏移失效）
-        //   2) COMPUTE_FRAMES        → NegativeArraySizeException（Cloud 是 dex2jar 产物，
-        //                              Frame.merge 算不出栈帧）
-        //   3) 0 / 不计算（本方案）   → 保留原栈帧、EXPAND_FRAMES 展开后由 ClassWriter
-        //                              按新偏移重新压缩，不需要重算类型
-        // 方案 3 是唯一不依赖类型推断的路子；代价是 maxStack 要自己加余量。
+        // 关键：ClassWriter(cr, 0) 保留原 StackMapTable，ClassReader.accept(cv, 0)
+        // 不展开帧 —— visitFrame 回调里的偏移由 MethodWriter 按**当前实际指令偏移**
+        // 重新计算，所以入口插指令不会破坏原有帧。
+        //
+        // 之前失败的原因：
+        //   - COMPUTE_MAXS / COMPUTE_FRAMES 会用类型推断重算，Cloud 是 dex2jar 产物，
+        //     类型信息不完整 → VerifyError / NegativeArraySizeException
+        //   - AdviceAdapter 的 LocalVariablesSorter 会重排局部变量表，破坏 visitFrame
+        //     传下来的 locals 描述
+        // 现在：纯 MethodVisitor，只 visitCode 插指令 + visitMaxs 加栈余量，不动 locals。
         ClassWriter cw = new ClassWriter(cr, 0);
         ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
             @Override
@@ -80,31 +82,41 @@ public class CatClawAgent {
                                              String signature, String[] exceptions) {
                 MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
                 if (!targetMethod.equals(name)) return mv;
-                return new AdviceAdapter(Opcodes.ASM9, mv, access, name, desc) {
+                return new MethodVisitor(Opcodes.ASM9, mv) {
                     @Override
-                    protected void onMethodEnter() {
-                        // System.err.println("[cloudc] arg0=" + String.valueOf(arg0))
-                        visitFieldInsn(Opcodes.GETSTATIC, "java/lang/System", "err",
+                    public void visitCode() {
+                        super.visitCode();
+                        // System.err.println("[cloudc] <name><desc> arg0=" + String.valueOf(arg0))
+                        super.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/System", "err",
                                 "Ljava/io/PrintStream;");
-                        visitLdcInsn("[cloudc] " + name + desc + " arg0=");
-                        visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream",
+                        super.visitLdcInsn("[cloudc] " + name + desc + " arg0=");
+                        super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream",
                                 "print", "(Ljava/lang/String;)V", false);
-                        visitVarInsn(Opcodes.ALOAD, 0);
-                        visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/String",
+                        super.visitVarInsn(Opcodes.ALOAD, 0);
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/String",
                                 "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;", false);
-                        visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream",
+                        super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream",
                                 "println", "(Ljava/lang/String;)V", false);
                     }
 
                     @Override
                     public void visitMaxs(int maxStack, int maxLocals) {
-                        // 入口插了 4 条指令（getstatic/ldc/invokevirtual 等），最坏要 2 个槽，
-                        // 这里给足余量，避免 StackOverflow 式的 VerifyError。
-                        super.visitMaxs(maxStack + 4, maxLocals);
+                        // 插的 5 条指令最多占 2 个操作数栈槽
+                        super.visitMaxs(maxStack + 6, maxLocals);
                     }
                 };
             }
         };
+        // ★ Cloud.class 是 major version 50（Java 6），dex2jar 给它塞了一份
+        //   StackMapTable。三种玩法都试过：
+        //     - SKIP_FRAMES   → 输出无帧，但 JVM 对这个类的字节码做类型推断会失败，
+        //                       回退到帧模式后报 "Expecting a stackmap frame"
+        //     - accept(cv,0)  → 压缩格式的帧原样转发，ClassWriter 重新压缩时偏移算错
+        //     - COMPUTE_FRAMES→ Frame.merge 直接算不出（类型信息不完整）
+        //   现在用 EXPAND_FRAMES：ClassReader 把压缩帧展开成**完整**的
+        //   locals/stack 状态（F_NEW）再回调，ClassWriter 拿到完整状态就能按新偏移
+        //   正确重压。前提是局部变量表不能变——所以这里不用 LocalVariablesSorter
+        //   （AdviceAdapter 的父类会重排 locals，是之前失败的直接原因）。
         cr.accept(cv, ClassReader.EXPAND_FRAMES);
         return cw.toByteArray();
     }
