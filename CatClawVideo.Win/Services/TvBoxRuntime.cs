@@ -2408,6 +2408,16 @@ public sealed class TvBoxRuntime : IDisposable
             StandardErrorEncoding = Encoding.UTF8,
         };
         psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1");
+        // 诊断：用 agent 打印 spider 发出的 OkHttp 请求 URL（网盘转存/直链接口）。
+        // FishGuard 的 jar 是加密 dex，运行时才解壳，只有 agent 能拦到最终字节码。
+        if (Environment.GetEnvironmentVariable("CATCLAW_AGENT") == "1")
+        {
+            var agentJar = Path.Combine(bridgeRoot, "agent", "catclaw-agent.jar");
+            if (File.Exists(agentJar))
+            {
+                psi.ArgumentList.Add("-javaagent:" + agentJar + "=okhttp3/Request$Builder#url#1");
+            }
+        }
         psi.ArgumentList.Add($"-Dcatclaw.gates={Gates}");
         // 必须带宿主 PID：bridge.Server 的 parent watchdog 靠它，否则强制结束
         // CatClawVideo 后 java.exe 会一直留在后台，抢 guardctrl 端口并锁住 bridge.jar。
