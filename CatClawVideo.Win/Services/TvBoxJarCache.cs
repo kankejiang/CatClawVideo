@@ -458,7 +458,7 @@ internal static class TvBoxJarCache
         return zip.Entries.Any(x => x.FullName.EndsWith(".class", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool HasDex(string jar)
+    internal static bool HasDex(string jar)
     {
         try
         {

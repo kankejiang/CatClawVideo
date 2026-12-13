@@ -1175,10 +1175,20 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 // ART 只吃 dex jar：jars-runtime 那份是 dex2jar 的 .class 包，必须换回 jars-http 原件。
                 var rawJar = TvBoxJarCache.RawPathOf(jarSpec) ?? jar;
-                await LoadGuardSiteOnArtAsync(site, rawJar);
-                _loaded[channelKey] = site.ExtJson;
-                LoadLog($"OK(ART) site={key} class={site.ClassName} jar={rawJar}");
-                return;
+                // 换不回原件时（下载物被清理 / spec 变体算出不同 hash）绝不要把 class jar
+                // 丢给 ART —— guest 只会抛「只能装载 dex 型 jar（纯 class 的 java 源请留在
+                // 宿主 JVM）」，那个报错和真实原因（原件缺失）对不上，很难查。
+                // 这里直接判定并落回宿主 JVM：壳站点在 JVM 下通常只能部分可用，
+                // 但比整站装载失败好，而且日志能看出是哪一步拿不到 dex。
+                if (TvBoxJarCache.HasDex(rawJar))
+                {
+                    await LoadGuardSiteOnArtAsync(site, rawJar);
+                    _loaded[channelKey] = site.ExtJson;
+                    LoadLog($"OK(ART) site={key} class={site.ClassName} jar={rawJar}");
+                    return;
+                }
+                LoadLog($"GUARD-NODEX site={key} class={site.ClassName} raw={rawJar} spec={jarSpec}：" +
+                        "拿不到含 classes.dex 的原件，落回宿主 JVM");
             }
             // ⚠ 带 arm64/arm32 native 库的普通 jar 必须拦下：
             // guest 是 x86_64 ART，dlopen 不认 arm64 ELF（binfmt 只管 execve）。
@@ -1271,6 +1281,7 @@ public sealed class TvBoxRuntime : IDisposable
             {
                 if (!_writtenJars.ContainsKey(writeKey))
                 {
+                    LoadLog($"WRITEJAR site={site.Key} ch{channel?.Index ?? 0} {hash} {bytes.Length}B");
                     var write = await RequestOnPinnedChannelAsync(new JsonObject
                     {
                         ["op"] = "writefile",
@@ -1284,11 +1295,19 @@ public sealed class TvBoxRuntime : IDisposable
                     }
                     _writtenJars[writeKey] = true;
                 }
+                else
+                {
+                    LoadLog($"WRITEJAR-SKIP site={site.Key} {hash}：本进程已写过，复用");
+                }
             }
             finally
             {
                 gate.Release();
             }
+        }
+        else
+        {
+            LoadLog($"WRITEJAR-SKIP(outer) site={site.Key} {hash}");
         }
 
         var response = await RequestOnPinnedChannelAsync(new JsonObject
@@ -1417,6 +1436,27 @@ public sealed class TvBoxRuntime : IDisposable
             // 否则它们要干等到各自的超时 —— 实测「请求发出去后桥被重启」时，
             // 那条 CALL 白等 28 秒才抛「TVBox 桥响应超时」，用户看到的就是这个。
             FailAllPending("ART 桥正在重启，请求作废");
+
+            // ⚠ 新 guest 的 /data 和旧 guest 不是同一份（重启可能换盘/丢 cache），
+            // 而 _writtenJars 只记「本进程写过」这个内存状态。不清掉的话，重启后
+            // 装载站点会跳过 writefile，guest 侧拿不到 jar，于是抛
+            // 「ART guest 只能装载 dex 型 jar（纯 class 的 java 源请留在宿主 JVM）」
+            // —— 报错看着像路由错，实际是文件没送进去。
+            if (_writtenJars.Count > 0)
+            {
+                LoadLog($"清空已写入 jar 缓存（{_writtenJars.Count} 条）：新 guest 需要重新写一遍");
+                _writtenJars.Clear();
+            }
+
+            // 同理：_loaded 记录的是「站点在 guest 里已 Spider.init」，是 guest 状态。
+            // 新 guest 里这些站点全都没装载过，不清掉的话后续调用会跳过装载直接
+            // 调方法，guest 侧表现为 NPE /「站点未装载」。
+            // 注意 _artSites 不能清 —— 那是路由决策（该走 ART 还是 JVM），与 guest 无关。
+            if (_loaded.Count > 0)
+            {
+                LoadLog($"清空已装载站点缓存（{_loaded.Count} 条）：新 guest 需要重新装载");
+                _loaded.Clear();
+            }
 
             // 记录上一轮为什么重启。以前这里没有任何日志，桥悄悄挂掉只能靠现象反推。
             if (_artHost is not null)
@@ -1731,6 +1771,37 @@ public sealed class TvBoxRuntime : IDisposable
             _artReady = false;
             await EnsureArtAsync();
             return await CallCoreAsync(siteKey, method, args);
+        }
+        catch (InvalidOperationException ex) when (IsSiteNotLoaded(ex))
+        {
+            // guest 说「这个站点没装载」。桥重启会清空 _loaded，但已经发出去的请求
+            // 仍可能落在旧 guest 上拿到这个错误。这里重新装载一次再重试。
+            LoadLog($"RELOAD site={siteKey} method={method}：guest 报 site not loaded，重新装载后重试");
+            DropLoaded(siteKey);
+            var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+            var site = TvBoxConfigService.FindSite(config, siteKey);
+            if (site is null)
+            {
+                throw;
+            }
+            await LoadSiteAsync(site).ConfigureAwait(false);
+            return await CallCoreAsync(siteKey, method, args);
+        }
+    }
+
+    private static bool IsSiteNotLoaded(Exception ex)
+        => ex.Message.Contains("site not loaded", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>丢掉某个站点在所有通道上的「已装载」标记（通道 key 形如 <c>ch0|爱刷</c>）。</summary>
+    private void DropLoaded(string siteKey)
+    {
+        var suffix = "|" + siteKey;
+        foreach (var key in _loaded.Keys)
+        {
+            if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                _loaded.TryRemove(key, out _);
+            }
         }
     }
 
