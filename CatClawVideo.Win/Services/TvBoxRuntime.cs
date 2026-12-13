@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
@@ -2415,7 +2415,7 @@ public sealed class TvBoxRuntime : IDisposable
             var agentJar = Path.Combine(bridgeRoot, "agent", "catclaw-agent.jar");
             if (File.Exists(agentJar))
             {
-                psi.ArgumentList.Add("-javaagent:" + agentJar + "=okhttp3/Request$Builder#url#1");
+                psi.ArgumentList.Add("-javaagent:" + agentJar + "=okhttp3/Request$Builder#url#0,okhttp3/Response#<init>#3,okhttp3/ResponseBody#string#exit");
             }
         }
         psi.ArgumentList.Add($"-Dcatclaw.gates={Gates}");
@@ -2448,18 +2448,6 @@ public sealed class TvBoxRuntime : IDisposable
             if (Environment.GetEnvironmentVariable("CATCLAW_SNIFF_PROXY") == "1")
             {
                 psi.ArgumentList.Add("-Dcatclaw.sniffProxy=1");
-            }
-            // 诊断 agent：在解壳后的 Cloud.c（网盘解析）入口打印入参。
-            // jar 里的 dex 是加密的，运行时才由 FishGuard so 解壳，改源 dex 不生效；
-            // agent 的 ClassFileTransformer 拦的是最终加载的字节码，解壳后的类也能拦。
-            if (Environment.GetEnvironmentVariable("CATCLAW_AGENT") == "1")
-            {
-                var agentJar = Path.Combine(bridgeRoot, "agent", "catclaw-agent.jar");
-                if (File.Exists(agentJar))
-                {
-                    psi.ArgumentList.Add("-javaagent:" + agentJar.Replace('\\', '/')
-                        + "=com/github/catvod/spider/Cloud#c");
-                }
             }
             // TLS 握手日志：打印每个 HTTPS 连接的目标域名（SNI）。
             // 排查「元数据拿到了但播放地址空」时，需要确认蜘蛛到底请求了哪些域。
