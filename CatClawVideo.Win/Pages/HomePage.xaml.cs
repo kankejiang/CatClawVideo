@@ -149,6 +149,7 @@ public sealed partial class HomePage : Page
                 result.SiteName);
             _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
             BuildCategoryChips(result.Categories, _activeCategoryId);
+            UpdateSectionTitle();
         }
 
         _filters = result.Filters;
@@ -262,6 +263,8 @@ public sealed partial class HomePage : Page
         HeroPoster.Source = null;
         HeroTitle.Text = "等待片库";
         HeroEn.Text = "LIBRARY";
+        HeroNo.Text = "";
+        HeroBadge.Visibility = Visibility.Collapsed;
         HeroYear.Text = "—";
         HeroGenres.Text = "—";
         HeroEpisodes.Text = "—";
@@ -277,6 +280,7 @@ public sealed partial class HomePage : Page
         SideDurationRow.Visibility = Visibility.Collapsed;
         SideQuoteText.Text = "等待订阅源返回影片信息。";
         SideQuoteBlock.Visibility = Visibility.Visible;
+        SideCurrentTotal.Text = "";
     }
 
     /// <summary>
@@ -296,7 +300,9 @@ public sealed partial class HomePage : Page
         }
         return !value.Contains("集", StringComparison.Ordinal)
                && !value.Contains("更", StringComparison.Ordinal)
-               && !value.Contains("周", StringComparison.Ordinal);
+               && !value.Contains("周", StringComparison.Ordinal)
+               && !value.Contains("完结", StringComparison.Ordinal)
+               && !value.Contains("连载", StringComparison.Ordinal);
     }
 
     private void SetHero(Film film)
@@ -308,6 +314,20 @@ public sealed partial class HomePage : Page
         HeroPoster.Source = film.PosterSource;
         HeroTitle.Text = film.Title;
         HeroEn.Text = string.IsNullOrWhiteSpace(film.En) ? film.KindEn.ToUpperInvariant() : film.En.ToUpperInvariant();
+
+        // 序号用真实数据：当前是第一项，总数取片库实际条数。
+        var total = CatalogStore.Films.Count;
+        HeroNo.Text = total > 0 ? $"NO. 01 / {total:00}" : "NO. 01";
+
+        // 规格徽章：只有订阅源真的给了可用备注才显示（原来写死 4K/HDR，对每部片子都在撒谎）。
+        // 「已完结 / 1080P」这类短状态词是有效信息，不要被简介的噪声规则误伤。
+        var badge = (film.Note ?? "").Trim();
+        var showBadge = badge.Length is > 0 and <= 12
+                        && !badge.Contains('\n')
+                        && !Regex.IsMatch(badge, @"^[\d\s./:-]+$");
+        HeroBadge.Visibility = showBadge ? Visibility.Visible : Visibility.Collapsed;
+        HeroBadgeText.Text = showBadge ? badge : "";
+
         HeroYear.Text = film.Year > 0 ? film.Year.ToString() : "—";
         HeroGenres.Text = string.IsNullOrWhiteSpace(film.Genres) ? film.Kind : film.Genres;
         HeroEpisodes.Text = film.Episodes > 0 ? $"全 {film.Episodes} 集" : "单片";
@@ -341,6 +361,25 @@ public sealed partial class HomePage : Page
         // 简介也折叠：订阅源没给可用文本就整块收掉，别留一片空白。
         SideQuoteText.Text = quote.Length > 48 ? quote[..48] + "…" : quote;
         SideQuoteBlock.Visibility = quote.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        SideCurrentTotal.Text = total > 0 ? $"01 / {total:00}" : "";
+    }
+
+    /// <summary>片库索引的标题跟着当前分类走，而不是永远写「片库」。</summary>
+    private void UpdateSectionTitle(IReadOnlyList<CategoryDto>? categories = null)
+    {
+        var name = "片库";
+        if (!string.IsNullOrWhiteSpace(_activeCategoryId) && _activeCategoryId != "all")
+        {
+            var list = categories ?? CatalogStore.Categories;
+            var match = list.FirstOrDefault(c =>
+                string.Equals(c.Id, _activeCategoryId, StringComparison.Ordinal));
+            if (match is not null && !string.IsNullOrWhiteSpace(match.Name))
+            {
+                name = match.Name;
+            }
+        }
+        HomeSectionTitle.Text = name;
     }
 
     private void BuildCategoryChips(IReadOnlyList<CategoryDto> categories, string activeId)
@@ -352,6 +391,7 @@ public sealed partial class HomePage : Page
         {
             AddCategoryChip(category.Name, category.Id, normalized == category.Id);
         }
+        UpdateSectionTitle(categories);
     }
 
     private void AddCategoryChip(string label, string id, bool active)
