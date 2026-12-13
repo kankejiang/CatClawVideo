@@ -992,7 +992,19 @@ int main(int argc, char** argv) {
         LOGF("[jnihost] LOADBASE %p\n", di.dli_fbase);
 
     reg(env, (jclass)0x1);
-    LOGF("[jnihost] 注册完成，方法数 = %d\n", g_methodCount);
+        LOGF("[jnihost] 注册完成，方法数 = %d\n", g_methodCount);
+        /* 把注册到的名字全列出来（合并成一行，串口多行会丢）：
+           dex 里 FishNative 有 53 个方法，但壳只注册了 g_methodCount 个。
+           少掉的那些（startGo / fishGoAbiVersion / _honHon* 等）如果正是准入
+           依赖的，hostAllowed 就永远起不来。 */
+        {
+            char nameline[4096];
+            int pos = snprintf(nameline, sizeof nameline, "[jnihost] 注册名单=");
+            for (int i = 0; i < g_methodCount && pos < (int)sizeof(nameline) - 48; i++) {
+                pos += snprintf(nameline + pos, sizeof(nameline) - pos, "%s,", g_methods[i].name);
+            }
+            LOGF("%s\n", nameline);
+        }
 
     /* RE-REGISTER 实验：jar 里声明了 48 个 native，so 首次只注册 44 个
        （未注册：register / startGo / stop / fishGoAbiVersion）。

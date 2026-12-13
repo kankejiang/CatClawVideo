@@ -2433,6 +2433,12 @@ public sealed class TvBoxRuntime : IDisposable
             // qemu 起不来的原因只在它自己的输出里（找不到 rom / 参数错 / DLL 缺失），
             // 默认被 DISCARD 掉就完全看不到。
             psi.ArgumentList.Add("-Darmlayer.qemuErr=" + Path.Combine(Path.GetTempPath(), "arm_qemu.err"));
+            // 诊断：spider（解壳后的 FishGuard 代码）会把 HTTP 出口指向 127.0.0.1:5266
+            // （GoProxy 端口）。JVM 环境没有那个服务，先起 sniffer 看它请求什么。
+            if (Environment.GetEnvironmentVariable("CATCLAW_SNIFF_PROXY") == "1")
+            {
+                psi.ArgumentList.Add("-Dcatclaw.sniffProxy=1");
+            }
             // 诊断 agent：在解壳后的 Cloud.c（网盘解析）入口打印入参。
             // jar 里的 dex 是加密的，运行时才由 FishGuard so 解壳，改源 dex 不生效；
             // agent 的 ClassFileTransformer 拦的是最终加载的字节码，解壳后的类也能拦。
