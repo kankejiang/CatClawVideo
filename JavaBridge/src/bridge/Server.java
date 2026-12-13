@@ -237,6 +237,13 @@ public class Server {
             else if (a.startsWith("--listen=")) listenPort = Integer.parseInt(a.substring(9));
         }
         if (listenPort > 0) startLocalListener(listenPort);
+        // 诊断：解壳后的 FishGuard 代码里 merge.a.I.t() 返回 http://127.0.0.1:5266，
+        // 说明它把本地 GoProxy 当成 HTTP 出口。真机上那是 TVBox 的 Go 引擎在监听；
+        // JVM+armlayer 环境里没有（serveProxy 只在 Art.onArt() 时才起），所以它的
+        // 请求全部 connection refused。先起个 sniffer 把请求原样打出来。
+        if ("1".equals(System.getProperty("catclaw.sniffProxy", ""))) {
+            startProxySniffer(5266);
+        }
         // 静默线程死亡的最后一道眼：网盘登录保存链若在某线程悄悄抛异常被壳吞掉，这里抓不到；
         // 但**未捕获**的异常（保存线程被炸死）一定会从这里过 —— 配合 stackdump 定位（2026-10-02）。
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
@@ -1532,6 +1539,35 @@ public class Server {
         }
         try {
             Class<?> cls = Class.forName("com.github.catvod.spider.merge.a.I", true, loader);
+            // ★ FishGuard 系站点播放地址为空的根因修复 ★
+            //
+            // merge.A.z0（混淆后的网盘配置类）在 <clinit> 里做：
+            //     a0 = (int[])...;                      // 有序表
+            //     b0 = (int[]) moi.n(6017, a0, {});     // <-- 这里
+            // 而 moyu/fucking/ۣۧ۟ۢ.n(int,Object,Object[]) 的 case 8641 分支字节码是：
+            //     构造 "[I" / "clone" / "java.lang.Object" 三个字符串，走反射工具调用，
+            //     本质就是 int[].clone()。但 clone() 在 Object 里是 protected，
+            //     JVM 的反射访问受限（ART 上放行），于是 b0=null。
+            //
+            // Cloud.c 拼请求体时要逐个读 b0 的元素（aload;arraylength;iaload），
+            // null 直接 NPE → 被 catch → 返回空列表 → vod_play_url 恒空。
+            // b0 的语义就是 a0 的克隆，这里直接补上（幂等，只补一次）。
+            try {
+                Class<?> z0 = Class.forName("com.github.catvod.spider.merge.A.z0", true, loader);
+                java.lang.reflect.Field fa0 = z0.getDeclaredField("a0");
+                java.lang.reflect.Field fb0 = z0.getDeclaredField("b0");
+                fa0.setAccessible(true);
+                fb0.setAccessible(true);
+                Object a0v = fa0.get(null);
+                Object b0v = fb0.get(null);
+                if (b0v == null && a0v instanceof int[] a0arr) {
+                    fb0.set(null, a0arr.clone());
+                    System.err.println("[fix] z0.b0 为空（JVM 反射 clone 受限），"
+                            + "已用 a0.clone() 补上 " + a0arr.length + " 项");
+                }
+            } catch (Throwable t) {
+                System.err.println("[fix] z0.b0 修复失败: " + t);
+            }
             java.lang.reflect.Field vf;
             try {
                 vf = cls.getDeclaredField("v");
@@ -1577,6 +1613,7 @@ public class Server {
                 HTTP_HOOKED.add(loader);
             }
             System.err.println("[http] 已给 merge.a.I.v 挂上日志拦截器");
+
         } catch (Throwable t) {
             System.err.println("[http] 挂载失败: " + t);
         }
@@ -2242,6 +2279,45 @@ public class Server {
      * <p>响应体写 {@code outFile}（stdout 每行一条 JSON，body 走文件避免转义/体积问题）；
      * result = {@code "<status>|<mime>|<len>"}。对齐 Android 端 SpiderProxyBridge.proxyToFile。</p>
      */
+    /**
+     * 诊断用：监听 5266（GoProxy 端口），把 spider 发过来的请求原样打出来。
+     *
+     * <p>解壳后的 FishGuard 代码里 {@code merge.a.I.t()} 返回
+     * {@code http://127.0.0.1:5266}，说明它把本地 GoProxy 当成 HTTP 出口。真机上
+     * 那个端口是 TVBox 的 Go 引擎在监听；JVM+armlayer 环境里没有（{@code serveProxy}
+     * 只在 {@code Art.onArt()} 时才启动），所以它的请求全部 connection refused，
+     * 导致 {@code FishCrypto.hostAllowed()} 恒为 false。先确认它到底发了什么。</p>
+     */
+    private static void startProxySniffer(int port) {
+        try {
+            com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", port), 0);
+            srv.createContext("/", ex -> {
+                try {
+                    String uri = ex.getRequestURI().toString();
+                    java.io.InputStream in = ex.getRequestBody();
+                    byte[] body = in.readNBytes(4096);
+                    String text = body.length > 0
+                            ? new String(body, java.nio.charset.StandardCharsets.UTF_8) : "";
+                    System.err.println("[sniff] " + ex.getRequestMethod() + " " + uri
+                            + " bodyLen=" + body.length + (text.isEmpty() ? "" : " body=" + text));
+                    byte[] resp = "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.getResponseHeaders().add("Content-Type", "application/json");
+                    ex.sendResponseHeaders(200, resp.length);
+                    ex.getResponseBody().write(resp);
+                } catch (Throwable t) {
+                    System.err.println("[sniff] 处理失败: " + t);
+                } finally {
+                    ex.close();
+                }
+            });
+            srv.start();
+            System.err.println("[sniff] 已监听 127.0.0.1:" + port);
+        } catch (Throwable t) {
+            System.err.println("[sniff] 启动失败: " + t);
+        }
+    }
+
     private static String proxy(String site, org.json.JSONObject query, String outPath) throws Exception {
         final long t0 = System.currentTimeMillis();
         // ⚠ 绝不能持 LOCK：call(detailContent) 持锁执行中会同步回调本方法（spider 内部
