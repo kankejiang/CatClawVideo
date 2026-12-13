@@ -17,6 +17,72 @@ public partial class App : Application
         // CatClawVideo.exe --selftest：只跑纯逻辑自检，不开窗口，用退出码表示成败。
         // 给「改了解析器/ASS/备份之后要一条命令回归」用，不进发布流程。
         var commandLine = Environment.GetCommandLineArgs();
+        // CatClawVideo.exe --probe <siteKey> <vodId>
+        // 直接对指定站点请求一次 detailContent 并把原始响应写进 probe.txt。
+        // 用于「同源同片对比」：真机 TVBox 能拿到播放地址的片，我们在同一站点上
+        // 请求同一个 vodId，看返回的 vod_play_from / vod_play_url 差在哪。
+        var probeIndex = Array.FindIndex(commandLine,
+            a => string.Equals(a, "--probe", StringComparison.OrdinalIgnoreCase));
+        if (probeIndex >= 0 && commandLine.Length > probeIndex + 2)
+        {
+            var probeSite = commandLine[probeIndex + 1];
+            var probeVod = commandLine[probeIndex + 2];
+            var exitCode = Task.Run(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                try
+                {
+                    var runtime = TvBoxRuntime.Instance;
+                    var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+                    var site = TvBoxConfigService.FindSite(config, probeSite);
+                    if (site is null)
+                    {
+                        report.AppendLine($"FAIL 找不到站点 {probeSite}");
+                        return 2;
+                    }
+                    report.AppendLine($"site={site.Key} class={site.Api} jar={site.Jar}");
+                    await runtime.LoadSiteAsync(site).ConfigureAwait(false);
+                    report.AppendLine("装载完成，请求 detailContent…");
+                    var response = await runtime
+                        .CallAsync(site.Key, "detailContent", new List<string> { probeVod })
+                        .ConfigureAwait(false);
+                    report.AppendLine("---- 原始响应 ----");
+                    report.AppendLine(response);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    report.AppendLine($"EXCEPTION {ex.GetType().Name}: {ex.Message}");
+                    return 1;
+                }
+                finally
+                {
+                    var path = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "CatClawVideo", "probe.txt");
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                        File.WriteAllText(path, report.ToString());
+                    }
+                    catch
+                    {
+                    }
+                }
+            }).GetAwaiter().GetResult();
+            try
+            {
+                var path = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CatClawVideo", "probe.txt");
+                Console.Out.Write(File.ReadAllText(path));
+            }
+            catch
+            {
+            }
+            Environment.Exit(exitCode);
+            return;
+        }
         if (commandLine.Any(a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase)))
         {
             // 必须丢到线程池跑：自检里调用的异步服务会捕获 UI 同步上下文，
