@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -48,10 +49,13 @@ public sealed partial class HomePage : Page
         if (CatalogStore.Films.Count > 0)
         {
             var films = CatalogStore.Films;
-            SourcePillName.Text = $"{films[0].SourceName} · {TvBoxConfigService.ActiveSourceLabel}";
+            var siteName = CleanSiteName(films[0].SourceName);
+            SourcePillName.Text = string.IsNullOrWhiteSpace(siteName)
+                ? TvBoxConfigService.ActiveSourceLabel
+                : $"{siteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = $"{films.Count} 部";
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
-            HomeIntro.Text = $"{films.Count} 部真实条目，来自 {films[0].SourceName}。";
+            HomeIntro.Text = $"{films.Count} 部真实条目";
             SetHero(films[0]);
             return;
         }
@@ -60,6 +64,41 @@ public sealed partial class HomePage : Page
             _realLoading = true;
             _ = LoadRealAsync();
         }
+    }
+
+    /// <summary>
+    /// 订阅源经常把「第03集/周二二更」这类排期文本塞进 quote/description，
+    /// 它不是简介。命中这些形状就当作没有简介。
+    /// </summary>
+    private static bool LooksLikeScheduleNoise(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+        var value = text.Trim();
+        if (value.Length < 4 || value is "—" or "-")
+        {
+            return true;
+        }
+        return Regex.IsMatch(value, @"^(第\s*\d+\s*集|全\s*\d+\s*集)")
+               || Regex.IsMatch(value, @"周[一二三四五六日天].{0,4}更")
+               || value.Contains("更新至", StringComparison.Ordinal)
+               || Regex.IsMatch(value, @"^[\d\s./:-]+$");
+    }
+
+    /// <summary>
+    /// 订阅源给的站点名常带尾缀（实测「立播|不卡·饭太硬 TV 18 部」），
+    /// 直接拼进「N 部真实条目，来自 X」会重复出现数量。这里只去掉尾部的「N 部」。
+    /// </summary>
+    private static string CleanSiteName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "";
+        }
+        var cleaned = Regex.Replace(name, @"\s*\d+\s*部\s*$", "").Trim();
+        return cleaned.Length > 0 ? cleaned : name.Trim();
     }
 
     private async Task LoadRealAsync()
@@ -119,11 +158,14 @@ public sealed partial class HomePage : Page
                          || (_pageCount > 0 && _page >= _pageCount);
         BuildFilterChips();
 
-        SourcePillName.Text = $"{result.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
+        var siteName = CleanSiteName(result.SiteName);
+        SourcePillName.Text = string.IsNullOrWhiteSpace(siteName)
+            ? TvBoxConfigService.ActiveSourceLabel
+            : $"{siteName} · {TvBoxConfigService.ActiveSourceLabel}";
         SourcePillCount.Text = $"{CatalogStore.Films.Count} 部";
         HomeIntro.Text = _activeFilters.Count > 0
-            ? $"{CatalogStore.Films.Count} 部 · 已筛选 {_activeFilters.Count} 项 · {result.SiteName}"
-            : $"{CatalogStore.Films.Count} 部真实条目，来自 {result.SiteName}。";
+            ? $"{CatalogStore.Films.Count} 部 · 已筛选 {_activeFilters.Count} 项"
+            : $"{CatalogStore.Films.Count} 部真实条目";
 
         if (!append && result.Films.Count > 0)
         {
@@ -217,6 +259,7 @@ public sealed partial class HomePage : Page
     {
         _heroFilm = null;
         HeroImage.Source = null;
+        HeroPoster.Source = null;
         HeroTitle.Text = "等待片库";
         HeroEn.Text = "LIBRARY";
         HeroYear.Text = "—";
@@ -224,40 +267,80 @@ public sealed partial class HomePage : Page
         HeroEpisodes.Text = "—";
         HeroDuration.Text = "—";
         HeroQuote.Text = "从订阅源加载片库后，这里会显示当前站点推荐。";
+        HeroQuote.Visibility = Visibility.Visible;
         SideBigValue.Text = "—";
-        SideBigLabel.Text = "年份";
+        SideBigLabel.Text = "YEAR";
+        SideYearBlock.Visibility = Visibility.Collapsed;
         SideSlotValue.Text = "—";
         SideDurationValue.Text = "—";
-        SideAspectValue.Text = "—";
+        SideSlotRow.Visibility = Visibility.Collapsed;
+        SideDurationRow.Visibility = Visibility.Collapsed;
         SideQuoteText.Text = "等待订阅源返回影片信息。";
+        SideQuoteBlock.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// 订阅源经常把非时长文本塞进 duration（实测有「第03集/周二二更」这种）。
+    /// 它不是时长，直接当「—」处理，别让它污染放映单。
+    /// </summary>
+    private static bool LooksLikeDuration(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+        var value = text.Trim();
+        if (value.Length == 0 || value is "—" or "-")
+        {
+            return false;
+        }
+        return !value.Contains("集", StringComparison.Ordinal)
+               && !value.Contains("更", StringComparison.Ordinal)
+               && !value.Contains("周", StringComparison.Ordinal);
     }
 
     private void SetHero(Film film)
     {
         _heroFilm = film;
-        HeroImage.Source = film.BackdropSource;
+        // 背景只做氛围（压暗），主角是比例正确的竖版海报 —— 订阅源多半只有竖版图，
+        // 直接铺满横条会被放大到模糊。
+        HeroImage.Source = film.PosterSource;
+        HeroPoster.Source = film.PosterSource;
         HeroTitle.Text = film.Title;
         HeroEn.Text = string.IsNullOrWhiteSpace(film.En) ? film.KindEn.ToUpperInvariant() : film.En.ToUpperInvariant();
         HeroYear.Text = film.Year > 0 ? film.Year.ToString() : "—";
         HeroGenres.Text = string.IsNullOrWhiteSpace(film.Genres) ? film.Kind : film.Genres;
         HeroEpisodes.Text = film.Episodes > 0 ? $"全 {film.Episodes} 集" : "单片";
-        HeroDuration.Text = film.Duration;
-        var quote = film.Quote;
-        if (quote.Contains("帧", StringComparison.OrdinalIgnoreCase) ||
-            quote.Contains("更新", StringComparison.OrdinalIgnoreCase) ||
-            quote.Length < 4)
+        var duration = LooksLikeDuration(film.Duration) ? film.Duration.Trim() : "—";
+        HeroDuration.Text = duration;
+
+        // 简介：quote 是排期噪声就用 description，两者都不可用就当没有简介。
+        var quote = LooksLikeScheduleNoise(film.Quote) ? film.Description : film.Quote;
+        if (LooksLikeScheduleNoise(quote))
         {
-            quote = film.Description;
+            quote = "";
         }
+        quote = quote.Trim();
         HeroQuote.Text = quote.Length > 88 ? quote[..88] + "…" : quote;
+        HeroQuote.Visibility = quote.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        // 放映单：没有数据的行直接折叠，不要留一排「—」。
         SideBigValue.Text = film.Year > 0 ? film.Year.ToString() : "—";
-        SideBigLabel.Text = "年份";
-        SideSlotValue.Text = film.Episodes > 0
+        SideBigLabel.Text = "YEAR";
+        SideYearBlock.Visibility = film.Year > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var slot = film.Episodes > 0
             ? $"第 {film.CurrentEpisode} 集 / 共 {film.Episodes} 集"
             : "单片";
-        SideDurationValue.Text = string.IsNullOrWhiteSpace(film.Duration) ? "—" : film.Duration;
-        SideAspectValue.Text = "—";
+        SideSlotValue.Text = slot;
+        SideSlotRow.Visibility = Visibility.Visible;
+
+        SideDurationValue.Text = duration;
+        SideDurationRow.Visibility = duration == "—" ? Visibility.Collapsed : Visibility.Visible;
+
+        // 简介也折叠：订阅源没给可用文本就整块收掉，别留一片空白。
         SideQuoteText.Text = quote.Length > 48 ? quote[..48] + "…" : quote;
+        SideQuoteBlock.Visibility = quote.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void BuildCategoryChips(IReadOnlyList<CategoryDto> categories, string activeId)

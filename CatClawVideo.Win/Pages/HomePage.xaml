@@ -51,23 +51,24 @@
             </Border>
 
             <!-- 主视觉 + 放映单 -->
-            <Grid Margin="0,26,0,0" Height="460">
+            <Grid Margin="0,26,0,0" Height="420">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="358" />
                 </Grid.ColumnDefinitions>
 
-                <Border Grid.Column="0" CornerRadius="2"
-                        Background="{StaticResource SurfaceBrush}">
+                <Border Grid.Column="0" CornerRadius="3" Background="{StaticResource SurfaceBrush}"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
                     <Grid>
-                        <Image x:Name="HeroImage" Stretch="UniformToFill"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <!-- 背景：订阅源通常只给竖版海报，铺满会严重放大发糊。
+                             所以它只当氛围底（压到 45% + 深色遮罩），真正的主角是下面那张比例正确的海报。 -->
+                        <Image x:Name="HeroImage" Stretch="UniformToFill" Opacity="0.45" />
                         <Border Background="{StaticResource HeroScrimBrush}" />
                         <Border Background="{StaticResource HeroBottomScrimBrush}" />
 
                         <StackPanel Orientation="Horizontal" Spacing="8"
                                     HorizontalAlignment="Right" VerticalAlignment="Top"
-                                    Margin="0,22,24,0">
+                                    Margin="0,20,22,0">
                             <Border BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
                                     Background="#470A0806" CornerRadius="3" Padding="8,4">
                                 <TextBlock Text="4K" FontFamily="{StaticResource MonoFont}" FontSize="9"
@@ -80,51 +81,67 @@
                             </Border>
                         </StackPanel>
 
-                        <StackPanel HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                    Margin="40,0,0,36" MaxWidth="620">
-                            <StackPanel Orientation="Horizontal" Spacing="14">
-                                <Rectangle Width="28" Height="1" Fill="{StaticResource PaperBrush}" Opacity="0.6"
-                                           VerticalAlignment="Center" />
-                                <TextBlock Text="本周放映" FontFamily="{StaticResource MonoFont}" FontSize="10"
-                                           CharacterSpacing="180" Foreground="{StaticResource PaperBrush}" />
-                                <TextBlock Text="NO. 01 / 2026" FontFamily="{StaticResource MonoFont}" FontSize="10"
-                                           CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" />
+                        <!-- 前景：竖版海报（2:3，不裁不糊）+ 右侧信息 -->
+                        <Grid Margin="38,0,38,32" VerticalAlignment="Bottom">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Width="142" Height="213" CornerRadius="3"
+                                    Background="{StaticResource Surface2Brush}"
+                                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                                <Image x:Name="HeroPoster" Stretch="UniformToFill" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Margin="28,0,0,0"
+                                        VerticalAlignment="Bottom" MaxWidth="600">
+                                <StackPanel Orientation="Horizontal" Spacing="13">
+                                    <Rectangle Width="24" Height="1" Fill="{StaticResource PaperBrush}" Opacity="0.6"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="本周放映" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                               CharacterSpacing="180" Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="NO. 01 / 2026" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                               CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                                <TextBlock x:Name="HeroTitle" Text="等待片库" FontFamily="{StaticResource SerifFont}"
+                                           FontSize="50" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                           LineHeight="52" Margin="0,12,0,0" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap" />
+                                <TextBlock x:Name="HeroEn" Text="LIBRARY" FontFamily="{StaticResource SerifFont}"
+                                           FontSize="10" CharacterSpacing="240" Foreground="{StaticResource MutedBrush}"
+                                           Margin="0,8,0,0" />
+                                <StackPanel Orientation="Horizontal" Spacing="9" Margin="0,13,0,0">
+                                    <TextBlock x:Name="HeroYear" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroGenres" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroEpisodes" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroDuration" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                                <TextBlock x:Name="HeroQuote" Text="从订阅源加载片库后，这里会显示当前站点推荐。"
+                                           FontFamily="{StaticResource SerifFont}" FontSize="15"
+                                           Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
+                                           MaxLines="2" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" />
+                                <StackPanel Orientation="Horizontal" Spacing="13" Margin="0,20,0,0">
+                                    <Button Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="HeroPlay_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="15"
+                                                      Foreground="{StaticResource DarkInkBrush}" />
+                                            <TextBlock Text="播放正片" FontSize="12.5" Foreground="{StaticResource DarkInkBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource TextButtonStyle}" Click="HeroDetail_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Text="影片详情" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
+                                                      Foreground="{StaticResource MutedBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                             </StackPanel>
-                            <TextBlock x:Name="HeroTitle" Text="等待片库" FontFamily="{StaticResource SerifFont}" FontSize="68"
-                                       FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
-                                       LineHeight="68" Margin="0,16,0,0" />
-                            <TextBlock x:Name="HeroEn" Text="LIBRARY" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="11" CharacterSpacing="240" Foreground="{StaticResource MutedBrush}"
-                                       Margin="0,10,0,0" />
-                            <StackPanel Orientation="Horizontal" Spacing="9" Margin="0,16,0,0">
-                                <TextBlock x:Name="HeroYear" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="HeroGenres" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="HeroEpisodes" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="HeroDuration" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                            </StackPanel>
-                            <TextBlock x:Name="HeroQuote" Text="从订阅源加载片库后，这里会显示当前站点推荐。" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="16" Foreground="{StaticResource Paper2Brush}"
-                                       Margin="0,14,0,0" />
-                            <StackPanel Orientation="Horizontal" Spacing="14" Margin="0,24,0,0">
-                                <Button Style="{StaticResource PrimaryButtonStyle}" Height="44" Click="HeroPlay_Click">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="16"
-                                                  Foreground="{StaticResource DarkInkBrush}" />
-                                        <TextBlock Text="播放正片" FontSize="13" Foreground="{StaticResource DarkInkBrush}" />
-                                    </StackPanel>
-                                </Button>
-                                <Button Style="{StaticResource TextButtonStyle}" Click="HeroDetail_Click">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <TextBlock Text="影片详情" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
-                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
-                                                  Foreground="{StaticResource MutedBrush}" />
-                                    </StackPanel>
-                                </Button>
-                            </StackPanel>
-                        </StackPanel>
+                        </Grid>
                     </Grid>
                 </Border>
 
@@ -137,51 +154,50 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <Grid Grid.Row="0">
                             <TextBlock Text="放映单 / TONIGHT" Style="{StaticResource EyebrowText}" />
                             <TextBlock Text="02 厅" HorizontalAlignment="Right" Style="{StaticResource MonoFaintText}" />
                         </Grid>
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10" Margin="0,18,0,0">
-                            <TextBlock x:Name="SideBigValue" Text="—" FontFamily="{StaticResource SerifFont}" FontSize="42"
+                        <StackPanel x:Name="SideYearBlock" Grid.Row="1" Orientation="Horizontal"
+                                    Spacing="10" Margin="0,16,0,0">
+                            <TextBlock x:Name="SideBigValue" Text="—" FontFamily="{StaticResource SerifFont}" FontSize="40"
                                        FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}" />
-                            <TextBlock x:Name="SideBigLabel" Text="年份" Style="{StaticResource MonoText}" FontSize="10"
+                            <TextBlock x:Name="SideBigLabel" Text="YEAR" FontFamily="{StaticResource MonoFont}"
+                                       FontSize="9.5" CharacterSpacing="180"
                                        Foreground="{StaticResource MutedBrush}" VerticalAlignment="Bottom"
-                                       Margin="0,0,0,8" />
+                                       Margin="0,0,0,9" />
                         </StackPanel>
-                        <Border Grid.Row="2" Margin="0,16,0,0" BorderBrush="{StaticResource LineBrush}"
+                        <Border Grid.Row="2" Margin="0,14,0,0" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="0,1,0,0">
                             <StackPanel>
-                                <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Border x:Name="SideSlotRow" Padding="0,9" BorderBrush="{StaticResource LineBrush}"
+                                        BorderThickness="0,0,0,1">
                                     <Grid>
                                         <TextBlock Text="选集" Style="{StaticResource BodyMutedText}" FontSize="12.5" />
                                         <TextBlock x:Name="SideSlotValue" Text="—" HorizontalAlignment="Right"
                                                    Style="{StaticResource MonoText}" Foreground="{StaticResource InkBrush}" />
                                     </Grid>
                                 </Border>
-                                <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Border x:Name="SideDurationRow" Padding="0,9" BorderBrush="{StaticResource LineBrush}"
+                                        BorderThickness="0,0,0,1">
                                     <Grid>
                                         <TextBlock Text="片长" Style="{StaticResource BodyMutedText}" FontSize="12.5" />
                                         <TextBlock x:Name="SideDurationValue" Text="—" HorizontalAlignment="Right"
                                                    Style="{StaticResource MonoText}" Foreground="{StaticResource InkBrush}" />
                                     </Grid>
                                 </Border>
-                                <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
-                                    <Grid>
-                                        <TextBlock Text="画幅" Style="{StaticResource BodyMutedText}" FontSize="12.5" />
-                                        <TextBlock x:Name="SideAspectValue" Text="—" HorizontalAlignment="Right"
-                                                   Style="{StaticResource MonoText}" Foreground="{StaticResource InkBrush}" />
-                                    </Grid>
-                                </Border>
                             </StackPanel>
                         </Border>
-                        <Border Grid.Row="3" Margin="0,18,0,0" Padding="14,0,0,0"
+                        <Border x:Name="SideQuoteBlock" Grid.Row="3" Margin="0,16,0,0" Padding="14,0,0,0"
                                 BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,0,0,0">
                             <TextBlock x:Name="SideQuoteText" Text="等待订阅源返回影片信息。"
-                                       FontFamily="{StaticResource SerifFont}" FontSize="15"
-                                       Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap" />
+                                       FontFamily="{StaticResource SerifFont}" FontSize="14.5"
+                                       Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
+                                       MaxLines="4" TextTrimming="CharacterEllipsis" />
                         </Border>
                         <StackPanel Grid.Row="4" Margin="0,18,0,0">
                             <Grid Margin="0,0,0,10">
