@@ -761,6 +761,13 @@ public sealed class TvBoxRuntime : IDisposable
         "com.github.catvod.spider.FishCrypto#l," +
         "com.github.catvod.spider.FishCrypto#n," +
         "com.github.catvod.spider.FishCrypto#i," +
+        // 准入判定：hostAllowed() 的实现在壳里是
+        //   moyu.fucking.<混淆>.n(...) && moyu.fucking.<混淆>.n(...)
+        // 那两个 n 方法是上万条指令的控制流平坦化，静态分析成本极高，
+        // 而它返回 false 会让解壳流程走不完（merge.InitOrigin 不生成、
+        // FishCrypto 只初始化一半 b=[]），表现就是所有 FishGuard 站点
+        // detailContent 的 vod_play_url 恒为空。这里直接钉成 true。
+        "com.github.catvod.spider.FishCrypto#hostAllowed," +
         "com.github.catvod.spider.merge.A.z1#c";
 
     private static readonly object InstanceGate = new();
@@ -2423,6 +2430,9 @@ public sealed class TvBoxRuntime : IDisposable
             // jnihost 的诊断日志（"未实现 JNI 槽位 #N" 就写在这里）。
             // 解壳失败时靠它定位缺哪个 JNI 函数 —— 不打开的话只能看到笼统的异常。
             psi.ArgumentList.Add("-Darmlayer.log=" + Path.Combine(Path.GetTempPath(), "jnihost.log"));
+            // qemu 起不来的原因只在它自己的输出里（找不到 rom / 参数错 / DLL 缺失），
+            // 默认被 DISCARD 掉就完全看不到。
+            psi.ArgumentList.Add("-Darmlayer.qemuErr=" + Path.Combine(Path.GetTempPath(), "arm_qemu.err"));
         }
         else
         {

@@ -379,7 +379,7 @@ internal static class TvBoxJarCache
     /// 「detailContent 失败 / 拿不到播放线路」，而缓存检查只看「文件存在且非空」，
     /// 于是这份坏缓存一直复用，无论怎么重启都好不了。</para>
     /// </summary>
-    private const string RuntimeJarBuildTag = "b2";
+    private const string RuntimeJarBuildTag = "b4";
 
     private static string BuildRuntimeJar(string rawJar, string classJar, string tag)
     {

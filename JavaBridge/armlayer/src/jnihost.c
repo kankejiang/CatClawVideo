@@ -442,7 +442,7 @@ static void autoInit(JNIEnv* env) {
     if (iDef >= 0) {
         jstring v = ((jstring(*)(JNIEnv*, jclass))g_methods[iDef].fnPtr)(env, (jclass)0x1);
         if (v) cfg = strdup(((StrObj*)v)->utf8);
-        LOGF("[jnihost] defCfg 长度=%d\n", cfg ? (int)strlen(cfg) : -1);
+        LOGF("[jnihost] defCfg 长度=%d 内容=%s\n", cfg ? (int)strlen(cfg) : -1, cfg ? cfg : "(null)");
     }
     if (iInit >= 0) {
         ((void(*)(JNIEnv*, jclass, jobject))g_methods[iInit].fnPtr)(env, (jclass)0x1, (jobject)0x1);

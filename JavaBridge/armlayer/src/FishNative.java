@@ -301,12 +301,27 @@ public final class FishNative {
             if (spawnQemu) {
                 java.util.List<String> cmd = new java.util.ArrayList<>();
                 cmd.add(qemuSystemPath);
-                // ★ -nic none 是**必须**的：-machine virt 默认会建一块 virtio-net，
-                //   它要 share/efi-virtio.rom；随包 QemuGuest\share 只有 x86 那套，
-                //   缺它 QEMU 直接 "failed to find romfile" 退出（rc=1，串口一个字节都没有）。
-                //   我们本来也不用网卡（RPC 走第二块串口），所以显式关掉。
+                // ★ 必须带 user 模式网卡：壳（FishGuard so）要做版本/准入检查，
+                //   defCfg() 里给的是 goUrl=https://6800.kstore.vip/go_version.json
+                //   和 help=https://6800.kstore.vip/d.json —— 没有网就永远 hostApply=0、
+                //   hostStatus=null，解壳走不完（merge.InitOrigin 不生成），
+                //   表现就是所有 FishGuard 站点 detailContent 的 vod_play_url 恒为空。
+                String dllDir = System.getProperty("armlayer.qemuDllDir", "");
                 java.util.Collections.addAll(cmd, "-machine", "virt", "-cpu", "max",
-                        "-m", "512", "-smp", "2", "-no-reboot", "-display", "none", "-nic", "none");
+                        "-m", "512", "-smp", "2", "-no-reboot", "-display", "none",
+                        "-device", "virtio-net-pci,netdev=net0",
+                        "-netdev", "user,id=net0");
+                // ★ qemu 的 romfile（efi-virtio.rom）在 QemuGuest\share 里，而
+                //   qemu-system-aarch64.exe 在 armlayer\runtime\ —— 不显式给数据目录
+                //   它就找不到 rom，sysfs 里连 eth0 都不会出现（guest 侧表现为
+                //   ifconfig: SIOCSIFADDR: No such device）。
+                if (!dllDir.isEmpty()) {
+                    java.io.File share = new java.io.File(dllDir, "share");
+                    if (share.isDirectory()) {
+                        cmd.add("-L");
+                        cmd.add(share.getAbsolutePath());
+                    }
+                }
                 String conLog = System.getProperty("armlayer.console", "");
                 cmd.add("-chardev");
                 cmd.add("file,id=cons,path=" + (conLog.isEmpty() ? "arm_console.log" : conLog));
@@ -325,11 +340,17 @@ public final class FishNative {
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.redirectErrorStream(true);
-                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                // qemu 起不来时原因全在它的输出里（找不到 rom、参数拼错、DLL 缺失…），
+                // 原来直接 DISCARD 掉，等于把唯一的线索扔了。这里落到文件里。
+                String qemuErr = System.getProperty("armlayer.qemuErr", "");
+                if (!qemuErr.isEmpty()) {
+                    pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new java.io.File(qemuErr)));
+                } else {
+                    pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                }
                 // ★ qemu-system-aarch64.exe 的依赖 DLL 不在它自己目录里（随包放在 QemuGuest\），
                 //   缺 DLL 的退出码是 **-1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)**，
                 //   而 QEMU 在 stderr 上一个字都不打 —— 不把目录塞进 PATH 就只能看到"退出 rc=-1073741515"。
-                String dllDir = System.getProperty("armlayer.qemuDllDir", "");
                 if (!dllDir.isEmpty()) {
                     String oldPath = pb.environment().get("PATH");
                     pb.environment().put("PATH", dllDir + java.io.File.pathSeparator
