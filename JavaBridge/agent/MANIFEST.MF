@@ -1,0 +1,4 @@
+Premain-Class: catclaw.CatClawAgent
+Can-Redefine-Classes: true
+Can-Retransform-Classes: true
+Boot-Class-Path: 

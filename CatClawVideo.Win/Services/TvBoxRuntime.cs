@@ -2433,6 +2433,18 @@ public sealed class TvBoxRuntime : IDisposable
             // qemu 起不来的原因只在它自己的输出里（找不到 rom / 参数错 / DLL 缺失），
             // 默认被 DISCARD 掉就完全看不到。
             psi.ArgumentList.Add("-Darmlayer.qemuErr=" + Path.Combine(Path.GetTempPath(), "arm_qemu.err"));
+            // 诊断 agent：在解壳后的 Cloud.c（网盘解析）入口打印入参。
+            // jar 里的 dex 是加密的，运行时才由 FishGuard so 解壳，改源 dex 不生效；
+            // agent 的 ClassFileTransformer 拦的是最终加载的字节码，解壳后的类也能拦。
+            if (Environment.GetEnvironmentVariable("CATCLAW_AGENT") == "1")
+            {
+                var agentJar = Path.Combine(bridgeRoot, "agent", "catclaw-agent.jar");
+                if (File.Exists(agentJar))
+                {
+                    psi.ArgumentList.Add("-javaagent:" + agentJar.Replace('\\', '/')
+                        + "=com/github/catvod/spider/Cloud#c");
+                }
+            }
             // TLS 握手日志：打印每个 HTTPS 连接的目标域名（SNI）。
             // 排查「元数据拿到了但播放地址空」时，需要确认蜘蛛到底请求了哪些域。
             if (Environment.GetEnvironmentVariable("CATCLAW_TLS_DEBUG") == "1")

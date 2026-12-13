@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+Premain-Class: catclaw.CatClawAgent
+Can-Redefine-Classes: true
+Can-Retransform-Classes: true
+Boot-Class-Path: 
+Created-By: 21.0.13.1 (Microsoft)
+
