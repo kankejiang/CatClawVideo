@@ -26,6 +26,20 @@ namespace CatClawVideo.Win.Services;
 public static class SpiderUiHost
 {
     private static bool _initialized;
+    private static volatile bool _headless;
+
+    /// <summary>
+    /// --probe 无窗口模式：不渲染 WinUI 对话框，改为自动回 ui-result。
+    ///
+    /// <p>背景：HandleAsync 靠 MainWindow.Content.XamlRoot 判空决定能否渲染，
+    /// probe 没有窗口 ⇒ 所有 ui-dialog 被丢弃。而 FishGuard 网盘的 playerContent
+    /// 需要先登录，jar 会弹「选择登录方式」框并停在 setItems 的 onClick 上等待 ——
+    /// 没人点就永远等，宿主 28s 超时（2026-12-14 实测：[ui] 裸 Dialog 没取到码 +
+    /// 视图树里三个可点行 APP跳转/扫码/手动Cookie）。</p>
+    /// <p>无头模式下：ui-dialog 按 item 文本自动选「扫码登录」（找不到就用
+    /// CATCLAW_AUTOCLICK 指定的下标），ui-qr 把 PNG 落盘到 %LOCALAPPDATA%\CatClawVideo\qr.png。</p>
+    /// </summary>
+    public static void EnableHeadless() { _headless = true; }
     private static Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher;
     private static int _seq = -1;
     private static ContentDialog? _dialog;
@@ -57,6 +71,20 @@ public static class SpiderUiHost
         var dispatcher = _dispatcher;
         if (dispatcher is null)
         {
+            // 无头（--probe）模式没有 DispatcherQueue：直接在当前线程处理，
+            // 否则登录框的 ui-dialog 会被这里丢掉，jar 永远等不到点击。
+            if (_headless)
+            {
+                try
+                {
+                    HandleAsync(ev.Clone()).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log("headless handle failed: " + ex);
+                }
+                return;
+            }
             Log("no dispatcher");
             return;
         }
@@ -88,6 +116,11 @@ public static class SpiderUiHost
 
     private static async Task HandleAsync(JsonElement ev)
     {
+        if (_headless)
+        {
+            await HandleHeadlessAsync(ev);
+            return;
+        }
         if (CatClawVideo.Win.App.MainWindow?.Content?.XamlRoot is null)
         {
             Log("event without xaml root: " + Safe(ev));
@@ -114,6 +147,114 @@ public static class SpiderUiHost
                 ShowToast(GetString(ev, "text"));
                 break;
         }
+    }
+
+    /// <summary>无头（--probe）事件处理：不渲染，按策略自动回 ui-result / 落盘二维码。</summary>
+    private static async Task HandleHeadlessAsync(JsonElement ev)
+    {
+        var name = GetString(ev, "ev");
+        var seq = GetInt(ev, "seq", -1);
+        Log($"[headless] {name} seq={seq}");
+        switch (name)
+        {
+            case "ui-dialog":
+            {
+                // 二维码通常在 ui-dialog 的 qr 字段里（不是你以为了的独立 ui-qr 事件）。
+                // 先看这个，有就落盘并保持框不动，等用户扫码。
+                if (ev.TryGetProperty("qr", out var qrEl) && qrEl.ValueKind == JsonValueKind.Object)
+                {
+                    var png = GetString(qrEl, "png");
+                    if (png.Length > 0)
+                    {
+                        SaveQrPng(png);
+                        break;
+                    }
+                }
+                var items = GetStringArray(ev, "items");
+                // ★ items 为空 = 纯展示框（二维码框就是这种：只有 qr 图，没有可点行）。
+                //   这种情况必须什么都不做等用户扫码；点了反而会 dismiss 掉二维码框
+                //   （2026-12-14 02:21 实测：seq=2 items=[] 被点 which=0 → 框立刻消失）。
+                if (items.Length == 0)
+                {
+                    Log("[headless] 展示型框（无可点项），保持不动等扫码");
+                    break;
+                }
+                // 优先按文本找「扫码登录」；找不到就用 CATCLAW_AUTOCLICK（默认 0）。
+                int target = -1;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i].Contains("扫码", StringComparison.Ordinal))
+                    {
+                        target = i;
+                        break;
+                    }
+                }
+                if (target < 0)
+                {
+                    target = int.TryParse(
+                        Environment.GetEnvironmentVariable("CATCLAW_AUTOCLICK"), out var w) ? w : 0;
+                }
+                if (target >= items.Length) target = 0;
+                if (target >= 0)
+                {
+                    try
+                    {
+                        await TvBoxRuntime.Instance.SendUiResultAsync(seq, target).ConfigureAwait(false);
+                        Log($"[headless] 自动点击 seq={seq} which={target} items=[{string.Join("|", items)}]");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("[headless] 自动点击失败: " + ex.Message);
+                    }
+                }
+                break;
+            }
+            case "ui-qr":
+            {
+                var b64 = GetString(ev, "png");
+                if (b64.Length == 0)
+                {
+                    Log("[headless] ui-qr 没有 png 字段");
+                    break;
+                }
+                SaveQrPng(b64);
+                break;
+            }
+        }
+    }
+
+    /// <summary>把 ui-dialog/ui-qr 里的 base64 PNG 写成 %LOCALAPPDATA%\CatClawVideo\qr.png。</summary>
+    private static void SaveQrPng(string b64)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CatClawVideo");
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "qr.png");
+            File.WriteAllBytes(path, Convert.FromBase64String(b64));
+            Log($"[headless] 二维码已落盘 → {path}（{b64.Length} base64 字符，请扫码）");
+        }
+        catch (Exception ex)
+        {
+            Log("[headless] 二维码落盘失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>读事件里的字符串数组字段（缺省给空数组）。</summary>
+    private static string[] GetStringArray(JsonElement ev, string key)
+    {
+        if (ev.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            foreach (var x in arr.EnumerateArray())
+            {
+                list.Add(x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : x.ToString());
+            }
+            return list.ToArray();
+        }
+        return Array.Empty<string>();
     }
 
     /// <summary>宿主自己的说明框（不是 jar 的对话框，不参与 ui-result 回传）。</summary>

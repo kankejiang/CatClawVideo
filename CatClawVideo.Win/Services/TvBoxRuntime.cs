@@ -1848,13 +1848,21 @@ public sealed class TvBoxRuntime : IDisposable
         var useArt = _artSites.Contains(siteKey);
         var channelLabel = useArt ? $"ch{PickChannel(siteKey)?.Index ?? 0}" : "jvm";
         LoadLog($"CALL {channelLabel} site={siteKey} method={method} args={node?.ToJsonString()}");
+        // 默认 28s。--probe 时要等用户扫码登录网盘，用 CATCLAW_PROBE_TIMEOUT（秒）放宽；
+        // 不设就保持 28s，正常播放路径行为不变。
+        var callTimeout = TimeSpan.FromSeconds(28);
+        if (Environment.GetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT") is { Length: > 0 } ts
+            && int.TryParse(ts, out var secs) && secs > 0)
+        {
+            callTimeout = TimeSpan.FromSeconds(secs);
+        }
         var response = await RequestAsync(new JsonObject
         {
             ["op"] = "call",
             ["site"] = siteKey.ToLowerInvariant(),
             ["method"] = method,
             ["args"] = node,
-        }, TimeSpan.FromSeconds(28), useArt, siteKey);
+        }, callTimeout, useArt, siteKey);
         var preview = response.ToString();
         LoadLog($"CALL-RESP {method} {preview.Length}B {(preview.Length > 1600 ? preview[..1600] : preview)}");
 

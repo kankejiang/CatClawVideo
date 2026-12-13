@@ -7,6 +7,13 @@ public partial class App : Application
 {
     public static MainWindow? MainWindow { get; private set; }
 
+    /// <summary>
+    /// --probe 无窗口模式。SpiderUiHost 靠 MainWindow.Content.XamlRoot 判断能否渲染，
+    /// probe 下没有窗口 ⇒ 所有 ui-dialog 事件被丢弃 ⇒ 网盘登录框永远等不到点击 ⇒
+    /// playerContent 卡到超时。置 true 后 SpiderUiHost 走无头自动点击分支。
+    /// </summary>
+    public static bool IsProbeMode { get; private set; }
+
     public App()
     {
         InitializeComponent();
@@ -27,6 +34,13 @@ public partial class App : Application
         {
             var probeSite = commandLine[probeIndex + 1];
             var probeVod = commandLine[probeIndex + 2];
+            IsProbeMode = true;
+            // probe 无窗口：让 SpiderUiHost 走无头自动点击（否则网盘登录框的
+            // ui-dialog 会被 XamlRoot 判空直接丢掉，playerContent 永远卡住）。
+            SpiderUiHost.EnableHeadless();
+            // 正常路径下 Initialize() 在主窗口 OnLaunched 后半段调用；probe 不开窗，
+            // 这里必须自己补，否则 UiEventReceived 没订阅、ui-dialog 根本到不了 SpiderUiHost。
+            SpiderUiHost.Initialize();
             var exitCode = Task.Run(async () =>
             {
                 var report = new System.Text.StringBuilder();
