@@ -2140,10 +2140,25 @@ public class Server {
                     } catch (InterruptedException e) {
                         return;
                     }
+                    // ★ 注意：调用线程不一定是真正干活的那个 —— callInner 会被 Art.runDeep
+                    //   丢进 "deep-<site>.<method>" 线程执行，本线程只是在 join() 上等。
+                    //   所以这里 dump **所有线程**，再单独高亮 deep-* 线程。
                     System.err.println("[watch] " + method + " 超过 " + (watchMs / 1000)
-                            + "s 仍未返回，当前线程堆栈：");
-                    for (StackTraceElement e : me.getStackTrace()) {
-                        System.err.println("    at " + e);
+                            + "s 仍未返回，dump 全部线程：");
+                    for (java.util.Map.Entry<Thread, StackTraceElement[]> en
+                            : Thread.getAllStackTraces().entrySet()) {
+                        Thread th = en.getKey();
+                        StackTraceElement[] st = en.getValue();
+                        boolean interesting = th.getName().startsWith("deep-")
+                                || th == me
+                                || th.getName().contains("okhttp")
+                                || th.getName().contains("OkHttp")
+                                || th.getName().contains("pool-");
+                        if (!interesting) continue;
+                        System.err.println("[watch] \"" + th.getName() + "\" state=" + th.getState());
+                        for (StackTraceElement e : st) {
+                            System.err.println("    at " + e);
+                        }
                     }
                 }, "call-watchdog");
                 wd.setDaemon(true);

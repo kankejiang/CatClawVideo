@@ -63,11 +63,48 @@ public class SystemClock {
 
     public static void sleep(long ms) {
         if (ms <= 0) return;
+        logSleepIfEnabled(ms);
+        // 实验开关：-Dcatclaw.fastSleep=1 把节拍压到 1ms。用来判断某个状态机
+        // （如 A0.R() 的网盘转存轮询）是"单纯节流"还是"在等一个永远不变的状态"。
+        if (FAST_SLEEP) ms = 1;
         if (loginWindowActive()) ms *= LOGIN_SLEEP_SCALE;
         try {
             Thread.sleep(ms);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static final boolean FAST_SLEEP = "1".equals(System.getProperty("catclaw.fastSleep"));
+
+    /**
+     * 诊断：{@code -Dcatclaw.logSleep=1} 时打印每个 sleep 调用点的调用栈（每个点只打一次）。
+     *
+     * <p>用途：壳的网盘解析链（playerContent 转存/直链）会卡在轮询 sleep 上，
+     * 外部 jstack 很难卡准时间窗；在桩里打一次调用点，能直接看到是哪个混淆方法在等。</p>
+     */
+    private static final java.util.Set<String> SLEEP_LOGGED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.atomic.AtomicInteger SLEEP_COUNT = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicLong SLEEP_TOTAL_MS = new java.util.concurrent.atomic.AtomicLong();
+
+    private static void logSleepIfEnabled(long ms) {
+        // 无条件统计（不看系统属性：诊断开关属性在本进程可能读不到，先确保能看到调用点）
+        int n = SLEEP_COUNT.incrementAndGet();
+        long total = SLEEP_TOTAL_MS.addAndGet(ms);
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        // 用「桩之后的第一个调用帧」做去重键：每个调用点只打一次，避免 500 次轮询刷屏
+        String key = st.length > 2 ? st[2].toString() : "?";
+        if (n > 40 || !SLEEP_LOGGED.add(key)) {
+            if (n % 50 == 0) {
+                System.err.println("[sleep] 累计 " + n + " 次，共 " + total + "ms");
+            }
+            return;
+        }
+        StringBuilder sb = new StringBuilder("[sleep] ").append(ms).append("ms #").append(n)
+                .append("（累计 ").append(total).append("ms）线程=").append(Thread.currentThread().getName());
+        for (int i = 1; i < Math.min(st.length, 16); i++) {
+            sb.append("\n    at ").append(st[i]);
+        }
+        System.err.println(sb);
     }
 }

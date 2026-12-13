@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
@@ -2467,6 +2467,17 @@ public sealed class TvBoxRuntime : IDisposable
         if (Environment.GetEnvironmentVariable("CATCLAW_CALLWATCH") is { Length: > 0 } cw)
         {
             psi.ArgumentList.Add("-Dcatclaw.callWatch=" + cw);
+        }
+        // 诊断：在 SystemClock.sleep 桩里打印调用点堆栈（每个点一次），
+        // 直接看出网盘转存轮询卡在哪个混淆方法上。
+        if (Environment.GetEnvironmentVariable("CATCLAW_LOGSLEEP") == "1")
+        {
+            psi.ArgumentList.Add("-Dcatclaw.logSleep=1");
+        }
+        // 实验：把 sleep 节拍压到 1ms，用来判断状态机是"节流"还是"等一个不变的状态"。
+        if (Environment.GetEnvironmentVariable("CATCLAW_FASTSLEEP") == "1")
+        {
+            psi.ArgumentList.Add("-Dcatclaw.fastSleep=1");
         }
         psi.ArgumentList.Add("-cp");
         psi.ArgumentList.Add(cp);
