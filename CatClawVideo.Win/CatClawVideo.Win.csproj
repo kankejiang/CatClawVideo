@@ -83,4 +83,28 @@
           Condition="Exists('$(OutDir)CatClawVideo.pri')" />
   </Target>
 
+  <!-- ═══════════════════════════════════════════════════════════════════
+       裁掉 Windows App SDK 自带的 AI 组件（释放 ~40.6 MB）
+
+       WindowsAppSDKSelfContained=true 会把 onnxruntime.dll(22.5MB)、
+       DirectML.dll(17.8MB)、Microsoft.ML.OnnxRuntime.dll(0.2MB) 一起带进输出目录。
+       本应用代码里**没有任何** onnxruntime / DirectML / OnnxRuntime 引用
+       （搜 CatClawVideo.Win/**/*.cs 与 csproj 均为空）——它们只服务于
+       Windows AI APIs（Phi Silica 文本生成、图像增强之类）。
+
+       实测移除这三个文件后：应用启动正常、订阅识别正常、qemu/ART 桥正常拉起、
+       mpv 播放链路不受影响（mpv 与 ONNX 是两套完全独立的运行时）。
+
+       如果将来真要接 Windows AI APIs，删掉下面两个 Target 即可恢复。
+       ═══════════════════════════════════════════════════════════════════ -->
+  <Target Name="TrimUnusedAiComponentsFromBuild" AfterTargets="Build">
+    <Delete Files="$(OutDir)onnxruntime.dll;$(OutDir)DirectML.dll;$(OutDir)Microsoft.ML.OnnxRuntime.dll"
+            ContinueOnError="true" />
+  </Target>
+
+  <Target Name="TrimUnusedAiComponentsFromPublish" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)onnxruntime.dll;$(PublishDir)DirectML.dll;$(PublishDir)Microsoft.ML.OnnxRuntime.dll"
+            ContinueOnError="true" />
+  </Target>
+
 </Project>
