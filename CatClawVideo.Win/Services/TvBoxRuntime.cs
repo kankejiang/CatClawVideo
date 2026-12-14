@@ -902,7 +902,10 @@ public sealed class TvBoxRuntime : IDisposable
         {
             copy = _channels.ToList();
         }
-        foreach (var ch in copy)
+        // 并行探测：以前是 foreach 串行，每条超时 3s。副桥在 ART 初始化期间不响应时，
+        // 3 条通道要白等 6s 才把 _artReady 置 true（实测 17:34:09 → 17:34:15）。
+        // 并行后最坏只等一个超时窗口；慢的副桥交给后台健康检查恢复。
+        var probes = copy.Select(async ch =>
         {
             var sw = Stopwatch.StartNew();
             var ok = false;
@@ -910,8 +913,8 @@ public sealed class TvBoxRuntime : IDisposable
             try
             {
                 var payload = new JsonObject { ["op"] = "ping" };
-                // 3s：只是快速筛掉明显没响应的，慢的交给后台重探，别拖慢启动
-                var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(3))
+                // 2s：只是快速筛掉明显没响应的，慢的交给后台重探，别拖慢启动
+                var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(2))
                     .ConfigureAwait(false);
                 ok = reply.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True;
                 if (!ok)
@@ -926,7 +929,8 @@ public sealed class TvBoxRuntime : IDisposable
             ch.Usable = ok;
             LoadLog($"通道 ch{ch.Index} 启动探测：{(ok ? "可用" : "暂未响应，后台重试")}" +
                     $"（{sw.ElapsedMilliseconds}ms{why}）");
-        }
+        }).ToArray();
+        await Task.WhenAll(probes).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -941,11 +945,15 @@ public sealed class TvBoxRuntime : IDisposable
         var token = _channelProbeCts.Token;
         _ = Task.Run(async () =>
         {
+            var first = true;
             while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+                    // 首次 2s 后就重探：副桥错峰启动时通常 +2~4s 才就绪，原来干等 15s
+                    // 意味着启动后的前 20 秒都只有主桥可用（多桥并行名存实亡）。
+                    await Task.Delay(TimeSpan.FromSeconds(first ? 2 : 5), token).ConfigureAwait(false);
+                    first = false;
                     await ReProbeDeadChannelsAsync(token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -1014,7 +1022,7 @@ public sealed class TvBoxRuntime : IDisposable
 
             sc = new TcpClient { NoDelay = true };
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            cts.CancelAfter(TimeSpan.FromSeconds(6));
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
             await sc.ConnectAsync("127.0.0.1", ch.HostPort, cts.Token).ConfigureAwait(false);
             var ss = sc.GetStream();
             ch.Client = sc;
@@ -1024,7 +1032,8 @@ public sealed class TvBoxRuntime : IDisposable
             _ = Task.Run(() => ReadLoopAsync(ch.Reader!, ch));
 
             var payload = new JsonObject { ["op"] = "ping" };
-            var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(4))
+            // 2s：健康检查每 5s 一轮，探测本身不能比间隔还长（原来 4s 会把 15s 周期拖成 19s）
+            var reply = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(2))
                 .ConfigureAwait(false);
             return reply.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True;
         }

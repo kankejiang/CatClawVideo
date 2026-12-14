@@ -12,6 +12,7 @@ use std::time::Duration;
 pub struct Bridge {
     writer: TcpStream,
     reader: BufReader<TcpStream>,
+    read_timeout: Duration,
 }
 
 impl Bridge {
@@ -24,8 +25,21 @@ impl Bridge {
         let reader_stream = stream.try_clone()?;
         Ok(Self {
             writer: stream,
-            reader: BufReader::new(reader_stream),
+            // 应答行可能带几 MB 的 result（detailContent/categoryContent）；
+            // 默认 8KB 缓冲会让 read_line 多很多次 syscall，这里放大到 64KB。
+            reader: BufReader::with_capacity(64 * 1024, reader_stream),
+            read_timeout: Duration::from_secs(4),
         })
+    }
+
+    fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        // set_read_timeout 是每个调用一次 syscall；同一超时值重复设置没意义。
+        if self.read_timeout == timeout {
+            return Ok(());
+        }
+        self.reader.get_ref().set_read_timeout(Some(timeout))?;
+        self.read_timeout = timeout;
+        Ok(())
     }
 
     fn send_line(&mut self, line: &str) -> std::io::Result<()> {
@@ -38,8 +52,14 @@ impl Bridge {
     ///
     /// ⚠ 不能把「TCP 连上」当就绪：QEMU slirp 自己会把三次握手做完，
     /// 此时 guest 里桥可能还没 listen（旧 C# 侧也是用真 ping 当判据）。
+    #[allow(dead_code)]
     pub fn ping(&mut self) -> bool {
-        let _ = self.reader.get_ref().set_read_timeout(Some(Duration::from_secs(4)));
+        self.ping_timeout(Duration::from_secs(4))
+    }
+
+    /// 带读超时的 ping（启动探测时用短超时，别为了一次未就绪白等 4s）。
+    pub fn ping_timeout(&mut self, timeout: Duration) -> bool {
+        let _ = self.set_read_timeout(timeout);
         if self.send_line("{\"id\":0,\"op\":\"ping\"}").is_err() {
             return false;
         }
@@ -53,9 +73,7 @@ impl Bridge {
 
     /// 发一条请求并等同 id 应答（返回原始行，调用方自己判 ok/摘要）。
     pub fn call(&mut self, id: u64, body: &str, timeout: Duration) -> Result<String, String> {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(timeout))
+        self.set_read_timeout(timeout)
             .map_err(|e| format!("设置读超时失败：{e}"))?;
         self.send_line(&format!("{{\"id\":{id},{body}}}"))
             .map_err(|e| format!("发送失败：{e}"))?;

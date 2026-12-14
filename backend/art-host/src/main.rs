@@ -612,8 +612,11 @@ fn wait_ready(vm: &mut Qemu, addr: SocketAddr, timeout: Duration) -> Result<Brid
             Ok(None) => {}
             Err(e) => return Err(format!("查询 QEMU 状态失败：{e}")),
         }
-        if let Ok(mut b) = Bridge::connect(addr, Duration::from_secs(3)) {
-            if b.ping() {
+        // 轮询粒度：以前是 1.5s + ping 读超时 4s。实测 guest 在 6.4~6.8s 就开始监听，
+        // 但宿主固定 7.5s 才发现（要么卡在 4s 读超时，要么被 1.5s 的对齐点拖住）。
+        // 改成 250ms 一探、ping 只等 800ms：桥一就绪就能立刻接上，冷启省约 0.7~1s。
+        if let Ok(mut b) = Bridge::connect(addr, Duration::from_millis(500)) {
+            if b.ping_timeout(Duration::from_millis(800)) {
                 return Ok(b);
             }
         }
@@ -621,22 +624,22 @@ fn wait_ready(vm: &mut Qemu, addr: SocketAddr, timeout: Duration) -> Result<Brid
             let tail = vm.tail(30).join("\n");
             return Err(format!("等 guest 桥超时（{timeout:?}）：\n{tail}"));
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
 fn wait_attach(addr: SocketAddr, timeout_secs: u64) -> Result<Bridge, String> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
-        if let Ok(mut b) = Bridge::connect(addr, Duration::from_secs(3)) {
-            if b.ping() {
+        if let Ok(mut b) = Bridge::connect(addr, Duration::from_millis(500)) {
+            if b.ping_timeout(Duration::from_millis(800)) {
                 return Ok(b);
             }
         }
         if Instant::now() >= deadline {
             return Err(format!("连不上 guest 桥 {addr}（{timeout_secs}s 超时）"));
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
