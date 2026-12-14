@@ -1299,6 +1299,11 @@ public sealed partial class PlayerPage : Page
                 await SaveHistoryAsync(force: true);
                 _request.EpisodeIndex++;
                 _request.Episode++;
+                // 2026-12-15：自动连播后 episodeName 也要跟着换。之前只加了
+                // EpisodeIndex/Episode，EpisodeName 还停在第 1 集 —— history 里
+                // episodeIndex=2 却写着「第1集.mp4」，恢复播放/字幕对不上。
+                // （切换线路的分支 SwitchToNextLineAsync 本来就设了，这里漏了。）
+                _request.EpisodeName = line.Episodes[_request.EpisodeIndex].Name;
                 try
                 {
                     var info = await RealCatalogService.ResolvePlayAsync(film, _request.LineIndex, _request.EpisodeIndex);
