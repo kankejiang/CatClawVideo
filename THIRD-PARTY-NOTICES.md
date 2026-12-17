@@ -1,7 +1,7 @@
 # 第三方组件声明（Third-Party Notices）
 
 本文件登记本项目**随发行物分发**的非自研组件。除下列内容外，仓库内代码
-（`CatClawVideo.Core` / `CatClawVideo.Maui`）均为本项目原创，以 MIT 许可发布。
+（`CatClawVideo.Core` / `CatClawVideo.Android` 等）均为本项目原创，以 MIT 许可发布。
 
 > 注意：**引入下列组件不改变仓库内自研代码的 MIT 许可**，但它会影响**发行物（APK）整体**
 > 的许可义务。若你二次分发本项目的 APK，请自行确认合规性。
@@ -12,7 +12,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文件 | `CatClawVideo.Maui/Platforms/Android/jniLibs/arm64-v8a/libp2p.so`（5.29 MB）<br>`CatClawVideo.Maui/Platforms/Android/jniLibs/armeabi-v7a/libp2p.so`（3.80 MB） |
+| 文件 | `CatClawVideo.Android/app/src/main/jniLibs/arm64-v8a/libp2p.so`（5.29 MB）<br>`CatClawVideo.Android/app/src/main/jniLibs/armeabi-v7a/libp2p.so`（3.80 MB） |
 | 来源 | TVBox 参考仓库（`sourceCode-ccc25f6`）`player/src/main/jniLibs/` |
 | 上游许可 | 该仓库整体为 **AGPL-3.0** |
 | 本体权属 | 荐片厂商的**闭源二进制**；上游仅以二进制形式分发，**无源码、无头文件、无明确独立许可声明** |
@@ -25,8 +25,8 @@
 （底层 `MalformedURLException: invalid port: -1`）。这是宿主能力缺失，不是爬虫 bug。
 
 **风险提示**：将本文件打入公开发布的 APK，等于分发一份 AGPL 派生 + 权属不明的二进制。
-本项目已在知情前提下选择打包；如你对此有疑虑，删除该目录、`com/p2p/P2PClass.java`
-及 csproj 中对应的 `AndroidNativeLibrary` 项即可移除该能力（荐片将无法播放，
+本项目已在知情前提下选择打包；如你对此有疑虑，删除 `app/src/main/jniLibs/*/libp2p.so`
+与 `app/src/main/java/com/p2p/P2PClass.java` 即可移除该能力（荐片将无法播放，
 其它源不受影响）。
 
 ---
@@ -35,7 +35,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文件 | `CatClawVideo.Maui/Platforms/Android/com/p2p/P2PClass.java` |
+| 文件 | `CatClawVideo.Android/app/src/main/java/com/p2p/P2PClass.java` |
 | 来源 | TVBox 参考仓库 `app/src/main/java/com/p2p/P2PClass.java`（AGPL-3.0） |
 | 说明 | 上表 `libp2p.so` 的 JNI 包装类 |
 
@@ -49,7 +49,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文件 | `CatClawVideo.Maui/Jars/thunder.jar`（79 KB，`com.xunlei.downloadlib.*`）<br>`CatClawVideo.Maui/Platforms/Android/jniLibs/arm64-v8a/libxl_thunder_sdk.so`（5.35 MB）<br>`.../arm64-v8a/libxl_stat.so`（0.80 MB）<br>（`armeabi-v7a` 同名两份） |
+| 文件 | `CatClawVideo.Android/app/libs/thunder.jar`（79 KB，`com.xunlei.downloadlib.*`）<br>`CatClawVideo.Android/app/src/main/jniLibs/arm64-v8a/libxl_thunder_sdk.so`（5.35 MB）<br>`.../arm64-v8a/libxl_stat.so`（0.80 MB）<br>（`armeabi-v7a` 同名两份） |
 | 来源 | TVBox 参考仓库 `app/libs/thunder.jar` + `player/src/main/jniLibs/` |
 | 上游许可 | 该仓库整体为 **AGPL-3.0** |
 | 本体权属 | **迅雷（Xunlei）商业闭源 SDK**；仅以二进制形式分发，无源码 |
@@ -73,10 +73,9 @@
 依赖的 `liblog/libz/libstdc++/libm/libc/libdl` 均在 Android 公开库白名单内。
 **仅 arm64-v8a / armeabi-v7a**，无 x86_64。
 
-**移除方式**：删除 `Jars/thunder.jar`、`jniLibs/*/libxl_thunder_sdk.so`、`jniLibs/*/libxl_stat.so`、
-`Platforms/Android/com/catclaw/video/ThunderBridge.java`、`Platforms/Android/ThunderP2P.cs`，
-以及 csproj 中对应的 `AndroidJavaLibrary` / `AndroidNativeLibrary` 项即可 ——
-磁力会自动全部走内置 BT，其余功能不受影响。
+**移除方式**：删除 `app/libs/thunder.jar`、`app/src/main/jniLibs/*/libxl_thunder_sdk.so`、
+`app/src/main/jniLibs/*/libxl_stat.so` 与 `app/src/main/java/com/catclaw/video/ThunderBridge.java`
+即可 —— 磁力会自动全部走内置 BT，其余功能不受影响。
 
 ---
 
@@ -84,11 +83,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 文件 | `CatClawVideo.Maui/Jars/okhttp-3.12.11.jar`、`CatClawVideo.Maui/Jars/okio-2.8.0.jar` |
+| 文件 | 由 `CatClawVideo.Android/gradle/libs.versions.toml` 的 `okhttp = 3.12.11` 经 Maven 引入（okio 2.8.0 为传递依赖） |
 | 许可 | Apache-2.0 |
 | 用途 | TVBox spider jar（含 Guard 加固包解密后的真实实现）直接依赖 okhttp3，宿主必须提供 |
 
-`okio` 所依赖的 `kotlin-stdlib` 由本项目的 AndroidX / Media3 NuGet 间接引入，
+`okio` 所依赖的 `kotlin-stdlib` 由本项目的 AndroidX / Media3 依赖经 Maven 间接引入，
 **不额外打包**（重复打包会触发 D8 的 `Type kotlin.XxxKt is defined multiple times`）。
 
 ---
