@@ -158,7 +158,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
-            // 直播页优先：数字键换台、方向键切台/切源、确定键呼出频道列表
+            // 直播页优先：数字键换台、方向键切台/切源、确定键呼出频道列表、E/INFO 节目单、M/MENU 设置
             if (TvKeyRouter.onLiveKey?.invoke(event.keyCode) == true) {
                 return true
             }
@@ -189,7 +189,8 @@ object TvKeyRouter {
 
     /**
      * 直播页的原始按键通道（数字键 / 方向键 / 确定键）。
-     * 返回 true 表示已消费；弹窗打开时返回 false，把按键交还给 Compose 焦点系统。
+     * 返回 true 表示已消费；频道 / 节目单 / 设置面板或错误浮层打开时返回 false，
+     * 把方向键与确定键交还给 Compose 焦点系统（用于面板内导航与错误态按钮）。
      */
     @Volatile
     var onLiveKey: ((Int) -> Boolean)? = null

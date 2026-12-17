@@ -352,6 +352,18 @@ class AppContainer(context: Context) {
     var pendingLive: com.catclaw.video.ui.PendingLive? = null
 
     /**
+     * 直播列表页会话：从播放页 / 其它 Tab 返回时恢复频道列表、选中源、分组、搜索与滚动位置，
+     * 避免重新拉取 M3U 和「源回到第一个」。直播源选择本身另落 Prefs，进程重启也能恢复。
+     */
+    internal val liveSession: com.catclaw.video.ui.LiveSessionState = com.catclaw.video.ui.LiveSessionState()
+
+    /**
+     * 直播列表舞台的静音预览控制器：选中的频道在列表页静音自动预览，
+     * 点进播放页时把同一个 ExoPlayer 交给 LivePlayerScreen，不重建播放器。
+     */
+    internal val livePreview: com.catclaw.video.ui.LivePreviewController = com.catclaw.video.ui.LivePreviewController()
+
+    /**
      * 详情页待打开的条目。
      *
      * <p>路由只能带 sourceKey/id，回查索引在推荐/历史等路径上不一定命中，

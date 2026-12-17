@@ -224,6 +224,181 @@ CatClawVideo.Android/
 确认弹窗、骨架屏、空态、错误态、Snackbar。空态/加载态/错误态在六个页面都有独立实现，
 不存在「白屏 + 一句话」。
 
+### 直播页改版（ON AIR 直播台 · 手机 / 电视自适应）
+
+`ui/LiveScreen.kt` 的直播页 UI 重做成「直播舞台 + 频道卡 / 三栏演播台」，播放页、
+M3U/TVBox 解析、回看地址模板、EPG（`EpgApi` 按需加载）与「多线路合并」逻辑保持原样：
+
+- **手机竖屏**：`LIVE CHANNELS` 眉标 + 统计 + 右侧「直播源 · N」配置按钮（只显示当前源 / 源数量，
+  点开弹窗再选；不再放「直播」大标题与加号，也不再把多个源铺成胶囊）；16:10 频道 ident 舞台
+  （频道主色渐变 + 大字 ghost + 扫光，正在播出 / 进度 / 接下来 / 收藏 / 点舞台或按钮起播）；
+  搜索 + 只看收藏；带计数的分组胶囊；双列频道卡（竖屏平板 3 列 / 大平板 4 列）；底部导航沿用。
+- **电视 / 宽横屏**：左频道栏（约 27%，220–320dp）+ 中 16:9 舞台 + 右「今日节目单」
+  （约 20%，172–280dp，最近 2 档 + 正在播 + 后续 4 档）；超宽屏内容最大 1400dp 居中；
+  点右侧节目单打开 7 天弹层、往期可回看；直播源按钮打开管理。
+- **布局判定**（`ui/LiveVisuals.kt` 的 `liveLayoutMode(widthDp, heightDp, landscape)`，有单测）：
+  竖屏一律单列滚动；横屏且 **宽 ≥ 780dp、高 ≥ 320dp** 才上三栏；更窄的 16:9 老手机横屏 /
+  极窄盒子回退单列滚动，避免三栏中栏只剩 ~190dp 把舞台压爆。判断只看实际可用空间，
+  不看「手机/电视」标签；旋转由 manifest `configChanges` 保留状态，`LocalConfiguration`
+  变化时自动切布局。
+- **小尺寸兜底**：舞台高度由可用宽度算（手机 16:10 / 电视 16:9），并在
+  `maxHeight < 208dp` / `< 190dp` 时切紧凑 / 极小两档（台标 54→40→34dp、字号逐档回收）；
+  固定高度的舞台内字体缩放上限 1.3×，其余区域跟随系统字号。
+- **遥控 / 焦点**：可点元素统一 `focusRing`；电视端进入直播页、切源、关弹层后焦点落回当前
+  频道行（`FocusRequester` + `LazyListState.scrollToItem`）；节目单弹层焦点落在「今天」日期胶囊，
+  直播源弹层焦点落在第一行；方向键 / 确定键沿 Compose 焦点树走，不依赖触摸。
+- **弹层**：节目单与直播源管理为自管 `Dialog`：手机竖屏底部抽屉（宽上限 680dp）、
+  电视 / 宽横屏居中卡片（EPG 590dp、源 560dp）；`WindowInsets.safeDrawing + imePadding`，
+  不被导航栏 / 输入法压住；7 天日期条、LIVE 高亮 + 进度、回看 / 已播 / 预告；
+  非回看频道不显示回看按钮（旧版回看只对 catchupSource 非空的频道生效）。
+- **空 / 加载 / 错误 / 无频道**：首次使用是完整空态（可直接粘贴地址添加）；加载用舞台骨架 /
+  电视居中 loading；错误可重试 + 直播源管理；源没有频道时给出管理入口；删空所有源回到空态。
+- **频道徽标**：不再把 M3U 的台标 URL 铺满预览区（旧版「巨大且糊」的根源）；统一用文字徽标
+  （CCTV-1 / 湖南 / 黑龙江… 按频道名拆分 + 稳定主题色），清晰、不依赖外链图片。
+- **文件**：`ui/LiveVisuals.kt`（纯逻辑，可单测）、`ui/LiveComponents.kt`（舞台 / 徽标 / 频道卡 /
+  频道行 / 搜索 / 分组 / 空态）、`ui/LiveLayouts.kt`（手机 / 电视两套布局）、`ui/LiveSheets.kt`
+  （节目单 / 直播源配置弹窗 / 空态）、`LiveScreen.kt`（状态与交互编排）、`ui/LiveSession.kt`
+  （直播列表会话 / 源持久化 / 返回恢复，可单测）。
+- **真机反馈修正（2026-12-17）**：
+  - 手机与电视头部都去掉「直播」大标题和右上角 `+`；手机只留 `LIVE CHANNELS` + 统计 + 右侧
+    「直播源」配置按钮（显示当前源 host，合并时显示「全部源 · N」）。**多源不再平铺胶囊**——
+    点按钮弹出 `LiveSourceDialog`（标题改为「直播源配置」），可单选某个源、选「全部源（合并）」、
+    删除或新增源；选完即关闭弹窗并切换。
+  - 选中源与合并模式落 `Prefs.liveActiveUrl / liveMergeAll`：重启也恢复上次的源（不会回到第一个）；
+    `ConfigBackup` 同步导出 / 恢复。没有该偏好的老用户仍回退第一个源。
+  - 新增直播列表会话 `LiveSessionState`（由 `AppContainer.liveSession` 持有）：进直播播放页 / 切 Tab
+    时把频道列表、源、合并模式、分组、搜索、只看收藏、选中频道、EPG、手机网格滚动位置收进会话；
+    返回时直接恢复，`liveRequestKey` 命中缓存就**不再重拉 M3U / 不再出现加载骨架**，滚动位置也回到
+    离开时；EPG 同样缓存，避免返回时闪「暂无节目单」。首次进入、外部改了来源（如导入备份）、
+    手动重试才会重新加载；源列表本身仍走正常加载流程。
+  - 相关：`LivePhoneHeader` 改签名；删除 `PhoneSourceStrip` / `LiveSourceChip`；TV 头部与
+    `TvSourceButton` 同步去掉标题 / 加号并补「N 个源 · 点按配置」；`LivePhoneContent` 用
+    `snapshotFlow` 上报滚动位置；新增 `LiveSessionTest` 10 项（源持久化 / 合并 / 返回缓存 /
+    外部改源重置 / 请求键 / 源摘要 / 滚动位置）。
+- **验证**：`./gradlew :app:testDebugUnitTest` 当前 80 用例全绿（其中直播列表页：`LiveVisualsTest` 16 项——
+  布局形态 / 列宽 / 徽标 / EPG 窗口 / 日期条；`LiveSessionTest` 10 项——源持久化 / 返回缓存 / 滚动恢复；
+  `LivePreviewTest` 7 项——预览交接判定 / 初始线路）；`./gradlew :app:assembleDebug` 通过。
+  本机没有硬件加速模拟器，未做真机截图；Android Studio 打开
+  `app/src/main/java/com/catclaw/video/ui/LivePreviews.kt` 可预览 7 个尺寸
+  （手机 390×844 / 320×640 / 390×1300，电视 960×540 / 800×480 / 1280×720，横屏手机 853×394）。
+- **设计原型**：`../prototype/live-redesign/index.html`（HTML 可交互 demo，含播放 / 节目单 /
+  直播源 / 空态 / 键盘等演示，`selftest.py` 自动点测；仅作设计参照，不参与安卓构建）。
+- **播放页**：直播的**播放页**单独设计一套 UI，不复用点播播放页；HTML demo 见
+  `../prototype/live-player-redesign/`（194 项自动点测）；Android 落地见下一节。
+
+### 直播列表舞台静音预览（2026-12-17 新增）
+
+手机竖屏舞台与电视 / 横屏中栏舞台（共用 `LiveStage`）现在会对**当前选中频道**自动起一个**静音预览**，
+不用进播放页就能看到正在播的直播内容；没有出画面前仍保持原来的频道 ident。点舞台 /「观看直播」
+进入播放页时**复用同一个 ExoPlayer**，不重建播放器、不重新 prepare。
+
+- **自动静音预览**：`AppContainer.livePreview`（`ui/LivePreview.kt` 的 `LivePreviewController`）为当前选中
+  频道起一个独立 ExoPlayer：`volume = 0f`、`handleAudioFocus = false`（静音预览不抢其他 App 的音频焦点），
+  `playWhenReady = true`。手机 / 电视 / 横屏共用 `LiveStage` 里的 `LivePreviewVideo` 视频层（强制
+  TextureView，`useController = false`，不抢遥控器焦点 / 触摸，圆角由 PlayerView outline 裁剪）。切换选中
+  频道会换预览；切 Tab / 离开列表 / 退到后台会暂停或释放，不残留后台播放。`AppContainer.livePreview`
+  由 NavHost 之上的容器持有，做到列表 → 播放页的交接。
+- **没有首帧前还是现在这个样子**：`ready` 来自 `Player.Listener.onRenderedFirstFrame()`；为 false 时，
+  原 ident 背景、ghost 大字、台标 + 频道名 + 台号继续完整盖在视频层上；第一帧渲染后才隐藏 ident 与中部
+  台标，露出实时画面，顶栏补频道名 + `静音预览` 角标（底栏「正在播出 / 进度 / 接下来」保留，顶部加一层
+  压暗保证可读）。预览加载失败（`onPlayerError`）会回到 ident，不显示错误浮层；无预览 / @Preview 时仍是
+  原 ident。`LiveStagePreview(player, ready)` 控制切换。
+- **点进去直接开始播放，不重建播放器**：舞台点击 /「观看直播」→ `LiveScreen.playChannel()` 先
+  `LivePreviewController.prepareHandoff(channel.url)`，`LivePlayerScreen` 首次组合时
+  `takeForPlayer(url)` **接管同一个 ExoPlayer 实例**：移除预览监听、`volume = 1f`、恢复音频焦点、
+  `playWhenReady = true`，只换 PlayerView 表面，**不重新 build / prepare**。只有同 URL 且预览未失败
+  才交接；预览失败 / 回看 / 没有预览仍走原来的新建播放器 + prepare 路径。为配合交接：
+  `LivePlayerScreen` 的 `LaunchedEffect` 不再清 `liveVideoSize`（改由 `DisposableEffect` 从 player 读，
+  否则会把已交接播放器的分辨率清掉）；同名多线路频道初始线路改为跟随列表选中的 URL
+  （`liveInitialSourceIndex`），确保舞台预览的源与播放页初始源一致；接管时还补查一次 `player.playerError`
+  以覆盖「错误恰好发生在交接窗口」的情况。
+- **范围与已知限制**：预览只服务直播列表舞台，点播 `PlayerScreen.kt` 未动。从播放页返回列表后列表状态
+  照旧走 `LiveSessionState`（不重拉 M3U、不刷新），但舞台静音预览会重新起一个播放器（未做播放器反向
+  回收）。在列表页退到后台会暂停预览、回前台恢复；从播放页返回后列表会话仍在。ExoPlayer 复用 / 静音转
+  有声 / 首帧显示无法用 JVM 单测覆盖，**需真机走查**（清单见播放页章节末尾）。
+- **文件**：新增 `ui/LivePreview.kt`（`LivePreviewController` / `buildLiveExoPlayer` /
+  `LivePreviewVideo` / `LiveStagePreview` / `livePreviewHandoffEligible`）；改 `LiveScreen.kt`
+  （起预览 / 交接 / dispose / ON_STOP 暂停恢复）、`LiveLayouts.kt`（`stagePreview` 透传）、
+  `LiveComponents.kt`（`LiveStage` 视频层 / 首帧前后叠层 / 静音预览角标 / 通用点击层）、
+  `LivePlayerScreen.kt`（接管播放器 / 初始线路 / 视频尺寸初始化）、`AppContainer.kt`（`livePreview`）；
+  新增 `LivePreviewTest` 7 项（交接 gate：同源 / 异源 / 失败 / 错误 / 空 URL；初始线路跟随选中线路与回退）。
+- **验证**：`./gradlew :app:testDebugUnitTest` **80 / 80 通过**（新增 `LivePreviewTest` 7 项）；
+  `:app:compileDebugKotlin`、`:app:compileReleaseKotlin`、`:app:assembleDebug` 通过。**未实机走查**。
+
+### 直播播放页改版（LIVE PLAYER · 已落地，独立于点播）
+
+直播播放页从 `LiveScreen.kt` 拆出到 **`LivePlayerScreen.kt`**，不复用点播 `PlayerScreen.kt` 的控制层：
+`PlayerView.useController = false`，控制层全部由 Compose 自绘；ExoPlayer 实例、HLS 直连、
+同名多线路合并、EPG / 回看地址、超时换源、数字键与 CH+/CH−、切后台暂停均沿用原逻辑。
+设计依据是已验收的 `../prototype/live-player-redesign/`（194 项 HTML 自测 / 26 张截图）。
+
+- **手机竖屏 · 直播控制台**（不再一进播放页就强制横屏）：
+  顶部 16:9 实时画面（返回 / 状态 pill / 全屏；底部暂停、线路、分辨率、频道水印；
+  **视频控制层 4 秒自动收起，单击画面唤出 / 收起，双击画面暂停 / 继续**（暂停浮层不再吃单击）；
+  直播没有可拖动进度、没有快进快退 / 上下集），下方可滚动控制台：`ON AIR · 分组 · CH 号` + 大标题 +
+  收藏星；「正在播出 / 回看中」节目卡（**只读**进度条 + 起止 + 已播 % / 剩余分钟 / 接下来）；
+  换台 / 节目单 / 线路 / 设置四格操作；同组频道横滑卡；今日节目单「接下来」3 行；信号 / 分辨率 /
+  网速 / 直播源信息与「直播不支持拖动」脚注。直播态与回看态均有独立视觉。
+  竖屏的视频控制层与横屏统一自动收起（4s；暂停 / 缓冲 / 错误 / 面板 / 数字输入时不收），
+  下方直播控制台保持常驻。点右上角全屏 → `SENSOR_LANDSCAPE` 进全屏横屏；返回先退全屏回竖屏；
+  离开播放页恢复系统方向。
+- **电视 / 手机全屏横屏 · 直播叠加**：全屏画面 + 顶部频道信息（台标、频道名、状态 pill、CH / 分组 /
+  线路、时钟 / 日期、分辨率、网速、收藏、设置）；左右「上一台 / 下一台」；底部正在播出 / 接下来 +
+  只读进度 + 4 个主操作（频道列表、节目单、线路、暂停）；换台 HUD（1.7s）、数字键输入卡（2.5s 生效）、
+  暂停 / 缓冲 / 错误浮层；控制栏约 4s 自动收起（竖屏视频控制层同样收起；暂停、缓冲、错误、面板打开、
+  数字输入时不收），点画面 / 任意键重新唤出，**双击画面暂停 / 继续**。收起后只留视频画面，
+  **不再显示常驻右下角频道水印**（真机反馈：收起后到底还挂着内容，要求一起隐藏）；频道徽标 / 频道名
+  仍在控制层展开时的底栏里。
+  手机横屏用同一套叠加并收紧尺寸（约 20:9）。
+- **回看**：节目单往期行点「回看」→ 同页进入「回看中」（pill 变「回看」、隐藏进度条、显示
+  「今天/昨天 HH:mm — HH:mm」+「回看节目 · 已播完」+「回到直播 →」）；切台 / 切线路 / 回直播
+  都会清空回看态（错误态「重试」保留当前回看地址重试）；节目单里点正在播出的一行 = 回到直播；`回看` 只在当前线路
+  `catchupSource` 非空且节目已播完时出现，回看地址仍由 `buildReplayUrl` 生成。
+- **面板（频道 / 节目单 / 播放设置）**：一套内容两种形态 —— 手机竖屏底部 sheet、电视 / 手机横屏右侧抽屉
+  （466dp；宽度不足用 420dp）。顶部 **三个可聚焦 tab**，遥控器 `Enter` 呼出频道列表后可切到节目单 /
+  设置；频道含搜索、分组胶囊、当前 `ON AIR`、收藏星；节目单 7 天日期条 + 正在播出进度 + 回看 / 已播 /
+  预告 + 加载 / 空 / 重新加载；设置含线路单选、显示时钟 / 网速 / 分辨率、缓冲超时 5–30s 循环，
+  以及「暂停 / 继续直播」「收藏当前频道」「回到直播」—— 纯方向键 + 确定键即可完成所有关键动作。
+  面板内 `INFO / GUIDE` 可直接切到节目单、`MENU` 切到播放设置（不抢搜索框的文字输入）。
+  面板打开时 `TvKeyRouter` 让出按键给 Compose 焦点（进入即聚焦当前频道行 / 正在播出节目 / 第一条线路），
+  返回逐层：关面板 → （手机全屏）退全屏 → 离开播放页；错误态也让出焦点给「重试 / 切换线路 / 上一个频道」。
+- **键位**（横屏 / 电视；竖屏触摸：单击控制层、双击暂停）：`↑↓` 换台（沿用分组内 + 上下反转 / 跨组偏好）、
+  `←→` 切线、`Enter` 频道列表（暂停时为继续）、`INFO / GUIDE / E` 节目单、`MENU / M / S` 设置、
+  `媒体播放键 / 空格` 暂停继续、`F` 收藏、`0–9` 数字直达（2.5s）、`CH+ / CH− / PageUp / PageDown` 换台。
+- **异常与容错**：缓冲浮层显示线路与真实超时秒数；超时先切同频道线路，线路用完再换台
+  （`sourceTries` 保留在重建播放器之后仍生效）；错误浮层给出错误码 + 重试 / 切换线路 / 上一个频道；
+  单线路频道切线提示「只有 1 条线路」；抢救性重试会重建 ExoPlayer。`ON_STOP` 暂停并显示「已暂停」。
+- **偏好**：收藏、线路、时钟 / 网速 / 分辨率、超时秒数都与全局「设置 → 直播」共用 `Prefs`；
+  新的直播播放页**默认开启**时钟 / 网速 / 分辨率（`live.showTime / showSpeed / showResolution` 默认值
+  由 false 改为 true；显式保存过 false 的用户保持关闭）。
+- **文件**：`ui/LivePlayerModels.kt`（纯逻辑 + UI 状态 / 回调，可单测）、`ui/LivePlayerUi.kt`（竖屏控制台 +
+  横屏叠加 + 状态浮层 / HUD / 只读进度）、`ui/LivePlayerPanels.kt`（三 tab 面板）、
+  `ui/LivePlayerScreen.kt`（ExoPlayer / EPG / 回看 / 方向 / 焦点 / 键位编排；从 `LiveScreen.kt` 迁出）、
+  `ui/LivePreview.kt`（列表静音预览控制器 / 播放器交接）、
+  `ui/LivePlayerPreviews.kt`（**16 个 @Preview**：竖屏 5 态、TV 9 态、手机横屏 2 态）、
+  `ui/LivePlayerVisualsTest.kt`（19 项单测）。`LiveScreen.kt` 里旧版播放页、旧 `EpgDialog` /
+  `LiveChannelListDialog` / 旧时钟网速工具已删除；点播 `PlayerScreen.kt` 未改动。
+- **与 HTML 原型的差异**（有意为之）：真实 ExoPlayer 画面 / 真实 EPG / 真实线路与码率替代演示数据与
+  自绘场景；不保留「模拟缓冲 / 模拟播放失败」按钮；频道 / 节目单 / 设置统一成一个三 tab 面板
+  （频道抽屉放右侧，便于 tab 间不换边）；设置里多了播放控制；数字键沿用旧版 2.5s（原型演示为 1.3s）；
+  暂停 / 收藏 / 回看等需要真实播放器状态，不做本地假状态；手机竖屏采用沉浸式，不画假状态栏；
+  **竖屏点画面改为唤出 / 收起控制层、双击暂停（原型为点画面暂停）；列表舞台增加静音预览与进入播放页
+  复用播放器（原型无）；收起后不再保留右下角常驻频道水印（原型 `tv-idle` 有）**。
+- **验证**：`./gradlew :app:testDebugUnitTest` **80 / 80 通过**（`LivePlayerVisualsTest` 19 项：
+  多线路合并、节目卡（直播 / 边界 / 加载 / 空 / 回看）、只读进度文案、后续节目、线路 / 频道号、
+  分辨率 / 网速、状态 pill 优先级、超时循环、面板标题、状态派生；`LivePreviewTest` 7 项：
+  预览交接判定 / 同名线路初始线路）；`:app:compileDebugKotlin`、
+  `:app:compileReleaseKotlin`、`:app:assembleDebug` 通过。debug APK：
+  `app/build/outputs/apk/debug/app-debug.apk`。
+- **未实机验证**：本机仍没有可用的硬件加速模拟器 / 真机，以上只有编译 + JVM 单测 + 静态走查 +
+  @Preview（未渲染截图）。建议真机重点走查：竖屏进入是否保持竖屏、点全屏 / 返回 / 退全屏后的方向与
+  沉浸恢复；电视纯遥控器在三个 tab / 频道行 / EPG 行 / 设置行间的焦点与滚动；回看 → 回到直播；
+  双线路超时换线 → 用完换台；错误态焦点；收藏与三项叠加开关重启后保留；切后台再回前台显示已暂停；
+  **竖屏视频控制层 4s 自动收起 / 单击唤出 / 双击暂停、收起后无任何常驻水印、暂停浮层双击或按钮继续；列表舞台静音预览首帧
+  前后切换、切换频道预览、进入播放页是否复用同一 ExoPlayer（应直接出声、无重新 loading / 重建，
+  且初始线路为列表所选同名线路）、预览失败回退 ident、回看不交接、返回列表后预览重新建立；**
+  刘海 / 手势条 / 800×480 与 1080p 电视字号。
+
 ## 构建
 
 ```powershell
@@ -268,10 +443,14 @@ adb logcat -s CatClawSelfTest
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**27 个用例全绿**：
+纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**80 个用例全绿**：
 
 ```
-ParserTest > 22 tests, 22 passed
+ParserTest > 28 tests, 28 passed
+LiveVisualsTest > 16 tests, 16 passed（直播页布局形态 / 列宽 / 徽标 / EPG 窗口 / 日期条）
+LiveSessionTest > 10 tests, 10 passed（选中源持久化 / 合并 / 返回缓存 / 外部改源 / 滚动恢复）
+LivePreviewTest > 7 tests, 7 passed（列表预览交接 gate / 同名多线路初始线路）
+LivePlayerVisualsTest > 19 tests, 19 passed（新版直播播放页：节目卡 / 回看 / 线路 / 叠加 / 状态）
 ```
 
 覆盖的回归点包括：三重解密（含盐前缀非 4 倍数形态）、多仓展开、裸 MacCMS 自动识别、

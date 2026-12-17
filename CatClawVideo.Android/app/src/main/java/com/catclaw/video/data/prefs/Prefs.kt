@@ -86,19 +86,23 @@ object Prefs {
     fun setShowPreview(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("detail.showPreview", value).apply()
 
-    /** 直播信息叠加（TVBox LIVE_SHOW_TIME / LIVE_SHOW_NET_SPEED / LIVE_SHOW_RESOLUTION）。 */
-    fun liveShowTime(context: Context): Boolean = sp(context).getBoolean("live.showTime", false)
+    /**
+     * 直播信息叠加（TVBox LIVE_SHOW_TIME / LIVE_SHOW_NET_SPEED / LIVE_SHOW_RESOLUTION）。
+     * 新版直播播放页默认展示时钟 / 网速 / 分辨率（仍可在播放设置或全局设置里关闭；
+     * 显式存过 false 的老用户保持关闭）。
+     */
+    fun liveShowTime(context: Context): Boolean = sp(context).getBoolean("live.showTime", true)
 
     fun setLiveShowTime(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("live.showTime", value).apply()
 
-    fun liveShowSpeed(context: Context): Boolean = sp(context).getBoolean("live.showSpeed", false)
+    fun liveShowSpeed(context: Context): Boolean = sp(context).getBoolean("live.showSpeed", true)
 
     fun setLiveShowSpeed(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("live.showSpeed", value).apply()
 
     fun liveShowResolution(context: Context): Boolean =
-        sp(context).getBoolean("live.showResolution", false)
+        sp(context).getBoolean("live.showResolution", true)
 
     fun setLiveShowResolution(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("live.showResolution", value).apply()
@@ -219,6 +223,27 @@ object Prefs {
     // ── 直播源 ────────────────────────────────────────────
 
     fun liveUrls(context: Context): List<String> = readList(context, "live.urls")
+
+    /**
+     * 上次选择的直播源 URL：再次进直播页 / 重启应用时优先恢复它，
+     * 不再永远回到 `live.urls` 的第一个源（老用户没有该偏好时回退第一个）。
+     */
+    fun liveActiveUrl(context: Context): String? =
+        sp(context).getString("live.activeUrl", null)?.takeIf { it.isNotBlank() }
+
+    fun setLiveActiveUrl(context: Context, url: String?) {
+        val editor = sp(context).edit()
+        val value = url?.trim().orEmpty()
+        if (value.isEmpty()) editor.remove("live.activeUrl") else editor.putString("live.activeUrl", value)
+        editor.apply()
+    }
+
+    /** 上次是否选择「全部源（合并）」；单个源时始终按单源处理。 */
+    fun liveMergeAll(context: Context): Boolean =
+        sp(context).getBoolean("live.mergeAll", false)
+
+    fun setLiveMergeAll(context: Context, value: Boolean) =
+        sp(context).edit().putBoolean("live.mergeAll", value).apply()
 
     fun addLiveUrl(context: Context, url: String) {
         val value = url.trim()

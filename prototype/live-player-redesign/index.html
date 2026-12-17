@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>猫爪影视 · 直播播放页改版原型</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="demo-bar">
+  <div class="brand">
+    <span class="paw"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="15.6" rx="5.6" ry="4.6"/><ellipse cx="5.7" cy="11.2" rx="2.2" ry="2.7"/><ellipse cx="9.3" cy="7.2" rx="2.2" ry="2.8"/><ellipse cx="14.7" cy="7.2" rx="2.2" ry="2.8"/><ellipse cx="18.3" cy="11.2" rx="2.2" ry="2.7"/></svg></span>
+    <span><b>猫爪影视</b> · 直播播放页改版</span>
+    <span class="tag">LIVE PLAYER · ON AIR</span>
+  </div>
+  <div class="seg" role="group" aria-label="屏幕形态">
+    <button type="button" data-mode="portrait" class="active">竖屏</button>
+    <button type="button" data-mode="tv">电视横屏</button>
+    <button type="button" data-mode="phone-land">手机横屏</button>
+  </div>
+</header>
+<div class="hint" id="demoHint"></div>
+
+<main class="stage-wrap">
+
+  <!-- ============================================================
+       手机竖屏：直播控制台
+       ============================================================ -->
+  <section class="device portrait" id="devicePortrait">
+    <div class="screen pp-screen" id="ppScreen">
+      <div class="pp-status">
+        <span class="pp-time">20:42</span>
+        <span class="pp-sys">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 18v-4M9 18v-8M14 18V7M19 18V4"/></svg>
+          <span class="s5g">5G</span>
+          <span class="batt"><i></i></span>
+        </span>
+      </div>
+
+      <div class="pp-video" id="ppVideo">
+        <div class="feed" id="ppFeed" data-scene="road"></div>
+        <div class="pp-vshade"></div>
+        <button type="button" class="vtap" data-act="video-toggle" aria-label="暂停或继续直播"></button>
+
+        <div class="pp-vtop">
+          <button type="button" class="glass-btn" data-act="back" aria-label="返回直播列表"><span data-icon="back"></span></button>
+          <span class="live-pill" data-livepill><i class="pulse"></i><span data-livepill-text>LIVE</span></span>
+          <button type="button" class="glass-btn" data-act="fullscreen" aria-label="全屏横屏观看"><span data-icon="expand"></span></button>
+        </div>
+
+        <div class="pp-vbottom">
+          <button type="button" class="vchip" data-act="toggle-pause"><span data-pause-icon></span><span data-pause-label>暂停</span></button>
+          <button type="button" class="vchip" data-act="switch-line"><span data-icon="signal"></span><span data-source-label>线路 1/2</span></button>
+          <span class="vchip static" data-show="resolution"><span data-bind="resolution">1080P</span></span>
+          <span class="grow"></span>
+          <span class="pp-feedbug" data-feedbug></span>
+        </div>
+
+        <div class="pp-state pp-vpaused" data-state="paused" data-act="toggle-pause">
+          <span class="state-ico"><span data-icon="pause"></span></span>
+          <b>已暂停直播</b>
+          <small><b data-bind="chName">CCTV-1 综合</b> · 节目进度不会等人，继续后从当前直播位置接着看</small>
+          <button type="button" class="btn-primary sm" data-act="toggle-pause">继续播放</button>
+        </div>
+
+        <div class="pp-state pp-vbuffering" data-state="buffering">
+          <span class="spinner"></span>
+          <b>正在缓冲直播信号…</b>
+          <small data-bind="bufferSub">线路 1 · 正在连接</small>
+        </div>
+
+        <div class="pp-state pp-verror" data-state="error">
+          <span class="state-ico danger"><span data-icon="warning"></span></span>
+          <b>直播流播放失败</b>
+          <small data-bind="errorSub">线路 1 · 播放异常</small>
+          <div class="state-actions">
+            <button type="button" class="btn-primary sm" data-act="retry">重试</button>
+            <button type="button" class="btn-ghost sm" data-act="switch-line" data-error-switchline>切换线路</button>
+          </div>
+        </div>
+
+        <div class="pp-zap" id="ppZap"></div>
+      </div>
+
+      <div class="pp-body" id="ppBody">
+        <div class="pp-chrow">
+          <div class="pp-chmain">
+            <div class="eyebrow"><span class="dot"></span><span data-bind="eyebrow">ON AIR · 央视 · CH 01</span></div>
+            <h1 class="pp-title" data-bind="chName">CCTV-1 综合</h1>
+          </div>
+          <button type="button" class="iconbtn pp-fav" data-main-fav data-act="fav" data-num="1" aria-label="收藏" aria-pressed="false"><span data-fav-slot></span></button>
+        </div>
+
+        <div class="pp-now">
+          <div class="pp-nowhead">
+            <span class="tag tag-now" data-bind="nowTag">正在播出</span>
+            <span class="pp-nowtitle" data-bind="nowTitle">黄金档剧场《大江大河》第 12 集</span>
+          </div>
+          <div class="progblock" data-prog>
+            <div class="live-prog" role="img" aria-label="节目进度，仅展示，不可拖动"><i data-prog-fill></i><b data-prog-dot></b></div>
+            <div class="pp-times">
+              <span class="mono" data-bind="nowRange">20:06 — 21:00</span>
+              <span class="mono" data-bind="nowPct">已播 67% · 剩 18 分</span>
+            </div>
+          </div>
+          <div class="pp-nextrow">
+            <span class="tag tag-next" data-bind="nextTag">接下来</span>
+            <span class="pp-nexttext" data-bind="nextText">21:00 晚间新闻 · 21:30 航拍中国 第四季</span>
+            <button type="button" class="link" data-act="go-live" data-liveback hidden>回到直播 →</button>
+          </div>
+        </div>
+
+        <div class="pp-actions">
+          <button type="button" class="act primary" data-act="open-channels">
+            <span data-icon="grid"></span>
+            <span class="act-txt"><b>换台</b><small data-bind="chCountShort">57 频道</small></span>
+          </button>
+          <button type="button" class="act" data-act="open-epg">
+            <span data-icon="calendar"></span>
+            <span class="act-txt"><b>节目单</b><small>7 天</small></span>
+          </button>
+          <button type="button" class="act" data-act="switch-line">
+            <span data-icon="signal"></span>
+            <span class="act-txt"><b>线路</b><small data-bind="sourceShort">1/2</small></span>
+          </button>
+          <button type="button" class="act" data-act="open-settings">
+            <span data-icon="sliders"></span>
+            <span class="act-txt"><b>设置</b><small>直播</small></span>
+          </button>
+        </div>
+
+        <div class="pp-railhead">
+          <span class="rail-label">同组频道 <i data-bind="railGroup">央视</i></span>
+          <button type="button" class="link" data-act="open-channels">全部 <span data-bind="chTotal">57</span> →</button>
+        </div>
+        <div class="pp-rail" id="ppRail"></div>
+        <div class="pp-railhead pp-schedhead">
+          <span class="rail-label">今日节目单 <i>接下来</i></span>
+          <button type="button" class="link" data-act="open-epg">全部节目 →</button>
+        </div>
+        <div class="pp-sched" id="ppSched"></div>
+
+        <div class="pp-foot">
+          <span class="sig"><i></i><span data-bind="sigText">信号稳定</span></span>
+          <span data-show="resolution" data-bind="resolution">1080P</span>
+          <span data-show="speed" data-bind="speed">2.4 Mbps</span>
+          <span data-bind="sourceFull">直播源 127.0.0.1 · 线路 1/2</span>
+        </div>
+        <div class="pp-footnote"><span class="dot-mini"></span> 节目进度仅展示，直播不支持拖动 / 快进 · 往期节目请从「节目单」回看</div>
+      </div>
+
+      <div class="sheet-layer" id="ppLayer" aria-hidden="true">
+        <div class="scrim" data-act="close-panel"></div>
+        <section class="sheet" id="ppSheet" role="dialog" aria-modal="true" aria-label="直播播放面板"></section>
+      </div>
+      <div class="toast" id="ppToast" data-toast></div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       电视 / 手机横屏：沉浸直播叠加层
+       ============================================================ -->
+  <section class="device landscape hidden" id="deviceLandscape">
+    <div class="screen tv-screen controls-on" id="tvScreen">
+      <div class="feed" id="tvFeed" data-scene="road"></div>
+      <div class="tv-vignette"></div>
+      <div class="tv-shade top"></div>
+      <div class="tv-shade bottom"></div>
+      <button type="button" class="tv-vtap" data-act="tv-tap" aria-label="显示或隐藏控制栏"></button>
+      <div class="tv-feedbug" data-feedbug></div>
+
+      <header class="tv-top">
+        <div class="tv-left">
+          <button type="button" class="glass-btn lg" data-act="back" aria-label="返回直播列表"><span data-icon="back"></span></button>
+          <span class="tv-emblem" data-emblem></span>
+          <div class="tv-chtitles">
+            <div class="tv-nameline">
+              <span class="tv-chName" data-bind="chName">CCTV-1 综合</span>
+              <span class="live-pill" data-livepill><i class="pulse"></i><span data-livepill-text>LIVE</span></span>
+            </div>
+            <div class="tv-meta mono" data-bind="tvMeta">CH 01 · 央视 · 线路 1/2</div>
+          </div>
+        </div>
+        <div class="tv-right">
+          <span class="stat-chip" data-show="resolution"><i class="ok-dot"></i><span data-bind="resolution">1080P</span></span>
+          <span class="stat-chip" data-show="speed"><span data-bind="speed">2.4 Mbps</span></span>
+          <span class="tv-clock" data-show="time"><b class="mono" data-bind="clock">20:42</b><small data-bind="dateTitle">12月17日 周四</small></span>
+          <button type="button" class="glass-btn lg" data-main-fav data-act="fav" data-num="1" aria-label="收藏" aria-pressed="false"><span data-fav-slot></span></button>
+          <button type="button" class="glass-btn lg" data-act="open-settings" aria-label="播放设置"><span data-icon="sliders"></span></button>
+        </div>
+      </header>
+
+      <div class="tv-arrows">
+        <button type="button" class="tv-arrow" data-act="prev-channel" aria-label="上一个频道"><span data-icon="chevron-left"></span><small>上一台</small></button>
+        <button type="button" class="tv-arrow" data-act="next-channel" aria-label="下一个频道"><small>下一台</small><span data-icon="chevron-right"></span></button>
+        <span class="tv-pos mono"><b data-bind="chNum">01</b><i>/</i><span data-bind="chTotal">57</span></span>
+      </div>
+
+      <div class="tv-zap" id="tvZap"></div>
+
+      <footer class="tv-bottom">
+        <div class="tv-now">
+          <div class="tv-nowhead">
+            <span class="tag tag-now" data-bind="nowTag">正在播出</span>
+            <span class="tv-nowtitle" data-bind="nowTitle">黄金档剧场《大江大河》第 12 集</span>
+          </div>
+          <div class="tv-progrow" data-prog>
+            <span class="tv-time mono" data-bind="nowStart">20:06</span>
+            <div class="live-prog big" role="img" aria-label="节目进度，仅展示，不可拖动"><i data-prog-fill></i><b data-prog-dot></b></div>
+            <span class="tv-time mono" data-bind="nowEnd">21:00</span>
+            <span class="tv-replayrange" data-bind="nowRange">今天 06:00 — 08:30</span>
+            <span class="tv-pct mono" data-bind="nowPct">已播 67%</span>
+          </div>
+          <div class="tv-nextrow">
+            <span class="tag tag-next" data-bind="nextTag">接下来</span>
+            <span class="tv-nexttext" data-bind="nextText">21:00 晚间新闻 · 21:30 航拍中国 第四季</span>
+            <button type="button" class="tv-liveback" data-act="go-live" data-liveback hidden>回到直播 →</button>
+          </div>
+        </div>
+        <div class="tv-actions">
+          <button type="button" class="tv-act primary" data-act="open-channels"><span data-icon="grid"></span><span>频道列表</span><kbd>Enter</kbd></button>
+          <button type="button" class="tv-act" data-act="open-epg"><span data-icon="calendar"></span><span>节目单</span><kbd>E</kbd></button>
+          <button type="button" class="tv-act" data-act="switch-line"><span data-icon="signal"></span><span data-bind="sourceLabel">线路 1/2</span><kbd>← →</kbd></button>
+          <button type="button" class="tv-act" data-act="toggle-pause" aria-label="暂停或继续直播"><span data-pause-icon></span><span data-pause-label>暂停</span></button>
+        </div>
+      </footer>
+
+      <div class="tv-state tv-paused" data-state="paused" data-act="toggle-pause">
+        <span class="state-ico lg"><span data-icon="pause"></span></span>
+        <b>已暂停直播</b>
+        <small><b data-bind="chName">CCTV-1 综合</b> · 节目进度不会等人，继续后从当前直播位置接着看</small>
+        <button type="button" class="btn-primary sm" data-act="toggle-pause">继续播放</button>
+      </div>
+
+      <div class="tv-state tv-buffering" data-state="buffering">
+        <span class="spinner big"></span>
+        <b>正在缓冲直播信号…</b>
+        <small data-bind="bufferSub">线路 1 · 正在连接</small>
+      </div>
+
+      <div class="tv-state tv-error" data-state="error">
+        <span class="state-ico lg danger"><span data-icon="warning"></span></span>
+        <b>直播流播放失败</b>
+        <small data-bind="errorSub">线路 1 · 播放异常</small>
+        <div class="state-actions">
+          <button type="button" class="btn-primary" data-act="retry">重试</button>
+          <button type="button" class="btn-ghost" data-act="switch-line" data-error-switchline>切换线路</button>
+          <button type="button" class="btn-ghost" data-act="prev-channel">上一个频道</button>
+        </div>
+      </div>
+
+      <div class="tv-num" id="tvNum"></div>
+
+      <div class="drawer-scrim" data-act="close-panel"></div>
+      <aside class="tv-drawer" id="tvDrawer" role="dialog" aria-modal="true" aria-label="直播播放面板"></aside>
+      <div class="toast" id="tvToast" data-toast></div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="demo-foot">演示数据 · 直播画面为自绘示意（无外链素材） · 不写入真实偏好设置</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

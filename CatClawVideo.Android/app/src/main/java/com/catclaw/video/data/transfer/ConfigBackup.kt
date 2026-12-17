@@ -58,6 +58,8 @@ object ConfigBackup {
             put("liveConnectTimeout", Prefs.liveConnectTimeoutIndex(context))
             Prefs.siteKey(context)?.let { put("siteKey", it) }
             put("liveUrls", JSONArray(Prefs.liveUrls(context)))
+            put("liveMergeAll", Prefs.liveMergeAll(context))
+            Prefs.liveActiveUrl(context)?.let { put("liveActiveUrl", it) }
             put("searchHistory", JSONArray(Prefs.searchHistory(context)))
         })
 
@@ -202,6 +204,13 @@ object ConfigBackup {
                 for (i in live.length() - 1 downTo 0) {
                     Prefs.addLiveUrl(context, live.optString(i))
                 }
+            }
+            if (prefs.has("liveMergeAll")) {
+                Prefs.setLiveMergeAll(context, prefs.optBoolean("liveMergeAll"))
+            }
+            if (prefs.has("liveActiveUrl")) {
+                val active = prefs.optString("liveActiveUrl").takeIf { it.isNotBlank() }
+                Prefs.setLiveActiveUrl(context, active?.takeIf { it in Prefs.liveUrls(context) })
             }
             prefs.optJSONArray("searchHistory")?.let { search ->
                 Prefs.clearSearchHistory(context)
