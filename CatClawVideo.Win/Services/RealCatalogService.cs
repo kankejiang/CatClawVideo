@@ -7,6 +7,22 @@ using System.Text.RegularExpressions;
 
 namespace CatClawVideo.Win.Services;
 
+/// <summary>
+/// 首页加载的阶段（给「等待片库」进度条用）。只是 UI 提示，不影响数据逻辑：
+/// 首页只有真正拿到完整结果才会切 UI，进度只是「等的时候有点数」。
+/// </summary>
+public enum HomeLoadStage
+{
+    /// <summary>读取订阅配置（TvBoxConfigService.LoadAsync）。</summary>
+    Config = 0,
+    /// <summary>唤醒放映机（JVM / ART 桥启动，冷启最慢的一段）。</summary>
+    Engine = 1,
+    /// <summary>连接订阅源（homeContent 请求发出到返回）。</summary>
+    Connect = 2,
+    /// <summary>拉取片库（解析条目、补充分类、下载海报）。</summary>
+    Fetch = 3,
+}
+
 public sealed class RealHomeResult
 {
     public string SiteKey { get; init; } = "";
@@ -55,8 +71,10 @@ public static class RealCatalogService
     }
 
     public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null,
-        Dictionary<string, string>? filters = null, int page = 1)
+        Dictionary<string, string>? filters = null, int page = 1, Action<HomeLoadStage>? onStage = null)
     {
+        // 阶段回调只用于首页「等待片库」进度条；其它调用方不传 onStage 就行。
+        onStage?.Invoke(HomeLoadStage.Config);
         // 没有任何可用片源时不要回落到任何内置源：片源页是空的，首页却
         // 刷出一堆条目，用户会以为「删了还内置着」。快照文件丢了的残留记录也不算数。
         var hasUsableSource = !string.IsNullOrWhiteSpace(TvBoxConfigService.CurrentImportPath)
@@ -78,8 +96,11 @@ public static class RealCatalogService
         {
             try
             {
+                onStage?.Invoke(HomeLoadStage.Engine);
                 await runtime.LoadSiteAsync(candidate);
+                onStage?.Invoke(HomeLoadStage.Connect);
                 var home = await runtime.CallAsync(candidate.Key, "homeContent", true);
+                onStage?.Invoke(HomeLoadStage.Fetch);
                 var homeDoc = ParseObject(home);
                 var categories = ReadCategories(homeDoc);
                 CategoryRow? chosen = null;

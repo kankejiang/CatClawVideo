@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>猫爪影视 · 等待片库（进度条 + 动效 demo）</title>
+<style>
+/* ============================================================
+   猫爪影视 · 「等待片库」进度条 + 动效原型
+   自包含 HTML demo：无外部资源，无外链图片，无构建。
+   复刻 Windows 首页的等待态（深夜放映厅：暖炭黑 + 纸张色 + 琥珀），
+   新增：
+     · 四段式进度条（配置 → 引擎 → 连接 → 片库），带光带 / 进度头光点
+     · 「等待片库…」呼吸省略号
+     · 海报槽：胶片齿孔 + 旋转片盘 + 流光骨架
+     · 右侧放映单：状态点 + 细进度线
+     · 片库索引：5 张流光骨架卡
+   ============================================================ */
+:root{
+  --bg:#12100D;
+  --bg-deep:#0E0C0A;
+  --surface:#1A1612;
+  --surface-2:#221C16;
+  --paper:#EFE6D6;
+  --paper-2:#E4DAC8;
+  --ink:#F0E9DC;
+  --muted:#A3988A;
+  --faint:#756C61;
+  --accent:#E7A23E;
+  --accent-deep:#B87A22;
+  --accent-soft:rgba(231,162,62,.12);
+  --ok:#8FA985;
+  --bad:#C97A63;
+  --dark-ink:#17120C;
+  --line:rgba(240,233,220,.10);
+  --line-strong:rgba(240,233,220,.18);
+  --serif:"SimSun","Songti SC","Noto Serif SC",serif;
+  --sans:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  min-height:100vh; color:var(--ink); font-family:var(--sans);
+  background:#090806;
+  background-image:
+    radial-gradient(60% 34% at 50% -6%, rgba(231,162,62,.10), transparent 70%),
+    radial-gradient(40% 30% at 100% 30%, rgba(231,162,62,.04), transparent 70%);
+  display:flex; flex-direction:column; align-items:center; gap:12px;
+  padding:16px 16px 46px;
+}
+button{font:inherit;color:inherit}
+[hidden]{display:none!important}
+
+/* ---------- 顶部 demo 控制条 ---------- */
+.demo-bar{
+  width:min(1386px, 100%);
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  font-family:var(--mono); font-size:11px; color:var(--muted);
+  padding:0 4px;
+}
+.demo-title{display:flex; align-items:center; gap:8px; color:var(--paper-2); letter-spacing:.4px;}
+.demo-title i{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent);display:block}
+.demo-actions{display:flex; align-items:center; gap:8px; margin-left:auto; flex-wrap:wrap}
+.demo-btn{
+  border:1px solid var(--line-strong); background:transparent; color:var(--paper-2);
+  padding:5px 12px; border-radius:999px; cursor:pointer; font-family:var(--mono); font-size:10.5px;
+  transition:background .15s, border-color .15s, color .15s;
+}
+.demo-btn:hover{background:rgba(231,162,62,.10); border-color:rgba(231,162,62,.5); color:var(--accent)}
+.demo-btn[aria-pressed="true"]{background:rgba(231,162,62,.16); border-color:rgba(231,162,62,.6); color:var(--accent)}
+.demo-btn:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.demo-hint{color:var(--faint)}
+.demo-status{color:var(--accent); font-variant-numeric:tabular-nums; min-width:92px; text-align:right}
+
+/* ---------- 缩放的窗口画板 ---------- */
+.stage{position:relative; flex:none; transform-origin:top left;}
+.frame{
+  position:absolute; left:0; top:0; width:1386px; height:813px;
+  background:var(--bg); border-radius:10px; overflow:hidden;
+  box-shadow:0 40px 110px -40px #000, 0 0 0 1px var(--line-strong);
+}
+
+/* ---------- 标题栏 ---------- */
+.titlebar{
+  height:38px; display:flex; align-items:center; gap:10px; padding:0 14px 0 12px;
+  background:#14110E; border-bottom:1px solid var(--line); position:relative; z-index:5;
+}
+.tb-brand{display:flex; align-items:center; gap:8px;}
+.tb-logo{
+  width:24px;height:24px;border-radius:6px; display:grid; place-items:center;
+  background:linear-gradient(150deg,#e9b6c4,#c97890); flex:none;
+}
+.tb-logo svg{width:15px;height:15px;fill:#fff;opacity:.95}
+.tb-name{font-family:var(--serif); font-size:16px; letter-spacing:.8px; color:var(--paper)}
+.tb-en{font-family:var(--mono); font-size:7px; letter-spacing:2.2px; color:var(--faint); margin-left:2px; padding-top:7px}
+.tb-center{
+  position:absolute; left:50%; transform:translateX(-50%);
+  font-family:var(--mono); font-size:8.5px; letter-spacing:1.8px; color:var(--faint); white-space:nowrap;
+}
+.tb-center b{font-weight:400; color:var(--muted)}
+.tb-right{margin-left:auto; display:flex; align-items:center; gap:6px; font-family:var(--mono); font-size:10px; color:var(--muted)}
+.tb-right i{width:5px;height:5px;border-radius:50%;background:var(--accent);display:block}
+.tb-right i.ok{background:var(--ok)}
+
+/* ---------- 左侧导航 ---------- */
+.workspace{display:flex; height:775px;}
+.rail{
+  width:78px; flex:none; border-right:1px solid var(--line);
+  display:flex; flex-direction:column; align-items:center; padding:13px 0 14px;
+}
+.rail-logo{
+  width:34px;height:34px;border-radius:8px;display:grid;place-items:center;flex:none;
+  background:linear-gradient(150deg,#e9b6c4,#c97890);
+  box-shadow:0 0 0 1px rgba(255,255,255,.10), 0 6px 16px -6px rgba(201,120,144,.7);
+}
+.rail-logo svg{width:21px;height:21px;fill:#fff}
+.nav{display:flex; flex-direction:column; gap:5px; margin-top:17px; width:100%; align-items:center}
+.nav-item{
+  width:58px; height:56px; border-radius:10px; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:4px; color:var(--muted);
+  font-size:10.5px; letter-spacing:.4px;
+}
+.nav-item svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.nav-item.active{background:var(--paper); color:var(--dark-ink); font-weight:600}
+.nav-item.active svg{stroke-width:1.7}
+.rail-foot{margin-top:auto; display:flex; flex-direction:column; align-items:center; gap:14px; padding-top:12px}
+.rail-foot .nav-item{height:48px}
+.rail-ver{font-family:var(--mono); font-size:8px; letter-spacing:1.4px; color:var(--faint)}
+
+/* ---------- 内容区 ---------- */
+.content{flex:1; min-width:0; padding:24px 38px 0; overflow:hidden;}
+.page-head{
+  display:flex; align-items:flex-end; justify-content:space-between; gap:20px;
+  padding-bottom:22px; border-bottom:1px solid var(--line);
+}
+.eyebrow{font-family:var(--mono); font-size:10px; letter-spacing:1.7px; color:var(--muted)}
+.page-title{font-family:var(--serif); font-weight:600; font-size:44px; line-height:1.04; letter-spacing:1px; color:var(--paper); margin:10px 0 0}
+.page-sub{font-size:12.5px; color:var(--muted); margin:8px 0 0}
+.head-tools{display:flex; align-items:center; gap:10px; padding-bottom:2px}
+.search{
+  width:232px; height:38px; border:1px solid var(--line); border-radius:8px; background:var(--surface);
+  display:flex; align-items:center; gap:8px; padding:0 12px; color:var(--faint); font-size:12px;
+}
+.search svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;flex:none}
+.source-pill{
+  height:38px; border:1px solid var(--line-strong); border-radius:8px; padding:0 12px;
+  display:flex; align-items:center; gap:8px; font-size:11.5px; color:var(--muted); white-space:nowrap;
+  background:transparent;
+}
+.source-pill .sdot{width:6px;height:6px;border-radius:50%;background:var(--accent);position:relative;flex:none}
+.source-pill .sdot::after{content:"";position:absolute;inset:-3px;border-radius:50%;border:1px solid var(--accent);opacity:.55;animation:ripple 1.8s ease-out infinite}
+.source-pill b{font-family:var(--mono); font-size:10.5px; color:var(--ink); font-weight:600}
+.source-pill svg{width:11px;height:11px;stroke:var(--faint);fill:none;stroke-width:1.7}
+
+/* ---------- 主视觉 + 放映单 ---------- */
+.hero-grid{display:grid; grid-template-columns:minmax(0,1fr) 358px; gap:18px; margin-top:24px; height:420px}
+
+.hero{
+  position:relative; overflow:hidden; border:1px solid var(--line); border-radius:3px;
+  background:
+    radial-gradient(90% 120% at 6% 0%, rgba(231,162,62,.10), transparent 56%),
+    radial-gradient(70% 90% at 100% 100%, rgba(231,162,62,.045), transparent 60%),
+    var(--surface);
+}
+.hero::after{ /* 底部压暗，托住文字 */
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:linear-gradient(180deg, transparent 40%, rgba(10,8,6,.55) 82%, rgba(10,8,6,.82) 100%);
+}
+.beam{
+  position:absolute; top:-35%; left:-30%; width:30%; height:170%; pointer-events:none; z-index:1;
+  transform:skewX(-14deg); filter:blur(5px);
+  background:linear-gradient(90deg, transparent, rgba(231,162,62,.07) 40%, rgba(239,230,214,.055) 55%, rgba(231,162,62,.05) 68%, transparent);
+  animation:beam-sweep 6.5s cubic-bezier(.45,0,.25,1) infinite;
+}
+.hero-inner{
+  position:absolute; inset:0; z-index:2; display:flex; align-items:flex-end; gap:28px;
+  padding:0 38px 32px;
+}
+
+/* 海报槽：胶片齿孔 + 片盘 + 流光 */
+.poster-slot{
+  position:relative; flex:none; width:142px; height:213px; border-radius:3px;
+  background:linear-gradient(160deg, #26201a 0%, #1c1713 55%, #171310 100%);
+  border:1px solid var(--line-strong); overflow:hidden;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:9px;
+}
+.poster-slot::before{
+  content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+  background:linear-gradient(100deg, transparent 22%, rgba(239,230,214,.07) 45%, rgba(239,230,214,.10) 52%, rgba(239,230,214,.07) 59%, transparent 78%);
+  transform:translateX(-120%); animation:shimmer 2.8s cubic-bezier(.4,0,.2,1) infinite;
+}
+.film-edge{position:absolute; left:0; right:0; height:12px; background:#0c0a08; z-index:2}
+.film-edge.top{top:0; border-bottom:1px solid rgba(240,233,220,.08)}
+.film-edge.bottom{bottom:0; border-top:1px solid rgba(240,233,220,.08)}
+.film-edge::after{
+  content:""; position:absolute; inset:2.5px 0;
+  background-image:radial-gradient(ellipse 3px 1.8px at 8px 50%, #2d261d 90%, transparent 100%);
+  background-size:16px 100%;
+}
+.reel-wrap{position:relative; width:60px; height:60px; display:grid; place-items:center; z-index:3; margin-top:4px}
+.reel-wrap::before{
+  content:""; position:absolute; inset:-7px; border-radius:50%;
+  border:1px dashed rgba(239,230,214,.15); animation:spin 16s linear infinite reverse;
+}
+.reel{width:52px; height:52px; color:#9c8f7c; animation:spin 9s linear infinite}
+.reel circle{fill:none; stroke:currentColor; stroke-width:1.4}
+.reel .hole{fill:currentColor; stroke:none; opacity:.85}
+.slot-label{
+  z-index:3; font-family:var(--mono); font-size:8px; letter-spacing:2.4px; color:var(--faint);
+  animation:soft-pulse 2.2s ease-in-out infinite;
+}
+.slot-tick{position:absolute; bottom:19px; left:50%; transform:translateX(-50%); width:22px; height:1px; background:var(--line-strong); z-index:3}
+
+/* 文案区 */
+.hero-copy{flex:1; min-width:0; max-width:642px; display:flex; flex-direction:column}
+.hero-eyebrow{display:flex; align-items:center; gap:13px; font-family:var(--mono); font-size:9.5px; letter-spacing:1.8px; color:var(--paper)}
+.hero-eyebrow .rule{width:24px; height:1px; background:var(--paper); opacity:.6}
+.hero-title{
+  display:flex; align-items:baseline; margin:12px 0 0;
+  font-family:var(--serif); font-weight:600; font-size:50px; line-height:1.04; letter-spacing:1px; color:var(--paper);
+}
+.typing{display:inline-flex; gap:5px; margin-left:10px; transform:translateY(-5px)}
+.typing i{width:7px; height:7px; border-radius:50%; background:var(--accent); display:block; animation:dot-bounce 1.25s ease-in-out infinite}
+.typing i:nth-child(2){animation-delay:.15s}
+.typing i:nth-child(3){animation-delay:.30s}
+.hero-en{font-family:var(--serif); font-size:10px; letter-spacing:2.4px; color:var(--muted); margin-top:8px}
+
+/* 进度模块 */
+.load-panel{margin-top:22px; width:100%}
+.load-head{display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:10px}
+.load-live{display:flex; align-items:center; gap:9px; font-size:12.5px; letter-spacing:.3px; color:var(--paper-2); min-width:0}
+.load-live .pulse{position:relative; width:6px; height:6px; border-radius:50%; background:var(--accent); flex:none}
+.load-live .pulse::after{content:""; position:absolute; inset:-4px; border-radius:50%; border:1px solid var(--accent); animation:ripple 1.6s ease-out infinite}
+.load-live.is-slow{color:var(--bad)}
+.load-live.is-slow .pulse{background:var(--bad)}
+.load-live.is-slow .pulse::after{border-color:var(--bad)}
+.load-num{font-family:var(--mono); font-size:21px; line-height:1; color:var(--paper); font-variant-numeric:tabular-nums; white-space:nowrap}
+.load-num small{font-size:9.5px; color:var(--muted); margin-left:2px}
+
+.load-track{position:relative; height:4px; border-radius:2px; background:rgba(240,233,220,.09)}
+.load-fill{
+  position:absolute; left:0; top:0; bottom:0; width:0%; border-radius:2px; overflow:hidden;
+  background:linear-gradient(90deg, var(--accent-deep), var(--accent) 55%, #f6c97f);
+  box-shadow:0 0 16px rgba(231,162,62,.42), 0 0 2px rgba(246,201,127,.9);
+  transition:width .34s cubic-bezier(.25,.7,.32,1);
+}
+.load-fill::after{
+  content:""; position:absolute; top:0; bottom:0; left:-45%; width:45%;
+  background:linear-gradient(90deg, transparent, rgba(255,248,226,.65), transparent);
+  animation:sheen 1.8s linear infinite;
+}
+.load-head-dot{
+  position:absolute; top:50%; left:0%; width:9px; height:9px; border-radius:50%;
+  background:#fff2d4; box-shadow:0 0 12px 2px rgba(231,162,62,.85), 0 0 2px #fff;
+  transform:translate(-50%,-50%); transition:left .34s cubic-bezier(.25,.7,.32,1);
+}
+.load-tick{position:absolute; top:-3px; width:1px; height:10px; background:rgba(240,233,220,.15)}
+
+.load-steps{display:flex; align-items:center; margin:13px 0 0; padding:0; list-style:none; font-family:var(--mono); font-size:9px; letter-spacing:.6px}
+.load-step{display:flex; align-items:center; gap:6px; white-space:nowrap; color:var(--faint); transition:color .3s}
+.load-step .mark{
+  width:12px; height:12px; border-radius:50%; border:1px solid rgba(240,233,220,.22);
+  display:grid; place-items:center; font-size:7px; line-height:1; color:transparent; flex:none;
+  transition:background .25s, border-color .25s, color .25s, box-shadow .25s;
+}
+.load-step.active{color:var(--paper-2)}
+.load-step.active .mark{border-color:var(--accent); background:rgba(231,162,62,.14); box-shadow:0 0 0 3px rgba(231,162,62,.07)}
+.load-step.done{color:var(--muted)}
+.load-step.done .mark{border-color:transparent; background:var(--accent); color:var(--dark-ink)}
+.load-step-sep{flex:1; height:1px; background:var(--line); margin:0 10px; min-width:18px; transition:background .3s}
+.load-step-sep.passed{background:rgba(231,162,62,.45)}
+
+.load-hint{display:flex; align-items:center; gap:8px; margin-top:11px; font-family:var(--mono); font-size:9px; letter-spacing:.3px; color:var(--faint)}
+.load-hint .dot{opacity:.45}
+
+.hero-actions{display:flex; align-items:center; gap:8px; margin-top:18px}
+.btn-primary{
+  height:42px; border-radius:21px; border:0; padding:0 20px; cursor:pointer;
+  background:var(--accent); color:var(--dark-ink); font-weight:600; font-size:12.5px;
+  display:inline-flex; align-items:center; gap:8px; transition:filter .15s, background .15s;
+}
+.btn-primary:hover{filter:brightness(1.06)}
+.btn-primary svg{width:12px;height:12px;fill:currentColor}
+.btn-text{height:38px; border:0; background:transparent; padding:0 4px; color:var(--muted); font-size:12.5px; display:inline-flex; align-items:center; gap:5px; cursor:pointer}
+.btn-text svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.6}
+.btn-primary:focus-visible,.btn-text:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+
+/* ---------- 右侧放映单 ---------- */
+.tonight{
+  background:var(--surface); border:1px solid var(--line); border-radius:14px;
+  padding:22px 24px 20px; display:flex; flex-direction:column; min-height:0;
+}
+.tn-head{display:flex; align-items:center; justify-content:space-between}
+.tn-quote{margin-top:18px; border-left:1px solid var(--line-strong); padding:2px 0 2px 14px}
+.tn-state{display:flex; align-items:center; gap:8px; font-family:var(--serif); font-size:14.5px; color:var(--paper-2); line-height:1.5}
+.tn-state .tdot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none;animation:soft-pulse 1.6s ease-in-out infinite}
+.tn-mini{position:relative; height:2px; margin-top:12px; border-radius:1px; background:rgba(240,233,220,.08); overflow:hidden}
+.tn-mini i{
+  position:absolute; top:0; bottom:0; left:0; width:0%;
+  background:linear-gradient(90deg, rgba(231,162,62,0), var(--accent));
+  transition:width .34s linear;
+}
+.tn-sub{margin-top:9px; font-family:var(--mono); font-size:8.5px; letter-spacing:.5px; color:var(--faint)}
+
+.tn-continue{margin-top:18px}
+.tn-continue-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:10px}
+.tn-continue-head .mono{font-family:var(--mono); font-size:10px; color:var(--muted)}
+.tn-continue-head .more{font-family:var(--mono); font-size:9px; color:var(--faint)}
+.continue-card{
+  width:100%; text-align:left; background:var(--surface-2); border:1px solid rgba(231,162,62,.55);
+  border-radius:4px; padding:12px 14px 10px; cursor:pointer; display:block;
+  transition:background .15s, border-color .15s;
+}
+.continue-card:hover{background:#282019; border-color:rgba(231,162,62,.8)}
+.continue-title{font-size:12.5px; color:var(--paper); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.continue-sub{font-family:var(--mono); font-size:8.5px; color:var(--faint); margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.continue-bar{height:3px; margin-top:8px; border-radius:2px; background:rgba(240,233,220,.10); overflow:hidden}
+.continue-bar i{display:block; height:100%; width:25.5%; background:var(--accent)}
+
+/* ---------- 片库索引 + 骨架屏 ---------- */
+.index{margin-top:26px; border-bottom:1px solid var(--line); padding:30px 0 16px}
+.index-head{display:flex; align-items:flex-end; justify-content:space-between; gap:16px}
+.index-title{font-family:var(--serif); font-weight:600; font-size:27px; color:var(--paper); margin:8px 0 0; line-height:1.15}
+.index-right{display:flex; align-items:center; gap:8px}
+.chip-active{height:30px; padding:0 15px; border-radius:15px; background:var(--paper); color:var(--dark-ink); font-size:11.5px; font-weight:600; display:inline-flex; align-items:center}
+.index-count{font-family:var(--mono); font-size:10px; color:var(--faint); margin-left:10px}
+
+.sk-grid{display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:22px 16px; margin-top:22px}
+.sk-card{display:flex; flex-direction:column; gap:11px; min-width:0}
+.sk-poster{position:relative; height:360px; border-radius:2px; background:var(--surface-2); border:1px solid var(--line); overflow:hidden}
+.sk-line{position:relative; height:19px; border-radius:2px; background:var(--surface-2); overflow:hidden}
+.sk-line.short{width:46%; height:10px}
+.shim{
+  position:absolute; top:0; bottom:0; left:-60%; width:60%;
+  background:linear-gradient(100deg, transparent 10%, rgba(239,230,214,.055) 42%, rgba(239,230,214,.10) 50%, rgba(239,230,214,.055) 58%, transparent 90%);
+  animation:shimmer-move 2.8s cubic-bezier(.4,0,.2,1) infinite;
+  animation-delay:calc(var(--i,0) * .18s);
+}
+
+/* ---------- toast ---------- */
+.toast{
+  position:absolute; left:50%; bottom:22px; transform:translate(-50%, 14px);
+  background:rgba(20,17,14,.94); border:1px solid var(--line-strong); color:var(--paper-2);
+  padding:9px 16px; border-radius:999px; font-size:11.5px; white-space:nowrap; z-index:30;
+  opacity:0; pointer-events:none; transition:opacity .22s, transform .22s;
+  box-shadow:0 14px 34px -14px #000;
+}
+.toast.show{opacity:1; transform:translate(-50%, 0)}
+
+/* ---------- 就绪态（demo 结尾） ---------- */
+.frame.is-ready .typing{display:none}
+.frame.is-ready .load-live .pulse{background:var(--ok)}
+.frame.is-ready .load-live .pulse::after{border-color:var(--ok); animation:none; opacity:0}
+.frame.is-ready .load-num{color:var(--ok)}
+.frame.is-ready .load-fill{background:linear-gradient(90deg, #7f9a78, var(--ok)); box-shadow:0 0 14px rgba(143,169,133,.4)}
+.frame.is-ready .load-fill::after{animation:none; opacity:0}
+.frame.is-ready .load-head-dot{background:#eaf3e5; box-shadow:0 0 12px 2px rgba(143,169,133,.75)}
+.frame.is-ready .load-step.done .mark{background:var(--ok)}
+.frame.is-ready .reel{animation-play-state:paused}
+.frame.is-ready .sk-grid{opacity:.55; transition:opacity .6s}
+.frame.is-slow .load-fill{background:linear-gradient(90deg, #9c543d, var(--bad) 55%, #e2a58b); box-shadow:0 0 16px rgba(201,122,99,.42)}
+.frame.is-slow .load-head-dot{background:#ffe6da; box-shadow:0 0 12px 2px rgba(201,122,99,.8)}
+
+/* ---------- 说明区 ---------- */
+.notes{
+  width:min(1386px, 100%); display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px;
+  font-size:11.5px; color:var(--muted); line-height:1.7;
+}
+.note{border:1px solid var(--line); border-radius:10px; padding:13px 16px; background:rgba(26,22,18,.5)}
+.note b{display:block; font-family:var(--mono); font-size:10px; letter-spacing:1.4px; color:var(--accent); margin-bottom:5px; font-weight:500}
+.note code{font-family:var(--mono); font-size:10px; color:var(--paper-2); background:rgba(240,233,220,.06); padding:1px 4px; border-radius:3px}
+
+/* ---------- keyframes ---------- */
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes shimmer{
+  0%{transform:translateX(-120%)} 55%,100%{transform:translateX(120%)}
+}
+@keyframes shimmer-move{
+  0%{left:-60%} 55%,100%{left:110%}
+}
+@keyframes sheen{
+  0%{left:-45%} 100%{left:115%}
+}
+@keyframes beam-sweep{
+  0%{left:-32%; opacity:0}
+  9%{opacity:1}
+  55%{left:118%; opacity:1}
+  62%,100%{left:118%; opacity:0}
+}
+@keyframes ripple{
+  0%{transform:scale(.55); opacity:.75} 100%{transform:scale(2.3); opacity:0}
+}
+@keyframes soft-pulse{
+  0%,100%{opacity:.55} 50%{opacity:1}
+}
+@keyframes dot-bounce{
+  0%,70%,100%{opacity:.22; transform:translateY(0)}
+  35%{opacity:1; transform:translateY(-5px)}
+}
+
+/* ---------- 减少动效 ---------- */
+html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after{
+  animation:none!important; transition:none!important;
+}
+</style>
+</head>
+<body>
+
+<!-- demo 控制条 -->
+<header class="demo-bar">
+  <span class="demo-title"><i></i>等待片库 · 进度条 + 动效 demo</span>
+  <div class="demo-actions">
+    <button type="button" class="demo-btn" id="btnReplay" title="快捷键 R">↻ 重播</button>
+    <button type="button" class="demo-btn" id="btnSlow" aria-pressed="false" title="快捷键 S">🐢 模拟慢网络</button>
+    <button type="button" class="demo-btn" id="btnMotion" aria-pressed="false">减少动效</button>
+    <span class="demo-hint">R 重播 · S 慢网络</span>
+    <span class="demo-status" id="demoStatus">加载中…</span>
+  </div>
+</header>
+
+<!-- 1386 × 813 的窗口画板 -->
+<div class="stage" id="stage">
+<div class="frame" id="frame">
+
+  <!-- 标题栏 -->
+  <div class="titlebar">
+    <div class="tb-brand">
+      <span class="tb-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="15.6" rx="5.6" ry="4.6"/><ellipse cx="5.7" cy="11.2" rx="2.2" ry="2.7"/><ellipse cx="9.7" cy="7.4" rx="2.1" ry="2.6"/><ellipse cx="14.3" cy="7.4" rx="2.1" ry="2.6"/><ellipse cx="18.3" cy="11.2" rx="2.2" ry="2.7"/></svg>
+      </span>
+      <span class="tb-name">猫爪影视</span>
+      <span class="tb-en">CATCLAW</span>
+    </div>
+    <div class="tb-center"><b>片库</b> / LIBRARY</div>
+    <div class="tb-right"><i></i><span id="tbStatus">还没有片源</span></div>
+  </div>
+
+  <div class="workspace">
+    <!-- 左侧导航 -->
+    <aside class="rail">
+      <span class="rail-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="15.6" rx="5.6" ry="4.6"/><ellipse cx="5.7" cy="11.2" rx="2.2" ry="2.7"/><ellipse cx="9.7" cy="7.4" rx="2.1" ry="2.6"/><ellipse cx="14.3" cy="7.4" rx="2.1" ry="2.6"/><ellipse cx="18.3" cy="11.2" rx="2.2" ry="2.7"/></svg>
+      </span>
+      <nav class="nav" aria-label="主导航">
+        <div class="nav-item active">
+          <svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V20H4z"/><path d="M9.6 20v-6.2h4.8V20"/></svg>
+          <span>片库</span>
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.4 4.4"/></svg>
+          <span>搜索</span>
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24"><rect x="3.6" y="5" width="16.8" height="13.4" rx="2"/><path d="M8 9.2h8M8 12.4h5M8 15.6h6"/></svg>
+          <span>片源</span>
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24"><rect x="3.4" y="5.2" width="17.2" height="11.6" rx="2"/><path d="M8.5 20h7M12 16.8V20"/></svg>
+          <span>直播</span>
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6"/><path d="M5 20c.7-4 3.5-6 7-6s6.3 2 7 6"/></svg>
+          <span>我的</span>
+        </div>
+      </nav>
+      <div class="rail-foot">
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.6v2.4M12 18v2.4M3.6 12H6M18 12h2.4M6.1 6.1l1.7 1.7M16.2 16.2l1.7 1.7M17.9 6.1l-1.7 1.7M7.8 16.2l-1.7 1.7"/></svg>
+          <span>设置</span>
+        </div>
+        <span class="rail-ver">V 0.3.6</span>
+      </div>
+    </aside>
+
+    <!-- 主内容 -->
+    <main class="content">
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">LIBRARY / 片库</div>
+          <h1 class="page-title">今晚，看点什么</h1>
+          <p class="page-sub" id="homeIntro">从订阅源加载片库后，这里会显示当前站点的影片。</p>
+        </div>
+        <div class="head-tools">
+          <div class="search" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.4 4.4"/></svg>
+            <span>搜索片名、导演、演员</span>
+          </div>
+          <button type="button" class="source-pill" aria-label="切换站点">
+            <span class="sdot"></span>
+            <span id="pillName">本地配置 · 连接中</span>
+            <b id="pillCount">0 部</b>
+            <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="hero-grid">
+        <!-- 主视觉：等待片库 -->
+        <section class="hero" aria-label="等待片库">
+          <div class="beam"></div>
+          <div class="hero-inner">
+            <!-- 海报槽 -->
+            <div class="poster-slot" aria-hidden="true">
+              <span class="film-edge top"></span>
+              <span class="film-edge bottom"></span>
+              <div class="reel-wrap">
+                <svg class="reel" viewBox="0 0 64 64">
+                  <circle cx="32" cy="32" r="25"></circle>
+                  <circle cx="32" cy="32" r="4.4"></circle>
+                  <circle class="hole" cx="32" cy="16" r="5"></circle>
+                  <circle class="hole" cx="47.2" cy="27.1" r="5"></circle>
+                  <circle class="hole" cx="41.4" cy="44.9" r="5"></circle>
+                  <circle class="hole" cx="22.6" cy="44.9" r="5"></circle>
+                  <circle class="hole" cx="16.8" cy="27.1" r="5"></circle>
+                </svg>
+              </div>
+              <span class="slot-label">LOADING</span>
+              <span class="slot-tick"></span>
+            </div>
+
+            <!-- 文案 + 进度 -->
+            <div class="hero-copy">
+              <div class="hero-eyebrow"><span class="rule"></span>首页推荐</div>
+              <h2 class="hero-title" id="heroTitle">等待片库<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span></h2>
+              <div class="hero-en">LIBRARY</div>
+
+              <div class="load-panel" id="loadPanel">
+                <div class="load-head">
+                  <div class="load-live" id="loadLive">
+                    <span class="pulse"></span>
+                    <span id="stageText">正在读取订阅配置</span>
+                  </div>
+                  <div class="load-num"><span id="pctNum">0</span><small>%</small></div>
+                </div>
+
+                <div class="load-track" id="loadTrack" role="progressbar"
+                     aria-label="片库加载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="load-fill" id="loadFill"></div>
+                  <span class="load-tick" style="left:8%"></span>
+                  <span class="load-tick" style="left:58%"></span>
+                  <span class="load-tick" style="left:82%"></span>
+                  <span class="load-head-dot" id="loadDot"></span>
+                </div>
+
+                <ol class="load-steps" id="loadSteps" aria-hidden="true">
+                  <li class="load-step" data-step="0"><span class="mark">✓</span><span>配置</span></li>
+                  <li class="load-step-sep"></li>
+                  <li class="load-step" data-step="1"><span class="mark">✓</span><span>引擎</span></li>
+                  <li class="load-step-sep"></li>
+                  <li class="load-step" data-step="2"><span class="mark">✓</span><span>连接</span></li>
+                  <li class="load-step-sep"></li>
+                  <li class="load-step" data-step="3"><span class="mark">✓</span><span>片库</span></li>
+                </ol>
+
+                <div class="load-hint">
+                  <span id="elapsedText">已等待 0.0 秒</span>
+                  <span class="dot">·</span>
+                  <span id="hintText">冷启动通常需要 6–12 秒</span>
+                </div>
+              </div>
+
+              <div class="hero-actions">
+                <button type="button" class="btn-primary" id="btnPlay" title="片库还在加载">
+                  <svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>播放正片
+                </button>
+                <button type="button" class="btn-text" id="btnDetail">
+                  影片详情
+                  <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 放映单 -->
+        <aside class="tonight" aria-label="放映单">
+          <div class="tn-head">
+            <span class="eyebrow">放映单 / TONIGHT</span>
+          </div>
+
+          <div class="tn-quote">
+            <div class="tn-state"><span class="tdot"></span><span id="sideState">等待订阅源返回影片信息</span></div>
+            <div class="tn-mini"><i id="sideFill"></i></div>
+            <div class="tn-sub" id="sideSub">正在建立连接…</div>
+          </div>
+
+          <div class="tn-continue">
+            <div class="tn-continue-head">
+              <span class="mono">继续观看</span>
+              <span class="more">+2</span>
+            </div>
+            <button type="button" class="continue-card" id="continueCard">
+              <div class="continue-title">初入职场,我帮随性老板处理大小麻烦</div>
+              <div class="continue-sub">[8.93MB] 第1集.mp4 · 00:22 / 01:25</div>
+              <div class="continue-bar"><i></i></div>
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- 片库索引：骨架卡 -->
+      <section class="index">
+        <div class="index-head">
+          <div>
+            <div class="eyebrow">INDEX / 片库索引</div>
+            <h2 class="index-title">片库</h2>
+          </div>
+          <div class="index-right">
+            <span class="chip-active">全部</span>
+            <span class="index-count" id="indexCount">0 部</span>
+          </div>
+        </div>
+        <div class="sk-grid" id="skGrid" aria-hidden="true">
+          <div class="sk-card"><div class="sk-poster"><span class="shim" style="--i:0"></span></div><div class="sk-line"><span class="shim" style="--i:1"></span></div><div class="sk-line short"><span class="shim" style="--i:2"></span></div></div>
+          <div class="sk-card"><div class="sk-poster"><span class="shim" style="--i:1"></span></div><div class="sk-line"><span class="shim" style="--i:2"></span></div><div class="sk-line short"><span class="shim" style="--i:3"></span></div></div>
+          <div class="sk-card"><div class="sk-poster"><span class="shim" style="--i:2"></span></div><div class="sk-line"><span class="shim" style="--i:3"></span></div><div class="sk-line short"><span class="shim" style="--i:4"></span></div></div>
+          <div class="sk-card"><div class="sk-poster"><span class="shim" style="--i:3"></span></div><div class="sk-line"><span class="shim" style="--i:4"></span></div><div class="sk-line short"><span class="shim" style="--i:5"></span></div></div>
+          <div class="sk-card"><div class="sk-poster"><span class="shim" style="--i:4"></span></div><div class="sk-line"><span class="shim" style="--i:5"></span></div><div class="sk-line short"><span class="shim" style="--i:6"></span></div></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+</div>
+</div>
+
+<section class="notes" aria-label="说明">
+  <div class="note">
+    <b>① 四段式进度条</b>
+    配置 → 引擎 → 连接 → 片库。文案跟着 <code>LoadRealAsync</code> 的 await 点走；条上三个刻度就是阶段分界，
+    进度头带光点，填充带走光带；「连接」超时切 <code>.is-slow</code> 变暖红并在下面给下一步提示。
+  </div>
+  <div class="note">
+    <b>② 等待态动画</b>
+    「等待片库」后三个呼吸圆点 · 海报槽胶片齿孔 + 旋转片盘 + 斜向流光 · 主视觉缓慢扫过的放映机光束 ·
+    右侧放映单的脉冲状态点与细进度线 · 索引区 5 张流光骨架卡（错峰延迟 0.18s）。
+  </div>
+  <div class="note">
+    <b>③ 落地到 WinUI</b>
+    用两层 <code>Border</code>（track + fill）代替 <code>ProgressBar</code> 来拿圆角/发光；宽度用
+    <code>DoubleAnimation</code>，光带用 <code>TranslateTransform</code> 循环；<code>UISettings.AnimationsEnabled</code>
+    为 false 时关掉动画（对应本页「减少动效」）。
+  </div>
+</section>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---- 四个阶段：对应真实加载链路里的 await 点 -------------------------
+  //   读取订阅配置 → 唤醒放映机（ART/QEMU 冷启）→ 连接订阅源 → 拉取片库
+  const STAGES = [
+    { key: 'config',  label: '正在读取订阅配置',  short: '配置', from: 0,  to: 8,   ms: 320 },
+    { key: 'engine',  label: '正在唤醒放映机',    short: '引擎', from: 8,  to: 58,  ms: 4200 },
+    { key: 'connect', label: '正在连接订阅源',    short: '连接', from: 58, to: 82,  ms: 1500 },
+    { key: 'fetch',   label: '正在拉取片库列表',  short: '片库', from: 82, to: 100, ms: 2100 },
+  ];
+  const SLOW_EXTRA_MS = 5200;   // 「模拟慢网络」时给 connect 阶段加的等待
+  const TOTAL_FILMS = 120;
+
+  const $ = (id) => document.getElementById(id);
+  const frame = $('frame'), stageEl = $('stage');
+  const fill = $('loadFill'), dot = $('loadDot'), track = $('loadTrack');
+  const pctNum = $('pctNum'), stageText = $('stageText'), elapsedText = $('elapsedText'), hintText = $('hintText');
+  const loadLive = $('loadLive'), heroTitle = $('heroTitle');
+  const sideState = $('sideState'), sideFill = $('sideFill'), sideSub = $('sideSub');
+  const steps = Array.from(document.querySelectorAll('.load-step'));
+  const seps = Array.from(document.querySelectorAll('.load-step-sep'));
+  const demoStatus = $('demoStatus'), toastEl = $('toast');
+  const btnSlow = $('btnSlow'), btnMotion = $('btnMotion');
+
+  let slow = new URLSearchParams(location.search).has('slow');
+  let reduceMotion = false;
+  let t0 = 0, raf = 0, finished = false;
+  let lastShown = -1, lastStage = -1;
+  // ?at=毫秒：仅首次渲染用（确定性截图），点「重播」之后恢复正常动画
+  let pendingFreeze = (() => {
+    const v = new URLSearchParams(location.search).get('at');
+    return v !== null && Number.isFinite(Number(v)) ? Number(v) : null;
+  })();
+
+  function durations() {
+    return STAGES.map(s => s.ms + (slow && s.key === 'connect' ? SLOW_EXTRA_MS : 0));
+  }
+  function totalMs() { return durations().reduce((a, b) => a + b, 0); }
+
+  function setMotion(on) {
+    reduceMotion = on;
+    document.documentElement.dataset.motion = on ? 'reduce' : '';
+    btnMotion.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function showToast(text, ms = 1700) {
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toastEl.classList.remove('show'), ms);
+  }
+
+  function applyStepState(stageIdx) {
+    steps.forEach((el, i) => {
+      el.classList.toggle('done', i < stageIdx);
+      el.classList.toggle('active', i === stageIdx);
+    });
+    seps.forEach((el, i) => el.classList.toggle('passed', i < stageIdx));
+  }
+
+  function reset() {
+    cancelAnimationFrame(raf);
+    finished = false;
+    lastShown = -1; lastStage = -1;
+    frame.classList.remove('is-ready');
+    frame.classList.remove('is-slow');
+    heroTitle.firstChild.textContent = '等待片库';
+    stageText.textContent = STAGES[0].label;
+    loadLive.classList.remove('is-slow');
+    sideState.textContent = '等待订阅源返回影片信息';
+    sideSub.textContent = '正在建立连接…';
+    fill.style.width = '0%';
+    dot.style.left = '0%';
+    sideFill.style.width = '0%';
+    pctNum.textContent = '0';
+    track.setAttribute('aria-valuenow', '0');
+    applyStepState(0);
+    hintText.textContent = '冷启动通常需要 6–12 秒';
+    elapsedText.textContent = '已等待 0.0 秒';
+    demoStatus.textContent = '加载中…';
+    $('pillName').textContent = '本地配置 · 连接中';
+    $('pillCount').textContent = '0 部';
+    $('indexCount').textContent = '0 部';
+    $('tbStatus').textContent = '还没有片源';
+    $('homeIntro').textContent = '从订阅源加载片库后，这里会显示当前站点的影片。';
+    document.body.dataset.state = 'loading';
+  }
+
+  function finish(totals, elapsed) {
+    finished = true;
+    frame.classList.add('is-ready');
+    heroTitle.firstChild.textContent = '片库已就绪';
+    fill.style.width = '100%';
+    dot.style.left = '100%';
+    sideFill.style.width = '100%';
+    pctNum.textContent = '100';
+    track.setAttribute('aria-valuenow', '100');
+    stageText.textContent = '片库已就绪';
+    loadLive.classList.remove('is-slow');
+    frame.classList.remove('is-slow');
+    sideState.textContent = '今晚的放映单已备好';
+    sideSub.textContent = '共 120 部 · 可以开始放映了';
+    steps.forEach(el => { el.classList.add('done'); el.classList.remove('active'); });
+    seps.forEach(el => el.classList.add('passed'));
+    elapsedText.textContent = `共 ${TOTAL_FILMS} 部`;
+    hintText.textContent = `用时 ${(elapsed / 1000).toFixed(1)} 秒`;
+    demoStatus.textContent = `就绪 · ${(elapsed / 1000).toFixed(1)}s`;
+    $('pillName').textContent = '本地配置 · 已就绪';
+    $('pillCount').textContent = `${TOTAL_FILMS} 部`;
+    $('indexCount').textContent = `${TOTAL_FILMS} 部`;
+    $('tbStatus').textContent = '已连接';
+    $('homeIntro').textContent = `${TOTAL_FILMS} 部真实条目`;
+    document.body.dataset.state = 'ready';
+    showToast(`片库已就绪 · ${TOTAL_FILMS} 部 · ${(elapsed / 1000).toFixed(1)}s`, 2200);
+    applyStepState(STAGES.length);
+  }
+
+  // 把「elapsed 毫秒」这一刻的状态画到 DOM 上；返回是否已到终点。
+  // （独立出来是为了 ?at=毫秒 的确定性截图：不启动 rAF，直接画某一时刻）
+  function paint(elapsed) {
+    const ds = durations();
+    const total = ds.reduce((a, b) => a + b, 0);
+
+    let acc = 0, idx = 0, stageElapsed = 0;
+    for (let i = 0; i < STAGES.length; i++) {
+      if (elapsed < acc + ds[i]) { idx = i; stageElapsed = elapsed - acc; break; }
+      acc += ds[i];
+      idx = i;
+    }
+
+    const s = STAGES[idx];
+    const frac = Math.min(1, Math.max(0, stageElapsed / ds[idx]));
+    // 缓入缓出一点点，比纯线性更像「在干活」
+    const eased = frac < .5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
+    const pct = Math.min(100, s.from + (s.to - s.from) * eased);
+
+    fill.style.width = pct.toFixed(1) + '%';
+    dot.style.left = pct.toFixed(1) + '%';
+    sideFill.style.width = pct.toFixed(1) + '%';
+
+    const shown = Math.round(pct);
+    if (shown !== lastShown) {
+      pctNum.textContent = String(shown);
+      track.setAttribute('aria-valuenow', String(shown));
+      lastShown = shown;
+    }
+    if (idx !== lastStage) {
+      lastStage = idx;
+      applyStepState(idx);
+    }
+
+    // 慢网络：connect 阶段额外等待，给「还在等」的反馈
+    const isSlowConnecting = slow && s.key === 'connect' && frac >= 0.45;
+    if (isSlowConnecting) {
+      stageText.textContent = '订阅源响应较慢 · 仍在等待';
+      loadLive.classList.add('is-slow');
+      frame.classList.add('is-slow');
+      sideState.textContent = '订阅源响应较慢，正在等它回话';
+      sideSub.textContent = '可继续等待；超时后会自动回退';
+      hintText.textContent = '慢网络模拟：多等约 5 秒';
+    } else if (lastStage === idx) {
+      stageText.textContent = s.label;
+      loadLive.classList.remove('is-slow');
+      frame.classList.remove('is-slow');
+      if (s.key === 'connect') {
+        sideState.textContent = '正在连接订阅源';
+        sideSub.textContent = '等待站点响应…';
+      } else if (s.key === 'fetch') {
+        sideState.textContent = '正在拉取片库列表';
+        sideSub.textContent = '整理影片与线路…';
+      } else if (s.key === 'engine') {
+        sideState.textContent = '正在唤醒放映机';
+        sideSub.textContent = '冷启动 · 首次会比较慢';
+      }
+    }
+
+    elapsedText.textContent = `已等待 ${(elapsed / 1000).toFixed(1)} 秒`;
+
+    if (elapsed >= total) {
+      finish(total, total);
+      return true;
+    }
+    return false;
+  }
+
+  function tick(now) {
+    if (!t0) t0 = now;
+    if (paint(now - t0)) return;
+    raf = requestAnimationFrame(tick);
+  }
+
+  function start() {
+    reset();
+    // 截图/调试：?at=5000 只对首次渲染生效，直接画「加载到 5 秒」的状态（不跑动画）；
+    // 之后点「重播」/按 R 就恢复正常动画。
+    if (pendingFreeze !== null) {
+      const at = pendingFreeze;
+      pendingFreeze = null;
+      paint(at);
+      return;
+    }
+    t0 = 0;
+    raf = requestAnimationFrame(tick);
+  }
+
+  // ---- 交互 ---------------------------------------------------------
+  $('btnReplay').addEventListener('click', start);
+
+  function toggleSlow(force) {
+    slow = typeof force === 'boolean' ? force : !slow;
+    btnSlow.setAttribute('aria-pressed', slow ? 'true' : 'false');
+    start();
+  }
+  btnSlow.addEventListener('click', () => toggleSlow());
+
+  btnMotion.addEventListener('click', () => setMotion(!reduceMotion));
+
+  function bindNotify(btn, text) {
+    btn.addEventListener('click', () => showToast(text));
+  }
+  bindNotify($('btnPlay'), '片库还在路上，稍等一下～');
+  bindNotify($('btnDetail'), '片库还在路上，稍等一下～');
+  $('continueCard').addEventListener('click', () => showToast('续播《初入职场,我帮随性老板处理大小麻烦》· 演示'));
+  document.querySelector('.source-pill').addEventListener('click', () => showToast('切换站点 · 演示'));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === 'r' || e.key === 'R') start();
+    else if (e.key === 's' || e.key === 'S') toggleSlow();
+  });
+
+  // ---- 画板缩放：窗口窄于 1386 时等比缩 --------------------------------
+  function fit() {
+    const s = Math.min(1, (document.documentElement.clientWidth - 32) / 1386);
+    frame.style.transform = `scale(${s})`;
+    stageEl.style.width = (1386 * s) + 'px';
+    stageEl.style.height = (813 * s) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // 系统「减少动态效果」优先；?motion=on 可强制打开动画（设计评审 / 截图用）
+  let initialReduce = false;
+  try {
+    initialReduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch { /* ignore */ }
+  const motionParam = new URLSearchParams(location.search).get('motion');
+  if (motionParam === 'on') initialReduce = false;
+  if (motionParam === 'reduce') initialReduce = true;
+  setMotion(initialReduce);
+
+  // 初始 slow 状态（?slow 或 ?slow=1）
+  if (slow) btnSlow.setAttribute('aria-pressed', 'true');
+
+  start();
+})();
+</script>
+</body>
+</html>

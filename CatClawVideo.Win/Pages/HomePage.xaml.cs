@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
@@ -6,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Windows.System;
 
 namespace CatClawVideo.Win.Pages;
@@ -30,9 +32,46 @@ public sealed partial class HomePage : Page
     /// <summary>筛选 chip 的载荷：属于哪一组 + 选中值（空串 = 该组「全部」）。</summary>
     private sealed record FilterSelection(string Key, string Value);
 
+    // ── 「等待片库」进度条 / 等待动画状态 ─────────────────────────────────
+    private bool _waiting;
+    private bool _waitFinishing;      // 已拿到结果，正在收尾到 100%（这段时间由收尾动画驱动，定时器让位）
+    private long _waitStartTicks;
+    private long _waitStageStartTicks;
+    private HomeLoadStage _waitStage = HomeLoadStage.Config;
+    private double _waitPct;          // 当前显示总进度 0..100（单调不回退）
+    private double _waitStageBase;    // 本阶段起点（接上一阶段显示值，避免跳变）
+    private double _waitStageCeil;    // 本阶段上限
+    private DispatcherTimer? _waitTimer;
+    private Ellipse[] _waitStepRings = Array.Empty<Ellipse>();
+    private FontIcon[] _waitStepChecks = Array.Empty<FontIcon>();
+    private TextBlock[] _waitStepLabels = Array.Empty<TextBlock>();
+    private Rectangle[] _waitStepSeps = Array.Empty<Rectangle>();
+
+    /// <summary>等待阶段 → 主/侧文案。索引 = HomeLoadStage。</summary>
+    private static readonly string[] WaitStageLabels =
+    {
+        "正在读取订阅配置",
+        "正在唤醒放映机",
+        "正在连接订阅源",
+        "正在拉取片库列表",
+    };
+
+    /// <summary>等待阶段 → 进度区间（8% / 58% / 82% 的刻度就是这三处分界）。</summary>
+    private static readonly double[] WaitStageFrom = { 0, 8, 58, 82 };
+    private static readonly double[] WaitStageTo = { 8, 58, 82, 100 };
+
+    /// <summary>阶段内进度缓动的时间常数（毫秒）：1 - exp(-t/τ)，只逼近不上限，阶段推进才翻篇。</summary>
+    private static readonly double[] WaitStageTauMs = { 400, 6000, 2000, 1500 };
+
     public HomePage()
     {
         InitializeComponent();
+        _waitStepRings = new[] { HeroStepRing1, HeroStepRing2, HeroStepRing3, HeroStepRing4 };
+        _waitStepChecks = new[] { HeroStepCheck1, HeroStepCheck2, HeroStepCheck3, HeroStepCheck4 };
+        _waitStepLabels = new[] { HeroStepText1, HeroStepText2, HeroStepText3, HeroStepText4 };
+        _waitStepSeps = new[] { HeroStepSep1, HeroStepSep2, HeroStepSep3 };
+        _waitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        _waitTimer.Tick += WaitTimer_Tick;
         Loaded += HomePage_Loaded;
         PageScroll.ViewChanged += PageScroll_ViewChanged;
     }
@@ -103,15 +142,18 @@ public sealed partial class HomePage : Page
 
     private async Task LoadRealAsync()
     {
+        EnterWaitingState();
         try
         {
             SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
-            var result = await RealCatalogService.LoadHomeAsync();
+            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage);
+            await CompleteWaitingStateAsync(result.Films.Count);
             ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
         }
         catch (Exception ex)
         {
+            ExitWaitingState();
             var noSource = ex.Message.Contains("还没有片源", StringComparison.Ordinal);
             SourcePillName.Text = noSource ? "还没有片源" : "订阅源连接失败";
             SourcePillCount.Text = "0 部";
@@ -125,6 +167,329 @@ public sealed partial class HomePage : Page
         finally
         {
             _realLoading = false;
+        }
+    }
+
+    // ── 「等待片库」进度条 / 等待动画 ─────────────────────────────────────
+
+    /// <summary>RealCatalogService 的加载阶段回调（在线程池上触发）→ 切回 UI 线程。</summary>
+    private void OnHomeStage(HomeLoadStage stage)
+    {
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            ApplyWaitStage(stage);
+        }
+        else
+        {
+            DispatcherQueue.TryEnqueue(() => ApplyWaitStage(stage));
+        }
+    }
+
+    /// <summary>进入「等待片库」态：隐藏正常 hero 元信息，显示进度条 / 片盘占位 / 骨架卡并启动动画。</summary>
+    private void EnterWaitingState()
+    {
+        if (_waiting)
+        {
+            return;
+        }
+        _waiting = true;
+        _waitFinishing = false;
+        _waitPct = 0;
+        _waitStartTicks = Stopwatch.GetTimestamp();
+        _waitStageStartTicks = _waitStartTicks;
+        _waitStage = HomeLoadStage.Config;
+        _waitStageBase = 0;
+        _waitStageCeil = WaitStageTo[0];
+
+        ClearHero();
+        HeroTypingDots.Visibility = Visibility.Visible;
+        HeroPosterSkeleton.Visibility = Visibility.Visible;
+        HeroLoadingPanel.Visibility = Visibility.Visible;
+        HeroBeam.Visibility = Visibility.Visible;
+        HeroMetaRow.Visibility = Visibility.Collapsed;
+        HeroQuote.Visibility = Visibility.Collapsed;
+        SideStateDot.Visibility = Visibility.Visible;
+        SideMiniTrack.Visibility = Visibility.Visible;
+        SideWaitHint.Visibility = Visibility.Visible;
+        SideWaitHint.Text = "冷启动 · 首次会比较慢";
+        HomeSkeleton.Visibility = Visibility.Visible;
+        HomeEmpty.Visibility = Visibility.Collapsed;
+        HomeLoadMore.Visibility = Visibility.Collapsed;
+
+        ApplyWaitStage(HomeLoadStage.Config);
+        ApplyWaitProgress(0);
+        HeroElapsedText.Text = "已等待 0.0 秒";
+        HeroWaitHint.Text = "首次冷启动通常需要 10–20 秒";
+
+        StartWaitAnimations();
+        _waitTimer?.Start();
+    }
+
+    /// <summary>退出「等待片库」态：停表停动画，恢复 hero 的正常元素（内容由 ApplyResult / ClearHero 接管）。</summary>
+    private void ExitWaitingState()
+    {
+        if (!_waiting)
+        {
+            return;
+        }
+        _waiting = false;
+        _waitFinishing = false;
+        _waitTimer?.Stop();
+        StopWaitAnimations();
+
+        HeroLoadingPanel.Visibility = Visibility.Collapsed;
+        HeroTypingDots.Visibility = Visibility.Collapsed;
+        HeroPosterSkeleton.Visibility = Visibility.Collapsed;
+        HeroBeam.Visibility = Visibility.Collapsed;
+        HeroMetaRow.Visibility = Visibility.Visible;
+        HeroQuote.Visibility = Visibility.Visible;
+        SideStateDot.Visibility = Visibility.Collapsed;
+        SideMiniTrack.Visibility = Visibility.Collapsed;
+        SideWaitHint.Visibility = Visibility.Collapsed;
+        HomeSkeleton.Visibility = Visibility.Collapsed;
+        HomeEmpty.Visibility = CatalogStore.Films.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // 动画 Stop 之后把静态值写回默认，避免下一轮从奇怪的状态开始。
+        HeroDot1.Opacity = 0.25;
+        HeroDot2.Opacity = 0.25;
+        HeroDot3.Opacity = 0.25;
+        HeroPulseHalo.Opacity = 0;
+        SideStateDot.Opacity = 1;
+        HomeSkeleton.Opacity = 1;
+        HeroPctNum.Text = "0";
+    }
+
+    private void ApplyWaitStage(HomeLoadStage stage)
+    {
+        if (!_waiting)
+        {
+            return;
+        }
+        var idx = Math.Clamp((int)stage, 0, WaitStageLabels.Length - 1);
+        _waitStage = stage;
+        _waitStageStartTicks = Stopwatch.GetTimestamp();
+        _waitStageBase = Math.Max(_waitPct, WaitStageFrom[idx]);
+        _waitStageCeil = WaitStageTo[idx];
+
+        HeroStageText.Text = WaitStageLabels[idx];
+        SideQuoteText.Text = WaitStageLabels[idx];
+        SideWaitHint.Text = idx switch
+        {
+            0 => "读取本地配置…",
+            1 => "冷启动 · 首次会比较慢",
+            2 => "等待站点响应…",
+            _ => "整理影片与线路…",
+        };
+
+        for (var i = 0; i < _waitStepRings.Length; i++)
+        {
+            SetWaitStep(i, i < idx ? 2 : i == idx ? 1 : 0);
+        }
+        var sepPassed = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x70, 0xE7, 0xA2, 0x3E));
+        var sepPending = (Brush)Application.Current.Resources["LineBrush"];
+        for (var i = 0; i < _waitStepSeps.Length; i++)
+        {
+            _waitStepSeps[i].Fill = i < idx ? sepPassed : sepPending;
+        }
+    }
+
+    /// <summary>0 = 待办，1 = 当前，2 = 已完成。</summary>
+    private void SetWaitStep(int i, int state)
+    {
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var accentSoft = (Brush)Application.Current.Resources["AccentSoftBrush"];
+        var line = (Brush)Application.Current.Resources["LineStrongBrush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var faint = (Brush)Application.Current.Resources["FaintBrush"];
+        var paper2 = (Brush)Application.Current.Resources["Paper2Brush"];
+        var ring = _waitStepRings[i];
+        var check = _waitStepChecks[i];
+        var label = _waitStepLabels[i];
+        switch (state)
+        {
+            case 1:
+                ring.Stroke = accent;
+                ring.Fill = accentSoft;
+                check.Visibility = Visibility.Collapsed;
+                label.Foreground = paper2;
+                break;
+            case 2:
+                ring.Stroke = accent;
+                ring.Fill = accent;
+                check.Visibility = Visibility.Visible;
+                label.Foreground = muted;
+                break;
+            default:
+                ring.Stroke = line;
+                ring.Fill = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                check.Visibility = Visibility.Collapsed;
+                label.Foreground = faint;
+                break;
+        }
+    }
+
+    private void WaitTimer_Tick(object? sender, object e)
+    {
+        if (!_waiting || _waitFinishing)
+        {
+            return;
+        }
+        var now = Stopwatch.GetTimestamp();
+        var totalMs = (now - _waitStartTicks) * 1000.0 / Stopwatch.Frequency;
+        var stageMs = (now - _waitStageStartTicks) * 1000.0 / Stopwatch.Frequency;
+
+        var idx = Math.Clamp((int)_waitStage, 0, WaitStageLabels.Length - 1);
+        var frac = 1 - Math.Exp(-stageMs / WaitStageTauMs[idx]);
+        var target = _waitStageBase + (_waitStageCeil - _waitStageBase) * frac;
+        ApplyWaitProgress(Math.Max(_waitPct, Math.Min(99.4, target)));
+
+        HeroElapsedText.Text = $"已等待 {totalMs / 1000.0:0.0} 秒";
+        if (totalMs >= 12000)
+        {
+            HeroWaitHint.Text = idx >= 2
+                ? "订阅源响应较慢，仍在等待…"
+                : "首次冷启动可能会久一点，请稍候…";
+        }
+    }
+
+    /// <summary>
+    /// 加载真正返回后「收尾」：把剩余阶段走完、进度推到 100%、停一下「片库已就绪」再切内容。
+    /// <para>真实链路里 Connect / Fetch 常常只有几十毫秒（海报已缓存时），不补这一段的话，
+    /// 用户会看到进度停在引擎段就直接出片 —— 体感上就是「还没到 100 就启动了」。</para>
+    /// </summary>
+    private async Task CompleteWaitingStateAsync(int filmCount)
+    {
+        if (!_waiting)
+        {
+            return;
+        }
+        _waitFinishing = true;
+        _waitTimer?.Stop();
+        try
+        {
+            var idx = Math.Clamp((int)_waitStage, 0, WaitStageLabels.Length - 1);
+            for (var i = idx + 1; i < WaitStageLabels.Length; i++)
+            {
+                ApplyWaitStage((HomeLoadStage)i);
+                await AnimateWaitToAsync(WaitStageTo[i], i == WaitStageLabels.Length - 1 ? 260 : 180);
+            }
+            if (idx == WaitStageLabels.Length - 1)
+            {
+                await AnimateWaitToAsync(100, 260);
+            }
+
+            ApplyWaitReady(filmCount);
+            await Task.Delay(480);
+        }
+        catch
+        {
+            // 收尾动画出问题也要照常进内容。
+        }
+        finally
+        {
+            _waitFinishing = false;
+            ExitWaitingState();
+        }
+    }
+
+    /// <summary>把进度从当前值平滑推到目标值（easeOutCubic，约 60fps）。</summary>
+    private async Task AnimateWaitToAsync(double target, int durationMs)
+    {
+        var from = _waitPct;
+        if (Math.Abs(target - from) < 0.01)
+        {
+            ApplyWaitProgress(target);
+            return;
+        }
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            var k = Math.Clamp(sw.ElapsedMilliseconds / (double)durationMs, 0, 1);
+            var eased = 1 - Math.Pow(1 - k, 3);
+            ApplyWaitProgress(from + (target - from) * eased);
+            if (k >= 1)
+            {
+                break;
+            }
+            await Task.Delay(16);
+        }
+        ApplyWaitProgress(target);
+    }
+
+    /// <summary>100% 就绪态：四步全勾 + 「片库已就绪」。</summary>
+    private void ApplyWaitReady(int filmCount)
+    {
+        var elapsed = (Stopwatch.GetTimestamp() - _waitStartTicks) * 1000.0 / Stopwatch.Frequency / 1000.0;
+        HeroStageText.Text = "片库已就绪";
+        SideQuoteText.Text = "今晚的放映单已备好";
+        SideWaitHint.Text = $"共 {filmCount} 部 · 可以开始放映了";
+        HeroElapsedText.Text = $"共 {filmCount} 部";
+        HeroWaitHint.Text = $"用时 {elapsed:0.0} 秒";
+        HeroTitle.Text = "片库已就绪";
+        HeroTypingDots.Visibility = Visibility.Collapsed;
+
+        for (var i = 0; i < _waitStepRings.Length; i++)
+        {
+            SetWaitStep(i, 2);
+        }
+        var sepPassed = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x70, 0xE7, 0xA2, 0x3E));
+        foreach (var sep in _waitStepSeps)
+        {
+            sep.Fill = sepPassed;
+        }
+        ApplyWaitProgress(100);
+    }
+
+    private void ApplyWaitProgress(double pct)
+    {
+        _waitPct = Math.Clamp(pct, 0, 100);
+        var trackW = HeroProgressTrack.ActualWidth;
+        if (trackW > 0)
+        {
+            var fillW = trackW * _waitPct / 100.0;
+            HeroProgressFill.Width = fillW;
+            HeroProgressDotTranslate.X = fillW - 4.5;
+        }
+        var sideW = SideMiniTrack.ActualWidth;
+        if (sideW > 0)
+        {
+            SideMiniFill.Width = sideW * _waitPct / 100.0;
+        }
+        HeroPctNum.Text = ((int)Math.Round(_waitPct)).ToString();
+    }
+
+    private void HeroProgressTrack_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyWaitProgress(_waitPct);
+    }
+
+    /// <summary>
+    /// 启动等待动画。
+    /// 说明：这里不按 UISettings.AnimationsEnabled 关闭 —— 不少机器（远程桌面 / 最佳性能）这项是关的，
+    /// 按系统设置走会让整个「等待片库」一点动效都看不到。动效只覆盖等待这一小段时间，且只动
+    /// opacity / transform，不影响加载逻辑；要遵循系统设置的话，在这里加一行判断即可。
+    /// </summary>
+    private void StartWaitAnimations()
+    {
+        try
+        {
+            WaitingLoopStoryboard.Begin();
+        }
+        catch
+        {
+            // 动效失败不该影响加载本身。
+        }
+    }
+
+    private void StopWaitAnimations()
+    {
+        try
+        {
+            WaitingLoopStoryboard.Stop();
+        }
+        catch
+        {
+            // ignore
         }
     }
 
@@ -245,7 +610,8 @@ public sealed partial class HomePage : Page
             .ToList();
         PosterRepeater.ItemsSource = films;
         HomeCount.Text = $"{films.Count} 部";
-        HomeEmpty.Visibility = films.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 等待片库时用骨架卡占位，别把「这个分类暂时没有片子」的空态提前亮出来。
+        HomeEmpty.Visibility = films.Count == 0 && !_waiting ? Visibility.Visible : Visibility.Collapsed;
         if (films.Count == 0)
         {
             SourcePillName.Text = string.IsNullOrWhiteSpace(CatalogStore.SiteName)
@@ -955,4 +1321,3 @@ public sealed partial class HomePage : Page
         return null;
     }
 }
-

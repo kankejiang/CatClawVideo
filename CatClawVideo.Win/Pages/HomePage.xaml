@@ -4,6 +4,45 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="{StaticResource BgBrush}">
 
+    <Page.Resources>
+        <!-- 「等待片库」循环动画：只动 opacity / transform，走合成动画，不触发布局。 -->
+        <Storyboard x:Name="WaitingLoopStoryboard">
+            <!-- 标题后的三个呼吸圆点（错峰） -->
+            <DoubleAnimation Storyboard.TargetName="HeroDot1" Storyboard.TargetProperty="Opacity"
+                             From="0.2" To="1" Duration="0:0:0.55" AutoReverse="True" RepeatBehavior="Forever" />
+            <DoubleAnimation Storyboard.TargetName="HeroDot2" Storyboard.TargetProperty="Opacity"
+                             From="0.2" To="1" Duration="0:0:0.55" AutoReverse="True" RepeatBehavior="Forever"
+                             BeginTime="0:0:0.16" />
+            <DoubleAnimation Storyboard.TargetName="HeroDot3" Storyboard.TargetProperty="Opacity"
+                             From="0.2" To="1" Duration="0:0:0.55" AutoReverse="True" RepeatBehavior="Forever"
+                             BeginTime="0:0:0.32" />
+            <!-- 状态点 ripple -->
+            <DoubleAnimation Storyboard.TargetName="HeroPulseHalo" Storyboard.TargetProperty="Opacity"
+                             From="0.55" To="0" Duration="0:0:1.4" RepeatBehavior="Forever" />
+            <DoubleAnimation Storyboard.TargetName="HeroPulseHaloScale" Storyboard.TargetProperty="ScaleX"
+                             From="0.35" To="2.2" Duration="0:0:1.4" RepeatBehavior="Forever" />
+            <DoubleAnimation Storyboard.TargetName="HeroPulseHaloScale" Storyboard.TargetProperty="ScaleY"
+                             From="0.35" To="2.2" Duration="0:0:1.4" RepeatBehavior="Forever" />
+            <!-- 片盘旋转 / 虚线外环反着转 -->
+            <DoubleAnimation Storyboard.TargetName="HeroReelRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:0:9" RepeatBehavior="Forever" />
+            <DoubleAnimation Storyboard.TargetName="HeroReelRingRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:0:16" RepeatBehavior="Forever" />
+            <!-- 海报槽斜向流光 -->
+            <DoubleAnimation Storyboard.TargetName="HeroPosterShimmerTranslate" Storyboard.TargetProperty="X"
+                             From="-80" To="210" Duration="0:0:2.8" RepeatBehavior="Forever" />
+            <!-- 放映机光束扫过主视觉 -->
+            <DoubleAnimation Storyboard.TargetName="HeroBeamTransform" Storyboard.TargetProperty="TranslateX"
+                             From="-380" To="1500" Duration="0:0:6.5" RepeatBehavior="Forever" />
+            <!-- 放映单状态点呼吸 -->
+            <DoubleAnimation Storyboard.TargetName="SideStateDot" Storyboard.TargetProperty="Opacity"
+                             From="0.35" To="1" Duration="0:0:0.8" AutoReverse="True" RepeatBehavior="Forever" />
+            <!-- 骨架卡呼吸 -->
+            <DoubleAnimation Storyboard.TargetName="HomeSkeleton" Storyboard.TargetProperty="Opacity"
+                             From="1" To="0.55" Duration="0:0:0.9" AutoReverse="True" RepeatBehavior="Forever" />
+        </Storyboard>
+    </Page.Resources>
+
     <Grid>
         <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
@@ -65,6 +104,22 @@
                         <Image x:Name="HeroImage" Stretch="UniformToFill" Opacity="0.45" />
                         <Border Background="{StaticResource HeroScrimBrush}" />
                         <Border Background="{StaticResource HeroBottomScrimBrush}" />
+                        <!-- 等待片库：一道很淡的放映机光束斜着扫过（等待态显示） -->
+                        <Border x:Name="HeroBeam" Width="260" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                IsHitTestVisible="False" Visibility="Collapsed">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                    <GradientStop Color="#00E7A23E" Offset="0" />
+                                    <GradientStop Color="#12E7A23E" Offset="0.45" />
+                                    <GradientStop Color="#08EFE6D6" Offset="0.58" />
+                                    <GradientStop Color="#00E7A23E" Offset="1" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <Border.RenderTransform>
+                                <CompositeTransform x:Name="HeroBeamTransform" Rotation="-14" TranslateX="-380"
+                                                    CenterX="130" CenterY="210" />
+                            </Border.RenderTransform>
+                        </Border>
 
                         <!-- 规格徽章：只在订阅源真的给了备注时显示，不再假装每部都是 4K HDR -->
                         <StackPanel Orientation="Horizontal" Spacing="8"
@@ -88,7 +143,83 @@
                             <Border Grid.Column="0" Width="142" Height="213" CornerRadius="3"
                                     Background="{StaticResource Surface2Brush}"
                                     BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
-                                <Image x:Name="HeroPoster" Stretch="UniformToFill" />
+                                <Grid>
+                                    <Image x:Name="HeroPoster" Stretch="UniformToFill" />
+                                    <!-- 等待片库：海报槽占位（胶片齿孔 + 旋转片盘 + 流光），等待态显示 -->
+                                    <Grid x:Name="HeroPosterSkeleton" Visibility="Collapsed" Background="#FF1C1713">
+                                        <Grid.Clip>
+                                            <RectangleGeometry Rect="0,0,142,213" />
+                                        </Grid.Clip>
+                                        <!-- 上下胶片齿孔 -->
+                                        <Border VerticalAlignment="Top" Height="12" Background="#FF0C0A08" />
+                                        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center"
+                                                    VerticalAlignment="Top" Margin="0,4,0,0">
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                        </StackPanel>
+                                        <Border VerticalAlignment="Bottom" Height="12" Background="#FF0C0A08" />
+                                        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center"
+                                                    VerticalAlignment="Bottom" Margin="0,0,0,4">
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                            <Rectangle Width="7" Height="4" RadiusX="2" RadiusY="2" Fill="#FF2D261D" />
+                                        </StackPanel>
+                                        <!-- 旋转片盘 -->
+                                        <Canvas Width="60" Height="60" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                RenderTransformOrigin="0.5,0.5">
+                                            <Canvas.RenderTransform>
+                                                <RotateTransform x:Name="HeroReelRotate" />
+                                            </Canvas.RenderTransform>
+                                            <Ellipse Canvas.Left="6.6" Canvas.Top="6.6" Width="46.8" Height="46.8"
+                                                     Stroke="#FF9C8F7C" StrokeThickness="1.4" />
+                                            <Ellipse Canvas.Left="25.9" Canvas.Top="25.9" Width="8.2" Height="8.2"
+                                                     Fill="#FF9C8F7C" />
+                                            <Ellipse Canvas.Left="25.3" Canvas.Top="10.3" Width="9.4" Height="9.4"
+                                                     Fill="#FF9C8F7C" />
+                                            <Ellipse Canvas.Left="39.55" Canvas.Top="20.7" Width="9.4" Height="9.4"
+                                                     Fill="#FF9C8F7C" />
+                                            <Ellipse Canvas.Left="34.1" Canvas.Top="37.4" Width="9.4" Height="9.4"
+                                                     Fill="#FF9C8F7C" />
+                                            <Ellipse Canvas.Left="16.5" Canvas.Top="37.4" Width="9.4" Height="9.4"
+                                                     Fill="#FF9C8F7C" />
+                                            <Ellipse Canvas.Left="11.05" Canvas.Top="20.7" Width="9.4" Height="9.4"
+                                                     Fill="#FF9C8F7C" />
+                                        </Canvas>
+                                        <Ellipse Width="74" Height="74" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 Stroke="#2AF0E9DC" StrokeThickness="1" StrokeDashArray="2 3"
+                                                 RenderTransformOrigin="0.5,0.5">
+                                            <Ellipse.RenderTransform>
+                                                <RotateTransform x:Name="HeroReelRingRotate" />
+                                            </Ellipse.RenderTransform>
+                                        </Ellipse>
+                                        <TextBlock Text="LOADING" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                                   Margin="0,0,0,21" FontFamily="{StaticResource MonoFont}" FontSize="8"
+                                                   CharacterSpacing="220" Foreground="{StaticResource FaintBrush}" />
+                                        <!-- 斜向流光 -->
+                                        <Rectangle Width="70" Height="213" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                                   IsHitTestVisible="False">
+                                            <Rectangle.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                    <GradientStop Color="#00EFE6D6" Offset="0" />
+                                                    <GradientStop Color="#1CEFE6D6" Offset="0.5" />
+                                                    <GradientStop Color="#00EFE6D6" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Rectangle.Fill>
+                                            <Rectangle.RenderTransform>
+                                                <TranslateTransform x:Name="HeroPosterShimmerTranslate" X="-80" />
+                                            </Rectangle.RenderTransform>
+                                        </Rectangle>
+                                    </Grid>
+                                </Grid>
                             </Border>
 
                             <StackPanel Grid.Column="1" Margin="28,0,0,0"
@@ -101,14 +232,156 @@
                                     <TextBlock x:Name="HeroNo" Text="" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
                                                CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" />
                                 </StackPanel>
-                                <TextBlock x:Name="HeroTitle" Text="等待片库" FontFamily="{StaticResource SerifFont}"
-                                           FontSize="50" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
-                                           LineHeight="52" Margin="0,12,0,0" TextTrimming="CharacterEllipsis"
-                                           TextWrapping="NoWrap" />
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="HeroTitle" Grid.Column="0" Text="等待片库"
+                                               FontFamily="{StaticResource SerifFont}"
+                                               FontSize="50" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                               LineHeight="52" MaxWidth="600" TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" />
+                                    <!-- 等待片库：三个呼吸圆点（等待态显示） -->
+                                    <StackPanel x:Name="HeroTypingDots" Grid.Column="1" Orientation="Horizontal" Spacing="5"
+                                                VerticalAlignment="Bottom" Margin="10,0,0,11" Visibility="Collapsed">
+                                        <Ellipse x:Name="HeroDot1" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
+                                        <Ellipse x:Name="HeroDot2" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
+                                        <Ellipse x:Name="HeroDot3" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
+                                    </StackPanel>
+                                </Grid>
                                 <TextBlock x:Name="HeroEn" Text="LIBRARY" FontFamily="{StaticResource SerifFont}"
                                            FontSize="10" CharacterSpacing="240" Foreground="{StaticResource MutedBrush}"
                                            Margin="0,8,0,0" />
-                                <StackPanel Orientation="Horizontal" Spacing="9" Margin="0,13,0,0">
+                                <!-- 等待片库：四段式进度（读取配置 → 唤醒放映机 → 连接订阅源 → 拉取片库） -->
+                                <StackPanel x:Name="HeroLoadingPanel" Margin="0,20,0,0" Visibility="Collapsed">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                            <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                                <Ellipse x:Name="HeroPulseHalo" Width="14" Height="14"
+                                                         Fill="{StaticResource AccentBrush}" Opacity="0"
+                                                         RenderTransformOrigin="0.5,0.5">
+                                                    <Ellipse.RenderTransform>
+                                                        <ScaleTransform x:Name="HeroPulseHaloScale" ScaleX="0.4" ScaleY="0.4" />
+                                                    </Ellipse.RenderTransform>
+                                                </Ellipse>
+                                                <Ellipse x:Name="HeroPulseDot" Width="6" Height="6"
+                                                         Fill="{StaticResource AccentBrush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <TextBlock x:Name="HeroStageText" Text="正在读取订阅配置" FontSize="12.5"
+                                                       Foreground="{StaticResource Paper2Brush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
+                                            <TextBlock x:Name="HeroPctNum" Text="0" FontFamily="{StaticResource MonoFont}"
+                                                       FontSize="21" Foreground="{StaticResource PaperBrush}" />
+                                            <TextBlock Text="%" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                                       Foreground="{StaticResource MutedBrush}" VerticalAlignment="Bottom"
+                                                       Margin="2,0,0,3" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Grid x:Name="HeroProgressTrack" Height="14" Margin="0,8,0,0"
+                                          SizeChanged="HeroProgressTrack_SizeChanged">
+                                        <Border Height="4" VerticalAlignment="Center" Background="#1AF0E9DC" CornerRadius="2" />
+                                        <!-- 阶段刻度：8% / 58% / 82% -->
+                                        <Grid Height="10" VerticalAlignment="Center" IsHitTestVisible="False">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="8*" />
+                                                <ColumnDefinition Width="50*" />
+                                                <ColumnDefinition Width="24*" />
+                                                <ColumnDefinition Width="18*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Rectangle Grid.Column="0" Width="1" Height="10" Fill="#26F0E9DC" HorizontalAlignment="Left" />
+                                            <Rectangle Grid.Column="1" Width="1" Height="10" Fill="#26F0E9DC" HorizontalAlignment="Left" />
+                                            <Rectangle Grid.Column="2" Width="1" Height="10" Fill="#26F0E9DC" HorizontalAlignment="Left" />
+                                        </Grid>
+                                        <Border x:Name="HeroProgressFill" Height="4" HorizontalAlignment="Left"
+                                                VerticalAlignment="Center" CornerRadius="2" Width="0">
+                                            <Border.Background>
+                                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                                    <GradientStop Color="#B87A22" Offset="0" />
+                                                    <GradientStop Color="#E7A23E" Offset="0.55" />
+                                                    <GradientStop Color="#F6C97F" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Border.Background>
+                                        </Border>
+                                        <Ellipse x:Name="HeroProgressDot" Width="9" Height="9" Fill="#FFF2D4"
+                                                 HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Ellipse.RenderTransform>
+                                                <TranslateTransform x:Name="HeroProgressDotTranslate" X="0" />
+                                            </Ellipse.RenderTransform>
+                                        </Ellipse>
+                                    </Grid>
+
+                                    <Grid Margin="0,12,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid Width="12" Height="12">
+                                                <Ellipse x:Name="HeroStepRing1" Width="12" Height="12" Stroke="#33F0E9DC" StrokeThickness="1" />
+                                                <FontIcon x:Name="HeroStepCheck1" FontFamily="{StaticResource IconFont}" Glyph="&#xE73E;"
+                                                          FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
+                                            </Grid>
+                                            <TextBlock x:Name="HeroStepText1" Text="配置" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Rectangle x:Name="HeroStepSep1" Grid.Column="1" Height="1" Fill="{StaticResource LineBrush}"
+                                                   Margin="10,0" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid Width="12" Height="12">
+                                                <Ellipse x:Name="HeroStepRing2" Width="12" Height="12" Stroke="#33F0E9DC" StrokeThickness="1" />
+                                                <FontIcon x:Name="HeroStepCheck2" FontFamily="{StaticResource IconFont}" Glyph="&#xE73E;"
+                                                          FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
+                                            </Grid>
+                                            <TextBlock x:Name="HeroStepText2" Text="引擎" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Rectangle x:Name="HeroStepSep2" Grid.Column="3" Height="1" Fill="{StaticResource LineBrush}"
+                                                   Margin="10,0" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid Width="12" Height="12">
+                                                <Ellipse x:Name="HeroStepRing3" Width="12" Height="12" Stroke="#33F0E9DC" StrokeThickness="1" />
+                                                <FontIcon x:Name="HeroStepCheck3" FontFamily="{StaticResource IconFont}" Glyph="&#xE73E;"
+                                                          FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
+                                            </Grid>
+                                            <TextBlock x:Name="HeroStepText3" Text="连接" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Rectangle x:Name="HeroStepSep3" Grid.Column="5" Height="1" Fill="{StaticResource LineBrush}"
+                                                   Margin="10,0" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid Width="12" Height="12">
+                                                <Ellipse x:Name="HeroStepRing4" Width="12" Height="12" Stroke="#33F0E9DC" StrokeThickness="1" />
+                                                <FontIcon x:Name="HeroStepCheck4" FontFamily="{StaticResource IconFont}" Glyph="&#xE73E;"
+                                                          FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
+                                            </Grid>
+                                            <TextBlock x:Name="HeroStepText4" Text="片库" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,11,0,0">
+                                        <TextBlock x:Name="HeroElapsedText" Text="已等待 0.0 秒" FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="9" Foreground="{StaticResource FaintBrush}" />
+                                        <TextBlock Text="·" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                   Foreground="{StaticResource FaintBrush}" Opacity="0.45" />
+                                        <TextBlock x:Name="HeroWaitHint" Text="首次冷启动通常需要 10–20 秒" FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="9" Foreground="{StaticResource FaintBrush}" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel x:Name="HeroMetaRow" Orientation="Horizontal" Spacing="9" Margin="0,13,0,0">
                                     <TextBlock x:Name="HeroYear" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
                                     <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
                                     <TextBlock x:Name="HeroGenres" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
@@ -192,10 +465,25 @@
                         </Border>
                         <Border x:Name="SideQuoteBlock" Grid.Row="3" Margin="0,16,0,0" Padding="14,0,0,0"
                                 BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,0,0,0">
-                            <TextBlock x:Name="SideQuoteText" Text="等待订阅源返回影片信息。"
-                                       FontFamily="{StaticResource SerifFont}" FontSize="14.5"
-                                       Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
-                                       MaxLines="4" TextTrimming="CharacterEllipsis" />
+                            <StackPanel Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Ellipse x:Name="SideStateDot" Width="5" Height="5" Fill="{StaticResource AccentBrush}"
+                                             VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <TextBlock x:Name="SideQuoteText" Text="等待订阅源返回影片信息。"
+                                               FontFamily="{StaticResource SerifFont}" FontSize="14.5"
+                                               Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
+                                               MaxLines="4" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <!-- 等待片库：放映单小进度线（等待态显示） -->
+                                <Grid x:Name="SideMiniTrack" Height="2" Visibility="Collapsed">
+                                    <Border Background="#14F0E9DC" CornerRadius="1" />
+                                    <Border x:Name="SideMiniFill" HorizontalAlignment="Left" Width="0" CornerRadius="1"
+                                            Background="{StaticResource AccentBrush}" />
+                                </Grid>
+                                <TextBlock x:Name="SideWaitHint" Text="" Visibility="Collapsed"
+                                           FontFamily="{StaticResource MonoFont}" FontSize="8.5"
+                                           Foreground="{StaticResource FaintBrush}" />
+                            </StackPanel>
                         </Border>
                         <StackPanel Grid.Row="4" Margin="0,18,0,0">
                             <Grid Margin="0,0,0,10">
@@ -304,6 +592,42 @@
                 </ItemsRepeater.ItemTemplate>
             </ItemsRepeater>
 
+            <!-- 等待片库：片库索引骨架卡（等待态显示） -->
+            <Grid x:Name="HomeSkeleton" ColumnSpacing="16" Margin="0,22,0,0" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Spacing="11">
+                    <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                    <Border Height="19" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                    <Border Height="10" Width="86" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="11">
+                    <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                    <Border Height="19" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                    <Border Height="10" Width="86" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="11">
+                    <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                    <Border Height="19" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                    <Border Height="10" Width="86" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="3" Spacing="11">
+                    <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                    <Border Height="19" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                    <Border Height="10" Width="86" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="4" Spacing="11">
+                    <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                    <Border Height="19" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                    <Border Height="10" Width="86" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Surface2Brush}" />
+                </StackPanel>
+            </Grid>
+
             <!-- 分页：滚到底自动加载下一页（pagecount 截止） -->
             <StackPanel x:Name="HomeLoadMore" Orientation="Horizontal" Spacing="10"
                         HorizontalAlignment="Center" Margin="0,26,0,0" Visibility="Collapsed">
@@ -361,6 +685,3 @@
         </Grid>
     </Grid>
 </Page>
-
-
-
