@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -92,7 +93,14 @@ public static class LiveService
         {
             Groups = groups,
             Source = fromSubscription ? $"{address}（来自订阅 lives）" : address,
+            EpgUrl = ReadTvgUrl(text),
         };
+        // M3U 头里自带 x-tvg-url（如 112114 的 xml.gz）而用户又没手动填过节目单地址：直接拿来用。
+        if (result.EpgUrl.Length > 0 && string.IsNullOrWhiteSpace(prefs.LiveEpgUrl))
+        {
+            prefs.LiveEpgUrl = result.EpgUrl;
+            AppPrefs.Save();
+        }
         if (fromSubscription && string.IsNullOrEmpty(prefs.LiveApiUrl))
         {
             prefs.LiveApiUrl = address;
@@ -169,12 +177,31 @@ public static class LiveService
             using var response = await Http.GetAsync(value, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            // XMLTV 常见 .xml.gz：HTTP 不一定带 Content-Encoding，自己看 gzip 魔数解压
+            if (bytes.Length > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B)
+            {
+                using var gz = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+                using var reader = new StreamReader(gz, Encoding.UTF8);
+                return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            }
             // 直播源常见 GBK（尤其大陆的 txt 列表）
             var encoding = DetectEncoding(bytes, response.Content.Headers.ContentType?.CharSet);
             return encoding.GetString(bytes);
         }
         // 直接粘贴的内容（多行 TXT / M3U）
         return value;
+    }
+
+    /// <summary>M3U 头里的 x-tvg-url（EPG 地址）。TXT 源没有这个。</summary>
+    private static string ReadTvgUrl(string text)
+    {
+        if (!text.TrimStart().StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+        {
+            return "";
+        }
+        var head = text.Length > 4096 ? text[..4096] : text;
+        var match = Regex.Match(head, "x-tvg-url\\s*=\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups[1].Value.Trim() : "";
     }
 
     private static Encoding DetectEncoding(byte[] bytes, string? charset)
@@ -425,7 +452,30 @@ public static class LiveService
         {
             return programs;
         }
+        // 先精确匹配（epgId 相同 / 规范化后的频道名相同）。以前只用 contains 匹配，
+        // 「湖南卫视」会把「湖南卫视国际」的节目也并进来（同一个节目出现两行「直播中」）。
+        var exact = programs.Where(p => MatchChannelExact(p, channelName, epgId)).ToList();
+        if (exact.Count > 0)
+        {
+            return exact;
+        }
         return programs.Where(p => MatchChannel(p, channelName, epgId)).ToList();
+    }
+
+    private static bool MatchChannelExact(LiveProgram program, string channelName, string epgId)
+    {
+        var parts = program.Title.Split('\u0001', 2);
+        if (parts.Length != 2)
+        {
+            return false;
+        }
+        var channel = parts[0];
+        if (!string.IsNullOrWhiteSpace(epgId) &&
+            channel.Equals(epgId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return Normalize(channel) == Normalize(channelName);
     }
 
     private static bool MatchChannel(LiveProgram program, string channelName, string epgId)

@@ -3,6 +3,7 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
@@ -76,11 +77,24 @@ public sealed partial class PlayerPage : Page
     private int _switchAttempts;
     private bool _autoNextPending;
 
+    // ── 直播叠加层（对齐 Android 横屏）────────────────────────────────
+    private List<LiveChannel> _liveChannels = new();
+    private int _liveIndex;
+    private List<LiveProgram> _livePrograms = new();
+    private bool _liveEpgLoading;
+    private bool _liveNoFrame;          // 20s 无画面提示（直播看门狗）
+    private bool _liveChromeVisible = true;
+    private DispatcherTimer? _liveChromeTimer;
+    private Windows.Foundation.Point _liveLastCursor;
+    private DateTime _liveLastMoveAt = DateTime.Now;
+    private bool _livePanelReady;
+
     public PlayerPage()
     {
         InitializeComponent();
         Loaded += PlayerPage_Loaded;
         Unloaded += PlayerPage_Unloaded;
+        AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
         _speed = AppPrefs.Current.DefaultSpeed;
         _aspect = AppPrefs.Current.VideoAspect;
         _subScale = AppPrefs.Current.SubtitleScale;
@@ -118,12 +132,18 @@ public sealed partial class PlayerPage : Page
 
         if (_request.IsLive)
         {
+            InitLiveContext();
+            ApplyLiveChannelUi();
             if (_info?.Url is not { Length: > 0 } liveUrl)
             {
                 ShowEmpty("直播源没有返回可播放地址");
                 return;
             }
             await StartRealAsync(liveUrl, _info);
+            StartLiveChromeWatch();
+            _ = LoadLiveEpgAsync();
+            // 让页面拿到键盘焦点：横屏直播的方向键 / 空格 / E / F 才收得到
+            Focus(FocusState.Programmatic);
             return;
         }
 
@@ -203,7 +223,7 @@ public sealed partial class PlayerPage : Page
         VideoHost.Visibility = Visibility.Visible;
         QualityTag.Visibility = Visibility.Visible;
         FormatTag.Visibility = Visibility.Visible;
-        CenterButton.Visibility = Visibility.Visible;
+        CenterButton.Visibility = _request.IsLive ? Visibility.Collapsed : Visibility.Visible;
         SeekSlider.Visibility = _request.IsLive ? Visibility.Collapsed : Visibility.Visible;
 
         try
@@ -235,6 +255,7 @@ public sealed partial class PlayerPage : Page
             _stallReported = false;
             _liveFrameSeen = false;
             _liveNoFrameHinted = false;
+            _liveNoFrame = false;
             App.MainWindow?.SetStatus(_request.IsLive ? "LIVE · PLAYING" : "PLAYBACK · LIVE");
             _duration = 0;
             _position = startSeconds;
@@ -255,12 +276,8 @@ public sealed partial class PlayerPage : Page
             {
                 _ = EnableDanmakuAsync();
             }
-            // 直播：用 mpv 的 osd 叠一层「频道 · 分辨率 · 码率」。
-            // 不走 XAML —— mpv 是置顶子 HWND，XAML 覆盖层会被压住。
-            if (_request.IsLive)
-            {
-                _ = ShowLiveOsdAsync();
-            }
+            // 直播的频道 / 节目信息改由 XAML 直播叠加层显示（对齐 Android 横屏）；
+            // 旧的 mpv show-text OSD 不再调用，避免和叠加层重复。
         }
         catch (Exception ex)
         {
@@ -369,6 +386,12 @@ public sealed partial class PlayerPage : Page
         LiveBadge.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         SeekSlider.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         NextButton.Visibility = live ? Visibility.Collapsed : NextButton.Visibility;
+        // 直播：点播那套 chrome 全部让位给「直播叠加层」（对齐 Android 横屏的直播播放页）
+        VodTopBar.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        BottomControls.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        PlayerSubtitle.Visibility = live ? Visibility.Collapsed : PlayerSubtitle.Visibility;
+        CenterButton.Visibility = live ? Visibility.Collapsed : CenterButton.Visibility;
+        LiveOverlay.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         if (live)
         {
             PlayerEp.Text = string.IsNullOrWhiteSpace(_request.LiveChannelName)
@@ -572,6 +595,7 @@ public sealed partial class PlayerPage : Page
                 if (hasPicture)
                 {
                     _liveFrameSeen = true;
+                    _liveNoFrame = false;
                     // 之前误报过就把提示撤掉
                     if (_liveNoFrameHinted)
                     {
@@ -586,6 +610,9 @@ public sealed partial class PlayerPage : Page
                          (DateTime.Now - _startedAt).TotalSeconds > 20)
                 {
                     _liveNoFrameHinted = true;
+                    _liveNoFrame = true;
+                    ShowLiveChrome(true);
+                    _liveLastMoveAt = DateTime.Now;
                     App.MainWindow?.ShowStatus("直播流暂无画面 · 可能是源失效，可换线或换频道");
                     PlayerSub.Text = "直播流暂无画面";
                 }
@@ -616,6 +643,12 @@ public sealed partial class PlayerPage : Page
             DurTime.Text = FormatTime(_duration);
             CenterIcon.Glyph = _playing ? "\uE769" : "\uE768";
             PlayToggleIcon.Glyph = _playing ? "\uE769" : "\uE768";
+
+            if (_request.IsLive)
+            {
+                UpdateLiveProgramUi();
+                UpdateLivePausedUi();
+            }
 
             if (state.Eof)
             {
@@ -659,6 +692,10 @@ public sealed partial class PlayerPage : Page
         if (!string.IsNullOrWhiteSpace(state.Resolution))
         {
             QualityText.Text = state.Resolution;
+            if (_request.IsLive)
+            {
+                LiveResText.Text = state.Resolution;
+            }
         }
         if (!string.IsNullOrWhiteSpace(state.VideoFormat))
         {
@@ -1878,6 +1915,655 @@ public sealed partial class PlayerPage : Page
         return new Windows.Foundation.Point(0, 0);
     }
 
+    // ══ 直播叠加层（对齐 Android 横屏直播播放页）══════════════════════════
+
+    private LiveChannel? CurrentLiveChannel
+        => _liveIndex >= 0 && _liveIndex < _liveChannels.Count ? _liveChannels[_liveIndex] : null;
+
+    private void InitLiveContext()
+    {
+        _liveChannels = _request.LiveChannels ?? new List<LiveChannel>();
+        _liveIndex = _liveChannels.Count == 0
+            ? 0
+            : Math.Clamp(_request.LiveChannelIndex, 0, _liveChannels.Count - 1);
+        _livePanelReady = false;
+    }
+
+    /// <summary>频道身份（徽标 / 名称 / CH / 线路 / 收藏）→ 直播叠加层。</summary>
+    private void ApplyLiveChannelUi()
+    {
+        var ch = CurrentLiveChannel;
+        var name = ch?.Name ?? _request.LiveChannelName;
+        var group = ch?.Group ?? _request.LiveGroup;
+        var spec = LiveVisuals.Emblem(name, group);
+
+        LiveTitle.Text = string.IsNullOrWhiteSpace(name) ? "直播" : name;
+        LiveTopEmblem.Background = LiveVisuals.EmblemBackground(name, group);
+        LiveTopEmblemTop.Text = spec.Top;
+        LiveTopEmblemTop.Visibility = LiveVisuals.HasTop(spec.Top) ? Visibility.Visible : Visibility.Collapsed;
+        LiveTopEmblemMain.Text = spec.Main;
+
+        if (ch is not null)
+        {
+            LiveMeta.Text = $"CH {LiveVisuals.ChannelNo(_liveIndex)} · {ch.Group} · 线路 {ch.CurrentUrl + 1}/{Math.Max(1, ch.Urls.Count)}";
+            LiveIndex.Text = $"{LiveVisuals.ChannelNo(_liveIndex)} / {_liveChannels.Count}";
+            LiveLineText.Text = $"线路 {ch.CurrentUrl + 1}/{Math.Max(1, ch.Urls.Count)}";
+            LiveLineButton.IsEnabled = ch.Urls.Count > 1;
+        }
+        else
+        {
+            LiveMeta.Text = string.IsNullOrWhiteSpace(group) ? "LIVE" : $"LIVE · {group}";
+            LiveIndex.Text = "";
+            LiveLineText.Text = "线路 1/1";
+            LiveLineButton.IsEnabled = false;
+        }
+        UpdateLiveFavoriteUi();
+        UpdateLivePausedUi();
+    }
+
+    private void UpdateLiveFavoriteUi()
+    {
+        var ch = CurrentLiveChannel;
+        var fav = ch is not null && AppPrefs.Current.LiveFavorites.Contains(ch.Key);
+        LiveFavIcon.Glyph = fav ? "\uE735" : "\uE734";
+        LiveFavIcon.Foreground = (Brush)Application.Current.Resources[fav ? "AccentBrush" : "PaperBrush"];
+    }
+
+    /// <summary>暂停浮层 / 暂停按钮文案；暂停时临时藏起 mpv 子窗口（它总在 XAML 之上）。</summary>
+    private void UpdateLivePausedUi()
+    {
+        if (!_request.IsLive)
+        {
+            return;
+        }
+        var paused = _real && _ready && !_playing;
+        var panelOpen = LivePanelHost.Visibility == Visibility.Visible;
+        LivePausedOverlay.Visibility = paused && !panelOpen ? Visibility.Visible : Visibility.Collapsed;
+        LivePauseIcon.Glyph = paused ? "\uE768" : "\uE769";
+        LivePauseLabel.Text = paused ? "继续" : "暂停";
+        SyncLiveVideoVisibility();
+        if (paused || panelOpen)
+        {
+            _liveLastMoveAt = DateTime.Now;
+        }
+    }
+
+    private void SyncLiveVideoVisibility()
+    {
+        if (!_request.IsLive || _mpv is null)
+        {
+            return;
+        }
+        var panelOpen = LivePanelHost.Visibility == Visibility.Visible;
+        var paused = _real && _ready && !_playing;
+        _mpv.SetVisible(!(panelOpen || paused));
+    }
+
+    /// <summary>底栏节目信息：正在播出 + 只读进度 + 接下来（对齐 Android 的只读节目进度）。</summary>
+    private void UpdateLiveProgramUi()
+    {
+        if (!_request.IsLive)
+        {
+            return;
+        }
+        if (_liveNoFrame)
+        {
+            LiveProgTag.Text = "无画面";
+            LiveProgTitle.Text = "直播流暂无画面 · 可能源失效，可换线或换频道";
+            LiveProgProgressRow.Visibility = Visibility.Collapsed;
+            LiveNextRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_liveEpgLoading && _livePrograms.Count == 0)
+        {
+            LiveProgTag.Text = "节目单";
+            LiveProgTitle.Text = "正在读取节目单…";
+            LiveProgProgressRow.Visibility = Visibility.Collapsed;
+            LiveNextRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_livePrograms.Count == 0)
+        {
+            LiveProgTag.Text = "节目单";
+            LiveProgTitle.Text = "暂无节目单";
+            LiveProgProgressRow.Visibility = Visibility.Collapsed;
+            LiveNextRow.Visibility = Visibility.Visible;
+            LiveNextText.Text = string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl)
+                ? "在直播列表的「直播源」里填 XMLTV 地址后显示节目单"
+                : "这个频道暂时没有节目数据";
+            return;
+        }
+
+        var now = DateTimeOffset.Now;
+        var ordered = _livePrograms.OrderBy(p => p.Start).ToList();
+        var current = ordered.FirstOrDefault(p => p.IsNow(now));
+        var next = ordered.FirstOrDefault(p => p.Start > now);
+
+        if (current is not null)
+        {
+            LiveProgTag.Text = "正在播出";
+            LiveProgTitle.Text = LiveService.DisplayTitle(current);
+            LiveProgStart.Text = current.Start.ToString("HH:mm");
+            LiveProgEnd.Text = current.End.ToString("HH:mm");
+            var total = Math.Max(1, (current.End - current.Start).TotalSeconds);
+            var done = Math.Clamp((now - current.Start).TotalSeconds / total, 0, 1);
+            LiveProgBar.Value = done;
+            LiveProgPct.Text = $"已播 {done * 100:0}%";
+            LiveProgProgressRow.Visibility = Visibility.Visible;
+        }
+        else if (next is not null)
+        {
+            LiveProgTag.Text = "即将播出";
+            LiveProgTitle.Text = LiveService.DisplayTitle(next);
+            LiveProgStart.Text = next.Start.ToString("HH:mm");
+            LiveProgEnd.Text = next.End.ToString("HH:mm");
+            LiveProgBar.Value = 0;
+            LiveProgPct.Text = "未开始";
+            LiveProgProgressRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            LiveProgTag.Text = "节目单";
+            LiveProgTitle.Text = "今天的节目已播完";
+            LiveProgProgressRow.Visibility = Visibility.Collapsed;
+        }
+
+        if (current is not null)
+        {
+            LiveNextRow.Visibility = Visibility.Visible;
+            LiveNextText.Text = next is not null
+                ? $"{next.Start:HH:mm} {LiveService.DisplayTitle(next)}"
+                : "今天没有更多节目";
+        }
+        else if (next is not null)
+        {
+            // 「即将播出」这一档已经在主行显示，下一行要写它后面的那一档（没有就收起）
+            var after = ordered.FirstOrDefault(p => p.Start >= next.End);
+            LiveNextRow.Visibility = after is not null ? Visibility.Visible : Visibility.Collapsed;
+            LiveNextText.Text = after is not null ? $"{after.Start:HH:mm} {LiveService.DisplayTitle(after)}" : "";
+        }
+        else
+        {
+            LiveNextRow.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task LoadLiveEpgAsync()
+    {
+        var ch = CurrentLiveChannel;
+        if (ch is null)
+        {
+            return;
+        }
+        var key = ch.Key;
+        var url = AppPrefs.Current.LiveEpgUrl;
+        _liveEpgLoading = !string.IsNullOrWhiteSpace(url);
+        if (!_liveEpgLoading)
+        {
+            _livePrograms = new List<LiveProgram>();
+            UpdateLiveProgramUi();
+            return;
+        }
+        UpdateLiveProgramUi();
+        List<LiveProgram> list;
+        try
+        {
+            list = await LiveService.LoadEpgAsync(url, ch.Name, ch.EpgId);
+        }
+        catch
+        {
+            list = new List<LiveProgram>();
+        }
+        _liveEpgLoading = false;
+        if (CurrentLiveChannel?.Key != key)
+        {
+            return; // 已换台：旧请求的结果丢掉，别串台
+        }
+        _livePrograms = list;
+        UpdateLiveProgramUi();
+        if (LivePanelEpgPane.Visibility == Visibility.Visible)
+        {
+            RenderLivePanelEpg();
+        }
+    }
+
+    private void RenderLivePanelChannels()
+    {
+        var keyword = LivePanelSearch.Text.Trim();
+        var vms = new List<LivePanelVm>();
+        for (var i = 0; i < _liveChannels.Count; i++)
+        {
+            var c = _liveChannels[i];
+            if (keyword.Length > 0 &&
+                !c.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) &&
+                !c.Group.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            vms.Add(new LivePanelVm
+            {
+                Index = i,
+                No = LiveVisuals.ChannelNo(i),
+                Name = c.Name,
+                Mark = i == _liveIndex ? "●" : "",
+            });
+        }
+        LivePanelChannelList.ItemsSource = vms;
+    }
+
+    private void RenderLivePanelEpg()
+    {
+        LivePanelEpgList.Children.Clear();
+        var now = DateTimeOffset.Now;
+        var today = _livePrograms
+            .Where(p => p.Start >= now.Date && p.Start < now.Date.AddDays(1))
+            .OrderBy(p => p.Start)
+            .ToList();
+        if (today.Count == 0)
+        {
+            LivePanelEpgList.Children.Add(new TextBlock
+            {
+                Text = _liveEpgLoading ? "节目单加载中…" : "今天暂无节目数据",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                Margin = new Thickness(2, 12, 0, 0),
+            });
+            return;
+        }
+
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var faint = (Brush)Application.Current.Resources["FaintBrush"];
+        var mono = (FontFamily)Application.Current.Resources["MonoFont"];
+
+        foreach (var p in today)
+        {
+            var live = p.IsNow(now);
+            var meta = new TextBlock
+            {
+                Text = live ? $"{p.Start:HH:mm} · 直播中" : p.RangeText,
+                FontFamily = mono,
+                FontSize = 9,
+                Foreground = live ? accent : faint,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var title = new TextBlock
+            {
+                Text = LiveService.DisplayTitle(p),
+                FontSize = 12.5,
+                FontWeight = live ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                Foreground = live ? paper : muted,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var row = new Grid { ColumnSpacing = 4 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(meta, 0);
+            Grid.SetColumn(title, 1);
+            row.Children.Add(meta);
+            row.Children.Add(title);
+            LivePanelEpgList.Children.Add(new Border
+            {
+                Child = row,
+                Padding = new Thickness(8, 7, 8, 7),
+                CornerRadius = new CornerRadius(6),
+                Background = live
+                    ? new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x24, 0xE7, 0xA2, 0x3E))
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderBrush = live
+                    ? new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x88, 0xE7, 0xA2, 0x3E))
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(1),
+            });
+        }
+    }
+
+    private void SwitchLivePanelTab(int tab)
+    {
+        var epg = tab == 1;
+        LivePanelChannelsHeader.Visibility = epg ? Visibility.Collapsed : Visibility.Visible;
+        LivePanelChannelList.Visibility = epg ? Visibility.Collapsed : Visibility.Visible;
+        LivePanelEpgPane.Visibility = epg ? Visibility.Visible : Visibility.Collapsed;
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        LiveTabChannelsText.Foreground = epg ? muted : accent;
+        LiveTabChannelsText.FontWeight = epg ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold;
+        LiveTabEpgText.Foreground = epg ? accent : muted;
+        LiveTabEpgText.FontWeight = epg ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+        if (epg)
+        {
+            RenderLivePanelEpg();
+        }
+    }
+
+    private void OpenLivePanel(int tab)
+    {
+        _livePanelReady = false;
+        LivePanelSearch.Text = string.Empty;
+        _livePanelReady = true;
+        LivePanelHost.Visibility = Visibility.Visible;
+        SwitchLivePanelTab(tab);
+        RenderLivePanelChannels();
+        if (tab == 1)
+        {
+            RenderLivePanelEpg();
+        }
+        SyncLiveVideoVisibility();
+        ShowLiveChrome(true);
+        _liveLastMoveAt = DateTime.Now;
+    }
+
+    private void CloseLivePanel()
+    {
+        if (LivePanelHost.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+        LivePanelHost.Visibility = Visibility.Collapsed;
+        SyncLiveVideoVisibility();
+        _liveLastMoveAt = DateTime.Now;
+    }
+
+    private void LiveChannels_Click(object sender, RoutedEventArgs e) => OpenLivePanel(0);
+
+    private void LiveEpg_Click(object sender, RoutedEventArgs e) => OpenLivePanel(1);
+
+    private void LiveTabChannels_Click(object sender, RoutedEventArgs e) => SwitchLivePanelTab(0);
+
+    private void LiveTabEpg_Click(object sender, RoutedEventArgs e) => SwitchLivePanelTab(1);
+
+    private void LivePanelDismiss_Click(object sender, RoutedEventArgs e) => CloseLivePanel();
+
+    private void LivePanelSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_livePanelReady)
+        {
+            RenderLivePanelChannels();
+        }
+    }
+
+    private async void LivePanelChannel_Click(object sender, RoutedEventArgs e)
+    {
+        if (e is not ItemClickEventArgs { ClickedItem: LivePanelVm vm })
+        {
+            return;
+        }
+        CloseLivePanel();
+        if (vm.Index == _liveIndex && _ready && _real)
+        {
+            return;
+        }
+        await SwitchLiveChannelAsync(vm.Index);
+    }
+
+    private async void LivePrev_Click(object sender, RoutedEventArgs e) => await SwitchLiveChannelAsync(_liveIndex - 1);
+
+    private async void LiveNext_Click(object sender, RoutedEventArgs e) => await SwitchLiveChannelAsync(_liveIndex + 1);
+
+    private async void LiveLine_Click(object sender, RoutedEventArgs e)
+    {
+        var ch = CurrentLiveChannel;
+        if (ch is null || !_ready)
+        {
+            return;
+        }
+        if (ch.Urls.Count <= 1)
+        {
+            App.MainWindow?.ShowStatus("当前频道只有 1 条线路");
+            return;
+        }
+        ch.NextUrl();
+        _request.Info = new PlayInfoDto { Title = ch.Name, Url = ch.PlayUrl, Headers = ch.Headers(), Note = ch.Group };
+        ApplyLiveChannelUi();
+        ShowLiveChrome(true);
+        _liveLastMoveAt = DateTime.Now;
+        await StartRealAsync(ch.PlayUrl, _request.Info);
+    }
+
+    private void LiveFavorite_Click(object sender, RoutedEventArgs e)
+    {
+        var ch = CurrentLiveChannel;
+        if (ch is null)
+        {
+            return;
+        }
+        var favs = AppPrefs.Current.LiveFavorites;
+        if (favs.Contains(ch.Key))
+        {
+            favs.Remove(ch.Key);
+        }
+        else
+        {
+            favs.Add(ch.Key);
+        }
+        AppPrefs.Save();
+        UpdateLiveFavoriteUi();
+        App.MainWindow?.ShowStatus(favs.Contains(ch.Key) ? "已收藏" : "已取消收藏");
+    }
+
+    private async void LivePause_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || !_real)
+        {
+            return;
+        }
+        _autoNextPending = false;
+        var pause = _playing; // 正在播 → 点它是暂停
+        try
+        {
+            await AppServices.Core.CallAsync("player.pause", new JsonObject { ["paused"] = pause });
+            _playing = !pause;
+        }
+        catch
+        {
+            return;
+        }
+        UpdateLivePausedUi();
+        UpdatePlaybackUi();
+        ShowLiveChrome(true);
+        _liveLastMoveAt = DateTime.Now;
+    }
+
+    /// <summary>切台：换频道 → 重启 mpv → 重拉节目单（对齐 Android 的上一台 / 下一台 / 频道列表）。</summary>
+    private async Task SwitchLiveChannelAsync(int index)
+    {
+        if (_liveChannels.Count == 0)
+        {
+            return;
+        }
+        index = ((index % _liveChannels.Count) + _liveChannels.Count) % _liveChannels.Count;
+        if (index == _liveIndex && _ready && _real)
+        {
+            return;
+        }
+
+        var ch = _liveChannels[index];
+        _liveIndex = index;
+        _request.LiveChannelName = ch.Name;
+        _request.LiveGroup = ch.Group;
+        _request.LiveChannelIndex = index;
+        _request.Film.Title = ch.Name;
+        _request.Film.SourceName = ch.Group;
+        _livePrograms = new List<LiveProgram>();
+        _liveEpgLoading = false;
+        _liveNoFrame = false;
+        _request.Info = new PlayInfoDto
+        {
+            Title = ch.Name,
+            Url = ch.PlayUrl,
+            Headers = ch.Headers(),
+            Note = ch.Group,
+        };
+        AppPrefs.Current.LiveLastChannel = ch.Key;
+        AppPrefs.Save();
+
+        ApplyLiveChannelUi();
+        UpdateLiveProgramUi();
+        ShowLiveChrome(true);
+        _liveLastMoveAt = DateTime.Now;
+        _ = LoadLiveEpgAsync();
+        await StartRealAsync(ch.PlayUrl, _request.Info);
+    }
+
+    // ── 直播叠加层自动收起（4s；暂停 / 面板打开时不收）──────────────────
+
+    private void StartLiveChromeWatch()
+    {
+        _liveChromeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _liveChromeTimer.Tick -= LiveChromeTimer_Tick;
+        _liveChromeTimer.Tick += LiveChromeTimer_Tick;
+        _liveLastCursor = GetCursorPoint();
+        _liveLastMoveAt = DateTime.Now;
+        ShowLiveChrome(true);
+        UpdateLiveClock();
+        _liveChromeTimer.Start();
+    }
+
+    private void StopLiveChromeWatch()
+    {
+        if (_liveChromeTimer is not null)
+        {
+            _liveChromeTimer.Stop();
+            _liveChromeTimer.Tick -= LiveChromeTimer_Tick;
+        }
+    }
+
+    private void LiveChromeTimer_Tick(object? sender, object e)
+    {
+        if (!_request.IsLive || !_ready)
+        {
+            return;
+        }
+        var now = GetCursorPoint();
+        if (now.X != _liveLastCursor.X || now.Y != _liveLastCursor.Y)
+        {
+            _liveLastCursor = now;
+            _liveLastMoveAt = DateTime.Now;
+            ShowLiveChrome(true);
+            UpdateLiveClock();
+        }
+
+        var hold = !_playing || LivePanelHost.Visibility == Visibility.Visible || _liveNoFrame;
+        if (hold)
+        {
+            _liveLastMoveAt = DateTime.Now;
+            ShowLiveChrome(true);
+            return;
+        }
+        if (_liveChromeVisible && (DateTime.Now - _liveLastMoveAt).TotalSeconds > 4)
+        {
+            ShowLiveChrome(false);
+        }
+    }
+
+    private void ShowLiveChrome(bool show)
+    {
+        _liveChromeVisible = show;
+        LiveChrome.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateLiveClock()
+    {
+        var now = DateTime.Now;
+        LiveClock.Text = now.ToString("HH:mm");
+        LiveDate.Text = now.ToString("M月d日 ddd", new System.Globalization.CultureInfo("zh-CN"));
+    }
+
+    /// <summary>鼠标在 XAML 区域（顶栏 / 底栏 / 黑边）上动：控制栏收起时立刻唤出。</summary>
+    private void PlayerRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_request.IsLive)
+        {
+            return;
+        }
+        if (!_liveChromeVisible)
+        {
+            ShowLiveChrome(true);
+        }
+        _liveLastMoveAt = DateTime.Now;
+        _liveLastCursor = GetCursorPoint();
+    }
+
+    /// <summary>
+    /// 横屏直播的键盘映射（对齐 Android 遥控器）：↑↓ 换台 · ←→ 换线 · 空格 暂停 ·
+    /// Enter 频道列表 · E 节目单 · F 收藏 · Esc 收起 / 返回；控制栏收起时任意键先唤出。
+    /// </summary>
+    private void PlayerPage_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_request.IsLive)
+        {
+            return;
+        }
+        if (LivePanelHost.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Windows.System.VirtualKey.Escape)
+            {
+                CloseLivePanel();
+                e.Handled = true;
+            }
+            return; // 面板里的方向键 / 回车交给列表
+        }
+        if (!_liveChromeVisible)
+        {
+            ShowLiveChrome(true);
+            _liveLastMoveAt = DateTime.Now;
+            e.Handled = true;
+            return;
+        }
+        // 焦点在按钮上时：空格 / 回车让按钮自己响应（避免双触发），其它快捷键照常。
+        var onButton = FocusManager.GetFocusedElement(XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase;
+        switch (e.Key)
+        {
+            case Windows.System.VirtualKey.Escape:
+                Back_Click(sender, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Up:
+                _ = SwitchLiveChannelAsync(_liveIndex - 1);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Down:
+                _ = SwitchLiveChannelAsync(_liveIndex + 1);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Left:
+            case Windows.System.VirtualKey.Right:
+                if ((CurrentLiveChannel?.Urls.Count ?? 0) > 1)
+                {
+                    LiveLine_Click(sender, new RoutedEventArgs());
+                }
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Space:
+                if (onButton)
+                {
+                    return;
+                }
+                LivePause_Click(sender, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Enter:
+                if (onButton)
+                {
+                    return;
+                }
+                OpenLivePanel(0);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.E:
+                OpenLivePanel(1);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.F:
+                LiveFavorite_Click(sender, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+        }
+    }
+
     private async void TestSignal_Click(object sender, RoutedEventArgs e)
     {
         _request = new PlayerRequest
@@ -1921,6 +2607,7 @@ public sealed partial class PlayerPage : Page
     {
         _timer?.Stop();
         _timer = null;
+        StopLiveChromeWatch();
         _ready = false;
         ExitFullScreen();
         // 退出时同步落一次历史（卸载后不能再 await，fire-and-forget）
@@ -1957,4 +2644,13 @@ public sealed partial class PlayerPage : Page
         var s = total % 60;
         return h > 0 ? $"{h:00}:{m:00}:{s:00}" : $"{m:00}:{s:00}";
     }
+}
+
+/// <summary>直播播放页「频道列表」抽屉的行。</summary>
+public sealed class LivePanelVm
+{
+    public int Index { get; init; }
+    public string No { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Mark { get; init; } = "";
 }

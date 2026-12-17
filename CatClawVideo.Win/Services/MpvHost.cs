@@ -33,9 +33,13 @@ public sealed class MpvHost : IDisposable
     private static extern bool SetWindowPos(
         IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     private IntPtr _hwnd;
     private FrameworkElement? _area;
     private (int X, int Y, int W, int H) _last;
+    private bool _visible = true;
 
     public IntPtr Hwnd => _hwnd;
 
@@ -57,7 +61,7 @@ public sealed class MpvHost : IDisposable
 
     private void UpdateBounds()
     {
-        if (_hwnd == IntPtr.Zero || _area is null)
+        if (_hwnd == IntPtr.Zero || _area is null || !_visible)
         {
             return;
         }
@@ -88,6 +92,33 @@ public sealed class MpvHost : IDisposable
         catch
         {
             // 布局尚未稳定时忽略
+        }
+    }
+
+    /// <summary>
+    /// 显示 / 隐藏视频宿主窗口（暂停浮层、频道抽屉要盖在视频上时用 —— mpv 的 HWND 置顶，
+    /// XAML 盖不住它）。只是 ShowWindow，mpv 仍在后台解码，恢复时立刻能接着看。
+    /// </summary>
+    public void SetVisible(bool visible)
+    {
+        if (_visible == visible)
+        {
+            return;
+        }
+        _visible = visible;
+        if (_hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+        if (visible)
+        {
+            _last = default;
+            ShowWindow(_hwnd, 5); // SW_SHOW
+            UpdateBounds();
+        }
+        else
+        {
+            ShowWindow(_hwnd, 0); // SW_HIDE
         }
     }
 

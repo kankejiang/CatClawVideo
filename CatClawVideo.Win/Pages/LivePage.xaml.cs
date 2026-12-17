@@ -1,31 +1,63 @@
+using System.Globalization;
 using CatClawVideo.Win.Services;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Windows.UI.Text;
 
 namespace CatClawVideo.Win.Pages;
 
+/// <summary>
+/// 直播页（横屏 / 电视三栏演播台）：
+/// 左 = 频道栏（搜索 + 只看收藏 + 分组 chips + 频道列表）；
+/// 中 = 直播舞台 + 观看直播 / 节目单 / 切台；
+/// 右 = 今日节目单 + 底部台号。
+/// </summary>
 public sealed partial class LivePage : Page
 {
+    private const string DefaultNowTitle = "正在播出 · 暂无节目单";
+
     private LiveLoadResult? _result;
+    private List<LiveChannel> _all = new();
+    private Dictionary<LiveChannel, int> _numberOf = new();
+    private List<ChannelVm> _rows = new();
+    private ChannelVm? _selectedVm;
+
     private string _activeGroup = "";
     private string _keyword = "";
+    private bool _favoritesOnly;
     private LiveChannel? _selected;
+
     private List<LiveProgram> _programs = new();
+    private string _epgForChannel = "";
+    private readonly Dictionary<string, List<LiveProgram>> _epgCache = new(StringComparer.Ordinal);
     private DispatcherTimer? _epgTimer;
-    private bool _loading;
     private bool _epgLoading;
+    private int _epgRequestId;
+    private bool _guideScrollToTop;
+
+    private bool _loading;
+    private bool _syncingUi;
+    private bool _stageSized;
 
     public LivePage()
     {
         InitializeComponent();
         Loaded += LivePage_Loaded;
         Unloaded += LivePage_Unloaded;
+        // PreviewKeyDown（带 handledEventsToo）保证 ListView 等控件先处理完方向键后我们仍然能接管。
+        AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(Page_PreviewKeyDown), true);
     }
 
     private async void LivePage_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateSourceButton();
+        GuideDate.Text = FormatGuideDate(DateTimeOffset.Now);
         if (_result is null && !_loading)
         {
             await ReloadAsync();
@@ -36,7 +68,10 @@ public sealed partial class LivePage : Page
     {
         _epgTimer?.Stop();
         _epgTimer = null;
+        _epgRequestId++;
     }
+
+    // ── 直播源装载 ────────────────────────────────────────────────
 
     private async Task ReloadAsync()
     {
@@ -45,125 +80,353 @@ public sealed partial class LivePage : Page
             return;
         }
         _loading = true;
-        LiveIntro.Text = "正在读取直播源…";
+        var hadContent = _result is { Ok: true };
+        UpdateSourceButton();
+        if (!hadContent)
+        {
+            ShowLoadingState();
+        }
+        else
+        {
+            RefreshButton.IsEnabled = false;
+            ChannelCount.Text = "正在刷新直播源…";
+        }
         try
         {
             var result = await LiveService.LoadAsync();
             _result = result;
-            if (!result.Ok)
+            _epgCache.Clear();
+            _epgRequestId++;
+            _epgTimer?.Stop();
+            _epgLoading = false;
+            _epgForChannel = "";
+            _programs = new List<LiveProgram>();
+
+            if (!result.Ok || result.ChannelCount == 0)
             {
-                LiveIntro.Text = result.Error;
-                GroupList.Children.Clear();
-                ChannelList.ItemsSource = null;
-                ChannelCount.Text = "0";
-                ChannelEmpty.Visibility = Visibility.Visible;
-                SelectChannel(null);
+                ClearLoadedUi();
+                UpdateSourceButton();
+                if (string.IsNullOrWhiteSpace(result.Error))
+                {
+                    ShowEmptyState();
+                }
+                else
+                {
+                    ShowErrorState(result.Error);
+                }
                 return;
             }
-            BuildGroups(result);
-            RefreshChannelList();
-            // 顶部文案要先写：下面恢复上次频道的分支会提前 return
-            LiveIntro.Text = $"{result.ChannelCount} 个频道 · {result.Groups.Count} 个分组 · {Shorten(result.Source, 70)}";
-            App.MainWindow?.SetStatus($"LIVE · {result.ChannelCount} CH");
 
-            // 记住上次看的频道（同一份源里按名字恢复）
+            _all = result.Groups.SelectMany(g => g.Channels).ToList();
+            _numberOf = new Dictionary<LiveChannel, int>();
+            for (var i = 0; i < _all.Count; i++)
+            {
+                _numberOf[_all[i]] = i + 1;
+            }
+
+            _selected = null;
+            _selectedVm = null;
+            _activeGroup = "";
+            _keyword = "";
+            _favoritesOnly = false;
+            if (ChannelSearch.Text.Length > 0)
+            {
+                _syncingUi = true;
+                ChannelSearch.Text = "";
+                _syncingUi = false;
+            }
+
+            // 恢复上次频道：命中则选中它并切到它所在的分组。
             var last = AppPrefs.Current.LiveLastChannel;
             if (last.Length > 0)
             {
-                var hit = result.Groups.SelectMany(g => g.Channels)
-                    .FirstOrDefault(c => c.Key == last);
+                var hit = _all.FirstOrDefault(c => string.Equals(c.Key, last, StringComparison.Ordinal));
                 if (hit is not null)
                 {
-                    // 恢复时把分组也切过去，否则列表里看不到这一行
+                    _selected = hit;
                     _activeGroup = hit.Group;
-                    foreach (var child in GroupList.Children.OfType<Button>())
-                    {
-                        ApplyGroupActive(child,
-                            string.Equals(child.Tag as string, hit.Group, StringComparison.Ordinal));
-                    }
-                    RefreshChannelList();
-                    SelectChannel(hit);
-                    return;
                 }
             }
-            SelectChannel(FirstChannel(result));
+            _selected ??= _all.FirstOrDefault();
+
+            BuildGroupChips();
+            UpdateFavOnlyVisual();
+            UpdateSourceButton();
+            Console.Visibility = Visibility.Visible;
+            StatePanel.Visibility = Visibility.Collapsed;
+            ChannelCount.Text = $"{result.ChannelCount} 个频道 · {result.Groups.Count} 个分组";
+            App.MainWindow?.SetStatus($"LIVE · {result.ChannelCount} CH");
+            RefreshChannelList();
+            FocusChannelList();
         }
         catch (Exception ex)
         {
-            LiveIntro.Text = "直播源加载失败：" + ex.Message;
+            _result = null;
+            _epgCache.Clear();
+            ClearLoadedUi();
+            UpdateSourceButton();
+            ShowErrorState("直播源加载失败：" + ex.Message);
         }
         finally
         {
             _loading = false;
+            RefreshButton.IsEnabled = true;
         }
     }
 
-    private static LiveChannel? FirstChannel(LiveLoadResult result)
-        => result.Groups.FirstOrDefault()?.Channels.FirstOrDefault();
-
-    private void BuildGroups(LiveLoadResult result)
+    private void UpdateSourceButton()
     {
-        GroupList.Children.Clear();
-        AddGroupButton("全部", "", true);
-        foreach (var group in result.Groups)
+        var url = AppPrefs.Current.LiveApiUrl;
+        if (string.IsNullOrWhiteSpace(url) && _result is { Ok: true })
         {
-            AddGroupButton($"{group.Name}", group.Name, false);
+            url = _result.Source;
         }
+        var has = !string.IsNullOrWhiteSpace(url);
+        SourceSummary.Text = has ? "直播源 · 1 个源" : "直播源 · 未配置";
+        SourceHost.Text = has ? HostOf(url) : "";
+        ToolTipService.SetToolTip(SourceButton,
+            has ? $"{url}\n点按配置直播源" : "还没有配置直播源，点按配置");
+    }
+
+    private static string HostOf(string url)
+    {
+        var text = (url ?? "").Trim();
+        var cut = text.IndexOf('（');
+        if (cut > 0)
+        {
+            text = text[..cut].Trim();
+        }
+        var lineBreak = text.IndexOfAny(new[] { '\r', '\n' });
+        if (lineBreak >= 0)
+        {
+            text = text[..lineBreak].Trim();
+        }
+        if (text.Length == 0)
+        {
+            return "";
+        }
+        if (Uri.TryCreate(text, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return uri.Host;
+        }
+        return text.Length > 26 ? text[..26] + "…" : text;
+    }
+
+    private void ClearLoadedUi()
+    {
+        _epgTimer?.Stop();
+        _epgRequestId++;
+        _all = new List<LiveChannel>();
+        _numberOf = new Dictionary<LiveChannel, int>();
+        _rows = new List<ChannelVm>();
+        _selected = null;
+        _selectedVm = null;
+        _programs = new List<LiveProgram>();
+        _epgForChannel = "";
+        _epgLoading = false;
         _activeGroup = "";
         _keyword = "";
-        ChannelSearch.Text = "";
+        _favoritesOnly = false;
+        if (ChannelSearch.Text.Length > 0)
+        {
+            _syncingUi = true;
+            ChannelSearch.Text = "";
+            _syncingUi = false;
+        }
+        ChannelList.ItemsSource = null;
+        GroupChips.Children.Clear();
+        ChannelEmpty.Visibility = Visibility.Collapsed;
+        GuideList.ItemsSource = null;
+        AllGuideList.ItemsSource = null;
+        GuideFooter.Text = "";
+        GuideDate.Text = FormatGuideDate(DateTimeOffset.Now);
+        UpdateFavOnlyVisual();
     }
 
-    private void AddGroupButton(string label, string group, bool active)
+    private void ShowLoadingState()
     {
+        Console.Visibility = Visibility.Collapsed;
+        StatePanel.Visibility = Visibility.Visible;
+        StateRing.Visibility = Visibility.Visible;
+        StateRing.IsActive = true;
+        StateTitle.Text = "正在准备直播源";
+        LiveIntro.Text = "正在读取直播源…";
+        StateRetryButton.Visibility = Visibility.Collapsed;
+        StateConfigButton.Visibility = Visibility.Collapsed;
+        ChannelCount.Text = "正在读取直播源…";
+    }
+
+    private void ShowErrorState(string message)
+    {
+        Console.Visibility = Visibility.Collapsed;
+        StatePanel.Visibility = Visibility.Visible;
+        StateRing.IsActive = false;
+        StateRing.Visibility = Visibility.Collapsed;
+        StateTitle.Text = "直播源没有就绪";
+        LiveIntro.Text = message;
+        StateRetryButton.Visibility = Visibility.Visible;
+        StateConfigButton.Visibility = Visibility.Visible;
+        ChannelCount.Text = "直播源读取失败";
+    }
+
+    private void ShowEmptyState()
+    {
+        Console.Visibility = Visibility.Collapsed;
+        StatePanel.Visibility = Visibility.Visible;
+        StateRing.IsActive = false;
+        StateRing.Visibility = Visibility.Collapsed;
+        StateTitle.Text = "这个直播源里没有频道";
+        LiveIntro.Text = "没有解析出可播放的频道。\n确认地址指向 TXT（分组,#genre#）或 M3U（#EXTM3U）直播源，或换一个源再试。";
+        StateRetryButton.Visibility = Visibility.Visible;
+        StateConfigButton.Visibility = Visibility.Visible;
+        ChannelCount.Text = "0 个频道 · 0 个分组";
+    }
+
+    // ── 分组 chips ───────────────────────────────────────────────
+
+    private void BuildGroupChips()
+    {
+        GroupChips.Children.Clear();
+        if (_result is null)
+        {
+            return;
+        }
+        AddGroupChip("全部", "", _all.Count);
+        foreach (var group in _result.Groups)
+        {
+            AddGroupChip(group.Name, group.Name, group.Channels.Count);
+        }
+        UpdateGroupChipVisuals();
+    }
+
+    private void AddGroupChip(string label, string group, int count)
+    {
+        var name = new TextBlock
+        {
+            Text = label,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var number = new TextBlock
+        {
+            Text = count.ToString(CultureInfo.InvariantCulture),
+            FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
+            FontSize = 9.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+        };
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        content.Children.Add(name);
+        content.Children.Add(number);
+
         var button = new Button
         {
-            Content = label,
+            Content = content,
             Tag = group,
             Style = Application.Current.Resources["ChipButtonStyle"] as Style,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(10, 6, 8, 7),
-            FontSize = 12.5,
+            Height = 28,
+            Padding = new Thickness(10, 0, 10, 0),
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(0),
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        button.Click += Group_Click;
-        ApplyGroupActive(button, active);
-        GroupList.Children.Add(button);
+        button.Click += GroupChip_Click;
+        AutomationProperties.SetName(button,
+            group.Length == 0 ? $"全部分组，{count} 个频道" : $"分组：{group}，{count} 个频道");
+        GroupChips.Children.Add(button);
     }
 
-    private void ApplyGroupActive(Button button, bool active)
+    private void UpdateGroupChipVisuals()
     {
-        button.Background = active
-            ? (Brush)Application.Current.Resources["PaperBrush"]
-            : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0));
-        button.Foreground = active
-            ? (Brush)Application.Current.Resources["DarkInkBrush"]
-            : (Brush)Application.Current.Resources["MutedBrush"];
-        button.FontWeight = active
-            ? Microsoft.UI.Text.FontWeights.SemiBold
-            : Microsoft.UI.Text.FontWeights.Normal;
+        foreach (var button in GroupChips.Children.OfType<Button>())
+        {
+            var group = button.Tag as string ?? "";
+            ApplyGroupChipState(button, string.Equals(group, _activeGroup, StringComparison.Ordinal));
+        }
     }
 
-    private void Group_Click(object sender, RoutedEventArgs e)
+    private static void ApplyGroupChipState(Button button, bool active)
     {
-        if (sender is not Button button || button.Tag is not string group)
+        button.Background = active ? LivePagePalette.Paper : LivePagePalette.Clear;
+        if (button.Content is StackPanel { Children.Count: >= 2 } panel &&
+            panel.Children[0] is TextBlock name &&
+            panel.Children[1] is TextBlock number)
+        {
+            name.Foreground = active ? LivePagePalette.DarkInk : LivePagePalette.Muted;
+            name.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            number.Foreground = active ? LivePagePalette.DarkInk : LivePagePalette.Faint;
+            number.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void GroupChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button)
+        {
+            return;
+        }
+        var group = button.Tag as string ?? "";
+        if (string.Equals(group, _activeGroup, StringComparison.Ordinal))
         {
             return;
         }
         _activeGroup = group;
-        foreach (var child in GroupList.Children.OfType<Button>())
-        {
-            ApplyGroupActive(child, string.Equals(child.Tag as string, group, StringComparison.Ordinal));
-        }
+        UpdateGroupChipVisuals();
         RefreshChannelList();
     }
 
     private void ChannelSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
+        if (_syncingUi)
+        {
+            return;
+        }
         _keyword = ChannelSearch.Text.Trim();
         RefreshChannelList();
     }
 
+    private void FavOnly_Click(object sender, RoutedEventArgs e)
+    {
+        _favoritesOnly = !_favoritesOnly;
+        UpdateFavOnlyVisual();
+        RefreshChannelList();
+    }
+
+    private void UpdateFavOnlyVisual()
+    {
+        var count = AppPrefs.Current.LiveFavorites.Count;
+        FavOnlyCount.Text = count.ToString(CultureInfo.InvariantCulture);
+        FavOnlyButton.Background = _favoritesOnly ? LivePagePalette.Accent : LivePagePalette.Surface;
+        FavOnlyButton.BorderBrush = _favoritesOnly ? LivePagePalette.Accent : LivePagePalette.Line;
+        FavOnlyIcon.Text = _favoritesOnly ? "\uE735" : "\uE734";
+        FavOnlyIcon.Foreground = _favoritesOnly ? LivePagePalette.DarkInk : LivePagePalette.Accent;
+        FavOnlyCount.Foreground = _favoritesOnly ? LivePagePalette.DarkInk : LivePagePalette.Muted;
+        AutomationProperties.SetHelpText(FavOnlyButton,
+            _favoritesOnly ? "已开启：只显示收藏频道" : "未开启：显示全部频道");
+    }
+
+    private void ClearFilters_Click(object sender, RoutedEventArgs e)
+    {
+        _activeGroup = "";
+        _keyword = "";
+        _favoritesOnly = false;
+        if (ChannelSearch.Text.Length > 0)
+        {
+            _syncingUi = true;
+            ChannelSearch.Text = "";
+            _syncingUi = false;
+        }
+        UpdateGroupChipVisuals();
+        UpdateFavOnlyVisual();
+        RefreshChannelList();
+        FocusChannelList();
+    }
+
+    // ── 频道列表与选中 ────────────────────────────────────────────
+
+    /// <summary>按「分组 / 搜索 / 只看收藏」重算可见频道，并尽量保留原选中；否则选第一个可见频道。</summary>
     private void RefreshChannelList()
     {
         if (_result is null)
@@ -171,19 +434,72 @@ public sealed partial class LivePage : Page
             return;
         }
         var favorites = AppPrefs.Current.LiveFavorites;
-        var channels = _result.Groups
-            .Where(g => _activeGroup.Length == 0 || string.Equals(g.Name, _activeGroup, StringComparison.Ordinal))
-            .SelectMany(g => g.Channels)
-            .Where(c => _keyword.Length == 0 || c.Name.Contains(_keyword, StringComparison.OrdinalIgnoreCase))
+        var keyword = _keyword;
+        var filtered = _all
+            .Where(c => _activeGroup.Length == 0 || string.Equals(c.Group, _activeGroup, StringComparison.Ordinal))
+            .Where(c => keyword.Length == 0 ||
+                        c.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                        c.Group.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .Where(c => !_favoritesOnly || favorites.Contains(c.Key))
             .ToList();
 
-        var rows = channels.Select((c, i) => new ChannelVm(
-            c,
-            (i + 1).ToString("00"),
-            favorites.Contains(c.Key))).ToList();
+        var rows = filtered
+            .Select(c => new ChannelVm(c, _numberOf.TryGetValue(c, out var no) ? no : 0, favorites.Contains(c.Key)))
+            .ToList();
+        _rows = rows;
         ChannelList.ItemsSource = rows;
-        ChannelCount.Text = $"{rows.Count} CH";
         ChannelEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateChannelEmptyText();
+
+        var target = _selected is not null && filtered.Any(c => ReferenceEquals(c, _selected))
+            ? _selected
+            : filtered.FirstOrDefault();
+        SelectChannel(target);
+
+        if (target is not null)
+        {
+            var vm = _rows.FirstOrDefault(r => ReferenceEquals(r.Channel, target));
+            _selectedVm = vm;
+            if (vm is not null)
+            {
+                var snapshot = rows;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(ChannelList.ItemsSource, snapshot))
+                    {
+                        ChannelList.ScrollIntoView(vm);
+                    }
+                });
+            }
+        }
+        else
+        {
+            _selectedVm = null;
+        }
+    }
+
+    private void UpdateChannelEmptyText()
+    {
+        if (_rows.Count > 0)
+        {
+            return;
+        }
+        if (_favoritesOnly && _keyword.Length > 0)
+        {
+            ChannelEmptyHint.Text = $"收藏里没有包含「{_keyword}」的频道";
+        }
+        else if (_favoritesOnly)
+        {
+            ChannelEmptyHint.Text = "还没有收藏频道，点频道上的星标收藏";
+        }
+        else if (_keyword.Length > 0)
+        {
+            ChannelEmptyHint.Text = $"没有找到包含「{_keyword}」的频道";
+        }
+        else
+        {
+            ChannelEmptyHint.Text = "当前分组下没有频道";
+        }
     }
 
     private void Channel_ItemClick(object sender, ItemClickEventArgs e)
@@ -191,90 +507,278 @@ public sealed partial class LivePage : Page
         if (e.ClickedItem is ChannelVm vm)
         {
             SelectChannel(vm.Channel);
+            FocusChannelList();
         }
     }
 
+    /// <summary>唯一选中入口：同步行高亮、舞台、右栏节目单；EPG 命中缓存时立即出。</summary>
     private void SelectChannel(LiveChannel? channel)
     {
+        var changed = !ReferenceEquals(_selected, channel);
         _selected = channel;
-        _programs = new List<LiveProgram>();
-        NextLineButton.Visibility = channel is { Urls.Count: > 1 } ? Visibility.Visible : Visibility.Collapsed;
+        _selectedVm = channel is null
+            ? null
+            : _rows.FirstOrDefault(r => ReferenceEquals(r.Channel, channel));
+
+        foreach (var row in _rows)
+        {
+            row.IsSelected = ReferenceEquals(row.Channel, channel);
+        }
+
         if (channel is null)
         {
-            ChannelName.Text = "—";
-            ChannelMeta.Text = "";
-            NowPlaying.Text = "未选择频道";
-            EpgNowTitle.Text = "—";
-            EpgNowTime.Text = "";
-            EpgNext.Text = "";
-            EpgProgress.Value = 0;
-            EpgList.Children.Clear();
+            _epgRequestId++;
+            _epgTimer?.Stop();
+            _epgForChannel = "";
+            _epgLoading = false;
+            _programs = new List<LiveProgram>();
+            ShowEmptyStage();
+            GuideFooter.Text = "";
+            GuideList.ItemsSource = null;
+            ShowGuideEmpty(loading: false, noUrl: false, noChannel: true);
             return;
         }
-        ChannelName.Text = channel.Name;
-        ChannelMeta.Text = $"{channel.Group} · {channel.Urls.Count} 条线路" +
-                           (channel.Epgs() ? " · 已匹配节目单" : "");
-        NowPlaying.Text = "已选中 / READY";
-        var favorite = AppPrefs.Current.LiveFavorites.Contains(channel.Key);
-        ApplyFavoriteVisual(favorite);
-        _ = LoadEpgAsync(channel);
+
+        ShowStageFor(channel);
+        GuideFooter.Text = $"CH {NoOf(channel)} · {channel.Group}";
+
+        if (changed || !string.Equals(_epgForChannel, channel.Key, StringComparison.Ordinal))
+        {
+            _programs = new List<LiveProgram>();
+            _epgForChannel = channel.Key;
+            _epgTimer?.Stop();
+            _guideScrollToTop = true;
+            if (_epgCache.TryGetValue(channel.Key, out var cached))
+            {
+                _programs = cached;
+                _epgLoading = false;
+                RenderEpg();
+            }
+            else
+            {
+                _epgLoading = true;
+                RenderEpg();
+                _ = LoadEpgAsync(channel);
+            }
+        }
+        else
+        {
+            RenderEpg();
+        }
     }
 
-    private void ApplyFavoriteVisual(bool favorited)
+    private void ShowStageFor(LiveChannel channel)
     {
-        FavoriteIcon.Glyph = favorited ? "\uE735" : "\uE734";
-        FavoriteText.Text = favorited ? "已收藏" : "收藏";
-        FavoriteIcon.Foreground = favorited
-            ? (Brush)Application.Current.Resources["AccentBrush"]
-            : (Brush)Application.Current.Resources["PaperBrush"];
+        var spec = LiveVisuals.Emblem(channel.Name, channel.Group);
+        StageContent.Visibility = Visibility.Visible;
+        StagePlaceholder.Visibility = Visibility.Collapsed;
+        StagePlayButton.Visibility = Visibility.Visible;
+        StageFavoriteButton.Visibility = Visibility.Visible;
+        StageCard.Background = LiveVisuals.StageGradient(channel.Name, channel.Group);
+        StageCard.BorderBrush = LivePagePalette.LineStrong;
+        StageGhost.Text = spec.Main;
+        StageEmblem.Background = LiveVisuals.EmblemBackground(channel.Name, channel.Group);
+        StageEmblemTop.Text = spec.Top;
+        StageEmblemTop.Visibility = string.IsNullOrEmpty(spec.Top) ? Visibility.Collapsed : Visibility.Visible;
+        StageEmblemMain.Text = spec.Main;
+        StageEmblemMain.FontSize = LiveEmblemText.MainSize(spec.Top, spec.Main, large: true);
+        ChannelName.Text = channel.Name;
+        ChannelMeta.Text = $"CH {NoOf(channel)} · {channel.Group}";
+        ApplyStageFavorite(AppPrefs.Current.LiveFavorites.Contains(channel.Key));
+        WatchButton.IsEnabled = true;
+        GuideButton.IsEnabled = true;
+        PrevChannelButton.IsEnabled = true;
+        NextChannelButton.IsEnabled = true;
+        WatchButton.Opacity = 1;
+        GuideButton.Opacity = 1;
+        PrevChannelButton.Opacity = 1;
+        NextChannelButton.Opacity = 1;
     }
 
-    // ── EPG ──────────────────────────────────────────────────────
+    private void ShowEmptyStage()
+    {
+        var noRows = _result is { Ok: true } && _rows.Count == 0;
+        StageContent.Visibility = Visibility.Collapsed;
+        StagePlaceholder.Visibility = Visibility.Visible;
+        StagePlayButton.Visibility = Visibility.Collapsed;
+        StageFavoriteButton.Visibility = Visibility.Collapsed;
+        StageCard.Background = LivePagePalette.Surface;
+        StageCard.BorderBrush = LivePagePalette.Line;
+        StageGhost.Text = "";
+        StagePlaceholderTitle.Text = noRows ? "没有可显示的频道" : "未选择频道";
+        StagePlaceholderHint.Text = noRows ? "调整搜索或清空筛选后再选台" : "从左侧列表挑一个频道开始";
+        ChannelName.Text = "—";
+        ChannelMeta.Text = "";
+        WatchButton.IsEnabled = false;
+        GuideButton.IsEnabled = false;
+        PrevChannelButton.IsEnabled = false;
+        NextChannelButton.IsEnabled = false;
+        WatchButton.Opacity = 0.45;
+        GuideButton.Opacity = 0.45;
+        PrevChannelButton.Opacity = 0.45;
+        NextChannelButton.Opacity = 0.45;
+    }
+
+    private string NoOf(LiveChannel channel)
+        => _numberOf.TryGetValue(channel, out var no) ? no.ToString("00", CultureInfo.InvariantCulture) : "--";
+
+    private void StageHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var width = e.NewSize.Width;
+        if (width <= 0)
+        {
+            return;
+        }
+        var height = Math.Clamp(width * 9 / 16, 220, 380);
+        if (!_stageSized || Math.Abs(StageHost.Height - height) > 0.5)
+        {
+            StageHost.Height = height;
+            _stageSized = true;
+        }
+        StageGhost.MaxWidth = Math.Max(120, width - 28);
+    }
+
+    private void FocusChannelList()
+    {
+        if (Console.Visibility == Visibility.Visible)
+        {
+            ChannelList.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void MoveSelection(int delta)
+    {
+        if (_rows.Count == 0)
+        {
+            return;
+        }
+        var index = _selected is null ? -1 : _rows.FindIndex(r => ReferenceEquals(r.Channel, _selected));
+        var next = index < 0
+            ? (delta > 0 ? 0 : _rows.Count - 1)
+            : Math.Clamp(index + delta, 0, _rows.Count - 1);
+        if (next == index && _selected is not null)
+        {
+            ChannelList.Focus(FocusState.Programmatic);
+            return;
+        }
+        var vm = _rows[next];
+        SelectChannel(vm.Channel);
+        ChannelList.ScrollIntoView(vm);
+        ChannelList.Focus(FocusState.Programmatic);
+    }
+
+    // ── 收藏 ────────────────────────────────────────────────────
+
+    private void ToggleFavorite(LiveChannel channel)
+    {
+        var favorites = AppPrefs.Current.LiveFavorites;
+        bool nowFavorite;
+        if (favorites.Contains(channel.Key))
+        {
+            favorites.Remove(channel.Key);
+            nowFavorite = false;
+        }
+        else
+        {
+            favorites.Add(channel.Key);
+            nowFavorite = true;
+        }
+        AppPrefs.Save();
+
+        // 不重建 ItemsSource：行内星标 + 舞台星标即时更新，滚动位置保持不变。
+        foreach (var row in _rows)
+        {
+            if (ReferenceEquals(row.Channel, channel))
+            {
+                row.IsFavorite = nowFavorite;
+            }
+        }
+        UpdateFavOnlyVisual();
+        if (ReferenceEquals(_selected, channel))
+        {
+            ApplyStageFavorite(nowFavorite);
+        }
+        if (_favoritesOnly)
+        {
+            RefreshChannelList();
+        }
+    }
+
+    private void ApplyStageFavorite(bool favorite)
+    {
+        StageFavoriteIcon.Text = favorite ? "\uE735" : "\uE734";
+        StageFavoriteIcon.Foreground = favorite ? LivePagePalette.Accent : LivePagePalette.Paper;
+        StageFavoriteButton.BorderBrush = favorite ? LivePagePalette.Accent : LivePagePalette.LineStrong;
+        AutomationProperties.SetHelpText(StageFavoriteButton,
+            favorite ? "已收藏，点按取消收藏" : "未收藏，点按收藏");
+    }
+
+    private void RowFavorite_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ChannelVm vm })
+        {
+            ToggleFavorite(vm.Channel);
+        }
+    }
+
+    private void StageFavorite_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is not null)
+        {
+            ToggleFavorite(_selected);
+        }
+    }
+
+    // ── EPG（按频道缓存 + 防串台） ────────────────────────────────
 
     private async Task LoadEpgAsync(LiveChannel channel)
     {
+        var key = channel.Key;
+        var token = ++_epgRequestId;
         var epgUrl = AppPrefs.Current.LiveEpgUrl;
+
         if (string.IsNullOrWhiteSpace(epgUrl))
         {
-            EpgPillText.Text = "节目单未配置";
-            EpgDot.Fill = (Brush)Application.Current.Resources["FaintBrush"];
-            EpgNowTitle.Text = "没有配置节目单地址";
-            EpgNext.Text = "在「直播源」里填一个 XMLTV 地址即可显示节目单。";
-            EpgNowTime.Text = "";
-            EpgProgress.Value = 0;
-            EpgList.Children.Clear();
+            _epgCache[key] = new List<LiveProgram>();
+            if (IsCurrentEpgRequest(token, channel, key))
+            {
+                _epgLoading = false;
+                _programs = _epgCache[key];
+                RenderEpg();
+            }
             return;
         }
-        if (_epgLoading)
-        {
-            return;
-        }
-        _epgLoading = true;
-        if (_programs.Count == 0)
-        {
-            EpgNowTitle.Text = "正在加载节目单…";
-            EpgNext.Text = "";
-        }
+
         try
         {
-            _programs = await LiveService.LoadEpgAsync(epgUrl, channel.Name, channel.EpgId);
-            if (!ReferenceEquals(_selected, channel))
+            var list = await LiveService.LoadEpgAsync(epgUrl, channel.Name, channel.EpgId);
+            _epgCache[key] = list;
+            if (!IsCurrentEpgRequest(token, channel, key))
             {
                 return;
             }
+            _epgLoading = false;
+            _programs = list;
             RenderEpg();
             StartEpgTimer();
         }
-        catch (Exception ex)
+        catch
         {
-            EpgNowTitle.Text = "节目单加载失败";
-            EpgNext.Text = ex.Message;
-        }
-        finally
-        {
+            _epgCache[key] = new List<LiveProgram>();
+            if (!IsCurrentEpgRequest(token, channel, key))
+            {
+                return;
+            }
             _epgLoading = false;
+            _programs = new List<LiveProgram>();
+            RenderEpg();
         }
     }
+
+    private bool IsCurrentEpgRequest(int token, LiveChannel channel, string key)
+        => token == _epgRequestId &&
+           ReferenceEquals(_selected, channel) &&
+           string.Equals(_epgForChannel, key, StringComparison.Ordinal);
 
     private void StartEpgTimer()
     {
@@ -286,90 +790,344 @@ public sealed partial class LivePage : Page
 
     private void EpgTimer_Tick(object? sender, object e) => RenderEpg();
 
-    private void RenderEpg()
+    private void GuideReload_Click(object sender, RoutedEventArgs e)
     {
-        if (_selected is null || _programs.Count == 0)
+        if (_selected is null || _epgLoading)
         {
-            EpgNowTitle.Text = "这个频道没有节目单数据";
-            EpgNext.Text = "";
-            EpgNowTime.Text = "";
-            EpgProgress.Value = 0;
-            EpgList.Children.Clear();
-            EpgPillText.Text = "无节目单";
-            EpgDot.Fill = (Brush)Application.Current.Resources["FaintBrush"];
             return;
         }
-        var now = DateTimeOffset.Now;
-        var ordered = _programs.OrderBy(p => p.Start).ToList();
-        var current = ordered.FirstOrDefault(p => p.IsNow(now));
-        var next = ordered.FirstOrDefault(p => p.Start > now);
-        EpgPillText.Text = current is null ? "节目单" : "节目单 · 直播中";
-        EpgDot.Fill = current is null
-            ? (Brush)Application.Current.Resources["FaintBrush"]
-            : (Brush)Application.Current.Resources["OkBrush"];
+        _epgCache.Remove(_selected.Key);
+        _programs = new List<LiveProgram>();
+        _epgForChannel = _selected.Key;
+        _epgLoading = true;
+        _guideScrollToTop = true;
+        RenderEpg();
+        _ = LoadEpgAsync(_selected);
+    }
 
-        if (current is not null)
+    /// <summary>重画舞台底部「正在播出」与右侧今日节目单；弹层打开时一并刷新。</summary>
+    private void RenderEpg()
+    {
+        var now = DateTimeOffset.Now;
+        GuideDate.Text = FormatGuideDate(now);
+        var ordered = _programs.OrderBy(p => p.Start).ToList();
+        var hasUrl = !string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl);
+
+        if (_selected is not null)
         {
-            EpgNowTitle.Text = LiveService.DisplayTitle(current);
-            EpgNowTime.Text = current.RangeText;
-            var total = (current.End - current.Start).TotalSeconds;
-            var done = (now - current.Start).TotalSeconds;
-            EpgProgress.Value = total <= 0 ? 0 : Math.Clamp(done / total, 0, 1);
+            if (_epgLoading)
+            {
+                StageNowPill.Visibility = Visibility.Collapsed;
+                StageNowTitle.Text = "节目单加载中…";
+                StageProgressRow.Visibility = Visibility.Collapsed;
+                StageNextRow.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                var current = ordered.FirstOrDefault(p => p.IsNow(now));
+                var next = ordered.FirstOrDefault(p => p.Start > now);
+                if (current is not null)
+                {
+                    StageNowPill.Visibility = Visibility.Visible;
+                    StageNowTitle.Text = LiveService.DisplayTitle(current);
+                    StageProgressRow.Visibility = Visibility.Visible;
+                    var total = (current.End - current.Start).TotalSeconds;
+                    var done = (now - current.Start).TotalSeconds;
+                    StageProgress.Value = total <= 0 ? 0 : Math.Clamp(done / total, 0, 1);
+                    StageNowTime.Text = current.RangeText;
+                }
+                else
+                {
+                    StageNowPill.Visibility = Visibility.Collapsed;
+                    StageNowTitle.Text = ordered.Count == 0
+                        ? DefaultNowTitle
+                        : (hasUrl ? "正在播出 · 当前没有节目" : DefaultNowTitle);
+                    StageProgressRow.Visibility = Visibility.Collapsed;
+                }
+                if (next is not null)
+                {
+                    StageNextRow.Visibility = Visibility.Visible;
+                    StageNextText.Text = $"{next.Start:HH:mm} {LiveService.DisplayTitle(next)}";
+                }
+                else
+                {
+                    StageNextRow.Visibility = Visibility.Collapsed;
+                }
+            }
+        }
+
+        if (_selected is null)
+        {
+            GuideList.ItemsSource = null;
+            ShowGuideEmpty(loading: false, noUrl: false, noChannel: true);
+        }
+        else if (_epgLoading)
+        {
+            ShowGuideEmpty(loading: true, noUrl: false, noChannel: false);
+        }
+        else if (!hasUrl)
+        {
+            GuideList.ItemsSource = null;
+            ShowGuideEmpty(loading: false, noUrl: true, noChannel: false);
         }
         else
         {
-            EpgNowTitle.Text = "当前没有正在播出的节目";
-            EpgNowTime.Text = "";
-            EpgProgress.Value = 0;
+            var window = BuildGuideWindow(ordered, now);
+            if (window.Count == 0)
+            {
+                GuideList.ItemsSource = null;
+                ShowGuideEmpty(loading: false, noUrl: false, noChannel: false);
+            }
+            else
+            {
+                var offset = GuideScroll.VerticalOffset;
+                GuideEmpty.Visibility = Visibility.Collapsed;
+                GuideRing.IsActive = false;
+                GuideRing.Visibility = Visibility.Collapsed;
+                GuideScroll.Visibility = Visibility.Visible;
+                GuideList.ItemsSource = BuildEpgRows(window, now);
+                var top = _guideScrollToTop ? 0 : offset;
+                DispatcherQueue.TryEnqueue(() => GuideScroll.ChangeView(null, top, null, true));
+                _guideScrollToTop = false;
+            }
         }
-        EpgNext.Text = next is null
-            ? "今天没有更多节目"
-            : $"接下来 {next.RangeText} · {LiveService.DisplayTitle(next)}";
 
-        EpgList.Children.Clear();
-        foreach (var program in ordered.Where(p => p.End >= now).Take(12))
+        if (GuideOverlay.Visibility == Visibility.Visible)
         {
-            var isNow = program.IsNow(now);
-            var row = new Grid { Height = 30 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var time = new TextBlock
-            {
-                Text = program.RangeText,
-                FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
-                FontSize = 10,
-                Foreground = isNow
-                    ? (Brush)Application.Current.Resources["AccentBrush"]
-                    : (Brush)Application.Current.Resources["MutedBrush"],
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            var title = new TextBlock
-            {
-                Text = LiveService.DisplayTitle(program),
-                FontSize = 12.5,
-                Foreground = isNow
-                    ? (Brush)Application.Current.Resources["PaperBrush"]
-                    : (Brush)Application.Current.Resources["MutedBrush"],
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(time, 0);
-            Grid.SetColumn(title, 1);
-            row.Children.Add(time);
-            row.Children.Add(title);
-            EpgList.Children.Add(row);
+            RenderAllGuide();
         }
     }
 
-    // ── 操作 ─────────────────────────────────────────────────────
+    private void ShowGuideEmpty(bool loading, bool noUrl, bool noChannel)
+    {
+        GuideScroll.Visibility = Visibility.Collapsed;
+        GuideEmpty.Visibility = Visibility.Visible;
+        GuideRing.IsActive = loading;
+        GuideRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        GuideConfigButton.Visibility = !loading && noUrl ? Visibility.Visible : Visibility.Collapsed;
+        GuideReloadButton.Visibility = !loading && !noUrl && !noChannel ? Visibility.Visible : Visibility.Collapsed;
+        if (loading)
+        {
+            GuideEmptyTitle.Text = "节目单加载中…";
+            GuideEmptyHint.Text = "";
+        }
+        else if (noChannel)
+        {
+            GuideEmptyTitle.Text = "暂无节目单";
+            GuideEmptyHint.Text = "从左侧选择一个频道后查看今日节目单。";
+        }
+        else if (noUrl)
+        {
+            GuideEmptyTitle.Text = "暂无节目单";
+            GuideEmptyHint.Text = "还没有配置节目单地址\n在「直播源」里填写 XMLTV / EPG 地址后即可显示。";
+        }
+        else
+        {
+            GuideEmptyTitle.Text = "暂无节目单";
+            GuideEmptyHint.Text = "这个频道暂时没有节目单数据\n可以稍后重新加载，或换一个频道。";
+        }
+    }
 
-    private void Play_Click(object sender, RoutedEventArgs e)
+    /// <summary>今日节目单窗口：最近 2 档已播 + 正在播 + 后续 4 档。</summary>
+    private static List<LiveProgram> BuildGuideWindow(List<LiveProgram> ordered, DateTimeOffset now)
+    {
+        // 只取「今天」的节目（与今天 0–24 点有交集）。EPG 源跨零点还没更新时，
+        // 别把昨天深夜那两档「已播」当今日节目单挂在「今日节目单」里。
+        var dayStart = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, now.Offset);
+        var dayEnd = dayStart.AddDays(1);
+        var today = ordered.Where(p => p.End > dayStart && p.Start < dayEnd).ToList();
+        var window = new List<LiveProgram>();
+        window.AddRange(today.Where(p => p.End <= now).TakeLast(2));
+        window.AddRange(today.Where(p => p.IsNow(now)).Take(1));
+        window.AddRange(today.Where(p => p.Start > now).Take(4));
+        return window;
+    }
+
+    private static List<EpgRowVm> BuildEpgRows(IEnumerable<LiveProgram> programs, DateTimeOffset now)
+    {
+        var rows = new List<EpgRowVm>();
+        foreach (var program in programs)
+        {
+            var live = program.IsNow(now);
+            var past = program.End <= now;
+            var title = LiveService.DisplayTitle(program);
+            var progress = 0d;
+            if (live)
+            {
+                var total = (program.End - program.Start).TotalSeconds;
+                progress = total <= 0 ? 0 : Math.Clamp((now - program.Start).TotalSeconds / total, 0, 1);
+            }
+            var state = live ? "，直播中" : past ? "，已播" : "";
+            rows.Add(new EpgRowVm
+            {
+                StartText = program.Start.ToString("HH:mm", CultureInfo.InvariantCulture),
+                EndText = program.End.ToString("HH:mm", CultureInfo.InvariantCulture),
+                Title = title,
+                AutomationName = $"查看节目单：{title}，{program.Start:HH:mm} 至 {program.End:HH:mm}{state}",
+                RowBackground = live ? LivePagePalette.AccentSoft : LivePagePalette.Clear,
+                RowBorderBrush = live ? LivePagePalette.AccentBorder : LivePagePalette.Clear,
+                StartBrush = live ? LivePagePalette.Accent : LivePagePalette.Muted,
+                EndBrush = LivePagePalette.Faint,
+                TitleBrush = live ? LivePagePalette.Paper : (past ? LivePagePalette.Muted : LivePagePalette.Paper2),
+                TitleWeight = live ? FontWeights.SemiBold : FontWeights.Normal,
+                BadgeText = live ? "直播中" : past ? "已播" : "",
+                BadgeVisibility = live || past ? Visibility.Visible : Visibility.Collapsed,
+                BadgeBackground = live ? LivePagePalette.AccentSoft : LivePagePalette.Clear,
+                BadgeBorderBrush = live ? LivePagePalette.AccentBorderSoft : LivePagePalette.Clear,
+                BadgeForeground = live ? LivePagePalette.Accent : LivePagePalette.Faint,
+                ProgressVisibility = live ? Visibility.Visible : Visibility.Collapsed,
+                ProgressValue = progress,
+            });
+        }
+        return rows;
+    }
+
+    private static string FormatGuideDate(DateTimeOffset now)
+    {
+        var week = now.DayOfWeek switch
+        {
+            DayOfWeek.Monday => "周一",
+            DayOfWeek.Tuesday => "周二",
+            DayOfWeek.Wednesday => "周三",
+            DayOfWeek.Thursday => "周四",
+            DayOfWeek.Friday => "周五",
+            DayOfWeek.Saturday => "周六",
+            _ => "周日",
+        };
+        return $"{now.Month}月{now.Day}日 · {week}";
+    }
+
+    // ── 全部节目单弹层 ────────────────────────────────────────────
+
+    private void OpenGuide()
     {
         if (_selected is null)
         {
             return;
         }
-        PlayChannel(_selected);
+        GuideOverlay.Visibility = Visibility.Visible;
+        RenderAllGuide();
+        GuideCloseButton.Focus(FocusState.Programmatic);
+    }
+
+    private void OpenGuide_Click(object sender, RoutedEventArgs e) => OpenGuide();
+
+    private void GuideRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (GuideOverlay.Visibility != Visibility.Visible)
+        {
+            OpenGuide();
+        }
+    }
+
+    private void GuideDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        GuideOverlay.Visibility = Visibility.Collapsed;
+        FocusChannelList();
+    }
+
+    private void RenderAllGuide()
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+        var now = DateTimeOffset.Now;
+        var ordered = _programs.OrderBy(p => p.Start).ToList();
+        var hasUrl = !string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl);
+        AllGuideMeta.Text = $"{FormatGuideDate(now)} · {_selected.Name}";
+
+        if (_epgLoading)
+        {
+            ShowAllGuideEmpty("节目单加载中…", "", showConfig: false);
+            return;
+        }
+        if (!hasUrl)
+        {
+            ShowAllGuideEmpty("暂无节目单",
+                "还没有配置节目单地址。\n在「直播源」里填写 XMLTV / EPG 地址后即可查看今日节目单。",
+                showConfig: true);
+            return;
+        }
+
+        // 「当天」= 与今天有交集的节目（含跨零点的）。
+        var todayStart = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, now.Offset);
+        var todayEnd = todayStart.AddDays(1);
+        var today = ordered.Where(p => p.End > todayStart && p.Start < todayEnd).ToList();
+        if (today.Count == 0)
+        {
+            ShowAllGuideEmpty("暂无节目单", "这个频道今天没有节目单数据。", showConfig: false);
+            return;
+        }
+
+        var offset = AllGuideScroll.VerticalOffset;
+        AllGuideEmpty.Visibility = Visibility.Collapsed;
+        AllGuideScroll.Visibility = Visibility.Visible;
+        AllGuideList.ItemsSource = BuildEpgRows(today, now);
+        AllGuideCount.Text = $"{today.Count} 档节目";
+        DispatcherQueue.TryEnqueue(() => AllGuideScroll.ChangeView(null, offset, null, true));
+    }
+
+    private void ShowAllGuideEmpty(string title, string hint, bool showConfig)
+    {
+        AllGuideScroll.Visibility = Visibility.Collapsed;
+        AllGuideEmpty.Visibility = Visibility.Visible;
+        AllGuideEmptyTitle.Text = title;
+        AllGuideEmptyHint.Text = hint;
+        AllGuideConfigButton.Visibility = showConfig ? Visibility.Visible : Visibility.Collapsed;
+        AllGuideCount.Text = "";
+    }
+
+    // ── 直播源配置弹层（保留旧逻辑） ──────────────────────────────
+
+    private void Configure_Click(object sender, RoutedEventArgs e) => OpenConfig();
+
+    private void OpenConfig()
+    {
+        SourceBox.Text = AppPrefs.Current.LiveApiUrl;
+        EpgBox.Text = AppPrefs.Current.LiveEpgUrl;
+        ConfigOverlay.Visibility = Visibility.Visible;
+        SourceBox.Focus(FocusState.Programmatic);
+    }
+
+    private void ConfigDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        ConfigOverlay.Visibility = Visibility.Collapsed;
+        FocusChannelList();
+    }
+
+    private void GuideConfig_Click(object sender, RoutedEventArgs e)
+    {
+        GuideOverlay.Visibility = Visibility.Collapsed;
+        OpenConfig();
+    }
+
+    private async void ConfigSave_Click(object sender, RoutedEventArgs e)
+    {
+        var prefs = AppPrefs.Current;
+        prefs.LiveApiUrl = SourceBox.Text.Trim();
+        prefs.LiveEpgUrl = EpgBox.Text.Trim();
+        AppPrefs.Save();
+        ConfigOverlay.Visibility = Visibility.Collapsed;
+
+        _result = null;
+        _epgCache.Clear();
+        _programs = new List<LiveProgram>();
+        _epgForChannel = "";
+        _epgRequestId++;
+        _epgTimer?.Stop();
+        _epgLoading = false;
+        await ReloadAsync();
+    }
+
+    // ── 播放 / 切台 ──────────────────────────────────────────────
+
+    private void Play_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is not null)
+        {
+            PlayChannel(_selected);
+        }
     }
 
     private void PlayChannel(LiveChannel channel)
@@ -382,6 +1140,16 @@ public sealed partial class LivePage : Page
         var prefs = AppPrefs.Current;
         prefs.LiveLastChannel = channel.Key;
         AppPrefs.Save();
+
+        // 展平后的全频道列表 + 当前下标，供播放页内换台。
+        var channels = _all;
+        var index = channels.FindIndex(c => ReferenceEquals(c, channel));
+        if (index < 0)
+        {
+            channels = new List<LiveChannel> { channel };
+            index = 0;
+        }
+
         var info = new PlayInfoDto
         {
             Title = channel.Name,
@@ -408,103 +1176,114 @@ public sealed partial class LivePage : Page
             IsLive = true,
             LiveChannelName = channel.Name,
             LiveGroup = channel.Group,
+            LiveChannels = channels,
+            LiveChannelIndex = index,
         });
     }
 
-    private void NextLine_Click(object sender, RoutedEventArgs e)
-    {
-        if (_selected is null || _selected.Urls.Count <= 1)
-        {
-            return;
-        }
-        _selected.NextUrl();
-        ChannelMeta.Text = $"{_selected.Group} · 线路 {_selected.CurrentUrl + 1}/{_selected.Urls.Count}";
-        PlayChannel(_selected);
-    }
+    private void PrevChannel_Click(object sender, RoutedEventArgs e) => MoveSelection(-1);
 
-    private void Favorite_Click(object sender, RoutedEventArgs e)
-    {
-        if (_selected is null)
-        {
-            return;
-        }
-        var favorites = AppPrefs.Current.LiveFavorites;
-        if (favorites.Contains(_selected.Key))
-        {
-            favorites.Remove(_selected.Key);
-            ApplyFavoriteVisual(false);
-        }
-        else
-        {
-            favorites.Add(_selected.Key);
-            ApplyFavoriteVisual(true);
-        }
-        AppPrefs.Save();
-        RefreshChannelList();
-    }
-
-    private void Epg_Click(object sender, RoutedEventArgs e)
-    {
-        if (string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl))
-        {
-            OpenConfig();
-            return;
-        }
-        if (_selected is not null)
-        {
-            _ = LoadEpgAsync(_selected);
-        }
-    }
+    private void NextChannel_Click(object sender, RoutedEventArgs e) => MoveSelection(1);
 
     private void Reload_Click(object sender, RoutedEventArgs e) => _ = ReloadAsync();
 
-    private void Configure_Click(object sender, RoutedEventArgs e) => OpenConfig();
+    // ── 键盘：↑↓ 选台 · Enter 播放 · F 收藏 · E 节目单 · Esc 关弹层 ──
 
-    private void OpenConfig()
+    private void Page_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        SourceBox.Text = AppPrefs.Current.LiveApiUrl;
-        EpgBox.Text = AppPrefs.Current.LiveEpgUrl;
-        ConfigOverlay.Visibility = Visibility.Visible;
-        SourceBox.Focus(FocusState.Programmatic);
+        if (XamlRoot is null)
+        {
+            return;
+        }
+        var key = e.Key;
+
+        // 弹层优先：配置弹层只接管 Esc，把输入留给输入框。
+        if (ConfigOverlay.Visibility == Visibility.Visible)
+        {
+            if (key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                ConfigOverlay.Visibility = Visibility.Collapsed;
+                FocusChannelList();
+            }
+            return;
+        }
+        if (GuideOverlay.Visibility == Visibility.Visible)
+        {
+            if (key == VirtualKey.Escape || key == VirtualKey.E)
+            {
+                e.Handled = true;
+                GuideOverlay.Visibility = Visibility.Collapsed;
+                FocusChannelList();
+            }
+            return;
+        }
+
+        var focused = FocusManager.GetFocusedElement(XamlRoot);
+        if (focused is TextBox)
+        {
+            // 搜索框内不抢方向键 / 字符；Esc 清空搜索，空搜索时退回列表。
+            if (key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                if (ChannelSearch.Text.Length > 0)
+                {
+                    ChannelSearch.Text = "";
+                }
+                else
+                {
+                    FocusChannelList();
+                }
+            }
+            return;
+        }
+
+        switch (key)
+        {
+            case VirtualKey.Up:
+                e.Handled = true;
+                MoveSelection(-1);
+                break;
+            case VirtualKey.Down:
+                e.Handled = true;
+                MoveSelection(1);
+                break;
+            case VirtualKey.Enter:
+                // 焦点在按钮上时让按钮自己响应 Enter（观看直播 / 节目单 / 星标…）。
+                if (focused is Button)
+                {
+                    return;
+                }
+                e.Handled = true;
+                if (_selected is not null)
+                {
+                    PlayChannel(_selected);
+                }
+                break;
+            case VirtualKey.F:
+                e.Handled = true;
+                if (_selected is not null)
+                {
+                    ToggleFavorite(_selected);
+                    FocusChannelList();
+                }
+                break;
+            case VirtualKey.E:
+                e.Handled = true;
+                OpenGuide();
+                break;
+            case VirtualKey.Escape:
+                e.Handled = true;
+                if (ChannelSearch.Text.Length > 0)
+                {
+                    _syncingUi = true;
+                    ChannelSearch.Text = "";
+                    _syncingUi = false;
+                    _keyword = "";
+                    RefreshChannelList();
+                }
+                FocusChannelList();
+                break;
+        }
     }
-
-    private void ConfigDismiss_Click(object sender, RoutedEventArgs e)
-        => ConfigOverlay.Visibility = Visibility.Collapsed;
-
-    private async void ConfigSave_Click(object sender, RoutedEventArgs e)
-    {
-        var prefs = AppPrefs.Current;
-        prefs.LiveApiUrl = SourceBox.Text.Trim();
-        prefs.LiveEpgUrl = EpgBox.Text.Trim();
-        AppPrefs.Save();
-        ConfigOverlay.Visibility = Visibility.Collapsed;
-        _result = null;
-        _programs = new List<LiveProgram>();
-        await ReloadAsync();
-    }
-
-    private static string Shorten(string text, int max)
-        => string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..max] + "…";
-}
-
-/// <summary>频道列表行。</summary>
-public sealed class ChannelVm
-{
-    public ChannelVm(LiveChannel channel, string no, bool favorite)
-    {
-        Channel = channel;
-        No = no;
-        FavoriteMark = favorite ? "★" : "";
-    }
-
-    public LiveChannel Channel { get; }
-    public string No { get; }
-    public string Name => Channel.Name;
-    public string FavoriteMark { get; }
-}
-
-internal static class LiveChannelExtensions
-{
-    /// <summary>是否带了 EPG id（只影响详情里的提示文字）。</summary>
-    public static bool Epgs(this LiveChannel channel) => !string.IsNullOrWhiteSpace(channel.EpgId);
 }

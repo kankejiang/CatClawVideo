@@ -35,6 +35,12 @@ public sealed class PlayerRequest
     public string LiveChannelName { get; set; } = "";
 
     public string LiveGroup { get; set; } = "";
+
+    /// <summary>直播：整台频道列表（展平、按总台号顺序），用于直播播放页内换台。</summary>
+    public List<LiveChannel>? LiveChannels { get; set; }
+
+    /// <summary>直播：当前频道在 <see cref="LiveChannels"/> 里的下标。</summary>
+    public int LiveChannelIndex { get; set; }
 }
 
 /// <summary>海报墙卡片：把字符串封面转成 BitmapImage，避免 XAML 直接绑 string 不生效。</summary>

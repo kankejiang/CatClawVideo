@@ -76,6 +76,8 @@ public sealed class LiveLoadResult
     public List<LiveGroup> Groups { get; set; } = new();
     public string Source { get; set; } = "";
     public string Error { get; set; } = "";
+    /// <summary>M3U 头里带的 x-tvg-url（EPG 地址，可能为空）；用户没填 liveEpgUrl 时拿它兜底。</summary>
+    public string EpgUrl { get; set; } = "";
 
     public bool Ok => string.IsNullOrEmpty(Error) && Groups.Count > 0;
 

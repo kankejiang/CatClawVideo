@@ -4,233 +4,762 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="{StaticResource BgBrush}">
 
-    <Grid>
-        <Grid Margin="38,26,38,22">
+    <Page.Resources>
+        <!-- 频道行右侧的星标：28×28、无边框；悬停不抢眼 -->
+        <Style x:Key="RowStarButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
+        <!-- 舞台整块点击层：透明、铺满，位于内容之上、收藏按钮之下 -->
+        <Style x:Key="StageHitButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="IsTabStop" Value="False" />
+        </Style>
+
+        <!-- 舞台右上角收藏圆钮 -->
+        <Style x:Key="StageFavButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="#66000000" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,12,12,0" />
+        </Style>
+
+        <!-- 遮罩层整块点击关闭 -->
+        <Style x:Key="ScrimButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+            <Setter Property="Background" Value="#B30C0A08" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Height" Value="Auto" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="IsTabStop" Value="False" />
+        </Style>
+
+        <!-- 节目单行（右侧今日节目单 / 全部节目单弹层共用） -->
+        <DataTemplate x:Key="EpgRowTemplate">
+            <Button Style="{StaticResource ResultRowButtonStyle}" Click="GuideRow_Click"
+                    AutomationProperties.Name="{Binding AutomationName}" Margin="0,0,0,3" Padding="0">
+                <Border Background="{Binding RowBackground}" BorderBrush="{Binding RowBorderBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="8,7,8,7">
+                    <Grid ColumnSpacing="7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="34" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="1">
+                            <TextBlock Text="{Binding StartText}" FontFamily="{StaticResource MonoFont}"
+                                       FontSize="9.5" FontWeight="Bold" Foreground="{Binding StartBrush}" />
+                            <TextBlock Text="{Binding EndText}" FontFamily="{StaticResource MonoFont}"
+                                       FontSize="9" Foreground="{Binding EndBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}" FontSize="11.5" Foreground="{Binding TitleBrush}"
+                                       FontWeight="{Binding TitleWeight}" TextWrapping="Wrap" MaxLines="2"
+                                       TextTrimming="CharacterEllipsis" />
+                            <ProgressBar Height="2.5" Minimum="0" Maximum="1" Value="{Binding ProgressValue}"
+                                         Foreground="{StaticResource AccentBrush}" Background="#33FFFFFF"
+                                         Visibility="{Binding ProgressVisibility}" />
+                        </StackPanel>
+                        <Border Grid.Column="2" VerticalAlignment="Top" Visibility="{Binding BadgeVisibility}"
+                                Background="{Binding BadgeBackground}" BorderBrush="{Binding BadgeBorderBrush}"
+                                BorderThickness="1" CornerRadius="5" Padding="5,1,5,2">
+                            <TextBlock Text="{Binding BadgeText}" FontFamily="{StaticResource SansFont}"
+                                       FontSize="8" FontWeight="Bold" Foreground="{Binding BadgeForeground}"
+                                       TextWrapping="NoWrap" />
+                        </Border>
+                    </Grid>
+                </Border>
+            </Button>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid x:Name="Root">
+        <Grid x:Name="PageBody" Margin="38,12,38,14">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- 页头 -->
-            <Grid Grid.Row="0">
+            <!-- ── 顶条：LIVE CHANNELS / 频道统计 / 直播源 / 刷新 ── -->
+            <Border x:Name="TopBar" Grid.Row="0" Height="30"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Ellipse x:Name="TopLiveDot" Width="7" Height="7" Fill="{StaticResource AccentBrush}"
+                                 VerticalAlignment="Center" />
+                        <TextBlock Text="LIVE CHANNELS" FontFamily="{StaticResource MonoFont}" FontSize="10"
+                                   FontWeight="SemiBold" CharacterSpacing="160"
+                                   Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                        <Border Width="1" Height="10" Background="{StaticResource LineBrush}"
+                                VerticalAlignment="Center" Margin="5,0,5,0" />
+                        <TextBlock x:Name="ChannelCount" Text="正在读取直播源…"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                   Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="SourceButton" Style="{StaticResource GhostButtonStyle}" Height="30"
+                                Padding="10,0" CornerRadius="8" Click="Configure_Click"
+                                AutomationProperties.Name="配置直播源">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE713;" FontSize="12"
+                                          Foreground="{StaticResource AccentBrush}" />
+                                <TextBlock x:Name="SourceSummary" Text="直播源 · 未配置" FontSize="11.5"
+                                           Foreground="{StaticResource PaperBrush}" />
+                                <TextBlock x:Name="SourceHost" Text="" FontFamily="{StaticResource MonoFont}"
+                                           FontSize="9.5" Foreground="{StaticResource FaintBrush}"
+                                           MaxWidth="170" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70D;" FontSize="9"
+                                          Foreground="{StaticResource FaintBrush}" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RefreshButton" Style="{StaticResource GhostButtonStyle}" Height="30"
+                                Padding="10,0" CornerRadius="8" Click="Reload_Click"
+                                AutomationProperties.Name="刷新频道" ToolTipService.ToolTip="重新读取直播源 (F5)">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="12"
+                                          Foreground="{StaticResource AccentBrush}" />
+                                <TextBlock Text="刷新" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ── 三栏演播台：频道栏 300 | 舞台 * | 今日节目单 270 ── -->
+            <Grid x:Name="Console" Grid.Row="1" Margin="0,12,0,0" ColumnSpacing="14">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="300" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
-                    <TextBlock Text="LIVE / 直播" Style="{StaticResource EyebrowText}" />
-                    <TextBlock Text="打开就能看" Style="{StaticResource SerifPageTitle}" Margin="0,11,0,0" />
-                    <TextBlock x:Name="LiveIntro" Text="正在读取直播源…" Style="{StaticResource BodyMutedText}"
-                               FontSize="13" Margin="0,8,0,0" MaxWidth="620" TextWrapping="Wrap" />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
-                            VerticalAlignment="Bottom" Margin="0,0,0,3">
-                    <Button x:Name="EpgPill" Style="{StaticResource GhostButtonStyle}" Height="38" Padding="12,0"
-                            CornerRadius="8" Click="Epg_Click" AutomationProperties.Name="节目单">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
-                            <Ellipse x:Name="EpgDot" Width="6" Height="6" Fill="{StaticResource FaintBrush}" />
-                            <TextBlock x:Name="EpgPillText" Text="节目单" FontSize="12"
-                                       Foreground="{StaticResource MutedBrush}" />
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource GhostButtonStyle}" Height="38" Padding="12,0" CornerRadius="8"
-                            Click="Configure_Click" AutomationProperties.Name="配置直播源">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
-                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE713;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
-                            <TextBlock Text="直播源" FontSize="12" Foreground="{StaticResource PaperBrush}" />
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource PrimaryButtonStyle}" Height="38" Padding="14,0"
-                            Click="Reload_Click" AutomationProperties.Name="刷新频道">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
-                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="13"
-                                      Foreground="{StaticResource DarkInkBrush}" />
-                            <TextBlock Text="刷新" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{StaticResource DarkInkBrush}" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-            </Grid>
-
-            <!-- 三栏：分组 / 频道 / 节目单 -->
-            <Grid Grid.Row="1" Margin="0,22,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="184" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="372" />
+                    <ColumnDefinition Width="270" />
                 </Grid.ColumnDefinitions>
 
-                <!-- 分组 -->
-                <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}"
-                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12"
-                        Padding="10,12,10,12">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="分组" Style="{StaticResource EyebrowText}" Margin="6,0,0,10" />
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel x:Name="GroupList" Spacing="2" />
-                        </ScrollViewer>
-                    </Grid>
-                </Border>
+                <!-- 左栏：搜索 + 只看收藏 + 分组 + 频道列表 -->
+                <Grid Grid.Column="0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
 
-                <!-- 频道列表 -->
-                <Border Grid.Column="1" Margin="14,0,14,0" Background="{StaticResource SurfaceBrush}"
-                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12"
-                        Padding="14,12,14,12">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Grid Grid.Row="0" Margin="0,0,0,10">
-                            <TextBox x:Name="ChannelSearch" Style="{StaticResource SearchTextBoxStyle}"
-                                     PlaceholderText="搜索频道" Height="34" Padding="30,0,10,0"
-                                     TextChanged="ChannelSearch_TextChanged" />
+                    <Grid Grid.Row="0" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                            <TextBox x:Name="ChannelSearch" Style="{StaticResource SearchTextBoxStyle}" Height="34"
+                                     Padding="30,0,8,0" PlaceholderText="搜索频道 / 分组"
+                                     TextChanged="ChannelSearch_TextChanged" AutomationProperties.Name="搜索频道" />
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE721;" FontSize="12"
                                       Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Left"
-                                      VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False" />
-                            <TextBlock x:Name="ChannelCount" Text="—" HorizontalAlignment="Right"
-                                       VerticalAlignment="Center" Margin="0,0,4,0"
-                                       Style="{StaticResource MonoFaintText}" />
+                                      VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False" />
                         </Grid>
-                        <ListView x:Name="ChannelList" Grid.Row="1" IsItemClickEnabled="True"
-                                  ItemClick="Channel_ItemClick" SelectionMode="None"
-                                  Background="Transparent" BorderThickness="0"
-                                  HorizontalContentAlignment="Stretch">
+                        <Button x:Name="FavOnlyButton" Grid.Column="1" Style="{StaticResource GhostButtonStyle}"
+                                Height="34" Padding="9,0" CornerRadius="9" Click="FavOnly_Click"
+                                AutomationProperties.Name="只看收藏">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock x:Name="FavOnlyIcon" Text="&#xE734;"
+                                           FontFamily="{StaticResource IconFont}" FontSize="12"
+                                           Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="FavOnlyCount" Text="0" FontFamily="{StaticResource MonoFont}"
+                                           FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <ScrollViewer x:Name="GroupScroll" Grid.Row="1" Margin="0,8,0,8"
+                                  HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled"
+                                  VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="GroupChips" Orientation="Horizontal" Spacing="5" />
+                    </ScrollViewer>
+
+                    <Grid Grid.Row="2">
+                        <ListView x:Name="ChannelList" IsItemClickEnabled="True" ItemClick="Channel_ItemClick"
+                                  SelectionMode="None" Background="Transparent" BorderThickness="0"
+                                  Padding="0" Margin="0" HorizontalContentAlignment="Stretch"
+                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                  AutomationProperties.Name="频道列表">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="MinHeight" Value="0" />
+                                    <Setter Property="Margin" Value="0" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                    <Setter Property="IsTabStop" Value="False" />
+                                </Style>
+                            </ListView.ItemContainerStyle>
                             <ListView.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Height="40" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding No}" Width="30"
-                                                   Style="{StaticResource MonoFaintText}"
-                                                   VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13.5"
-                                                   Foreground="{StaticResource PaperBrush}"
-                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{Binding FavoriteMark}" FontSize="11"
-                                                   Foreground="{StaticResource AccentBrush}"
-                                                   VerticalAlignment="Center" />
+                                    <Grid Height="54" Margin="0,0,0,2">
+                                        <Border Background="{Binding RowBackground}"
+                                                BorderBrush="{Binding RowBorderBrush}"
+                                                BorderThickness="1" CornerRadius="11" />
+                                        <Border Width="3" Height="26" CornerRadius="2"
+                                                Background="{StaticResource AccentBrush}"
+                                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                Visibility="{Binding AccentBarVisibility}" Margin="3,0,0,0" />
+                                        <Grid Margin="10,0,4,0" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="20" />
+                                                <ColumnDefinition Width="36" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="28" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding No}"
+                                                       FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                                       Foreground="{Binding NoBrush}" HorizontalAlignment="Right"
+                                                       VerticalAlignment="Center" />
+                                            <Border Grid.Column="1" Width="36" Height="36" CornerRadius="11"
+                                                    Background="{Binding EmblemBackground}"
+                                                    BorderBrush="#2EFFFFFF" BorderThickness="1"
+                                                    VerticalAlignment="Center">
+                                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding EmblemTop}"
+                                                               FontFamily="{StaticResource MonoFont}" FontSize="6"
+                                                               FontWeight="Bold" Foreground="#E6FFFFFF"
+                                                               HorizontalAlignment="Center" CharacterSpacing="20"
+                                                               Visibility="{Binding EmblemTopVisibility}" />
+                                                    <TextBlock Text="{Binding EmblemMain}" FontSize="{Binding EmblemMainSize}"
+                                                               FontWeight="Bold" Foreground="#FFFFFFFF"
+                                                               HorizontalAlignment="Center" TextWrapping="NoWrap" />
+                                                </StackPanel>
+                                            </Border>
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" FontSize="14"
+                                                           FontWeight="SemiBold" Foreground="{Binding NameBrush}"
+                                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                                <TextBlock Text="{Binding Meta}" FontFamily="{StaticResource MonoFont}"
+                                                           FontSize="9" Foreground="{StaticResource FaintBrush}"
+                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                                           TextWrapping="NoWrap" />
+                                            </StackPanel>
+                                            <Button Grid.Column="3" Style="{StaticResource RowStarButtonStyle}"
+                                                    Click="RowFavorite_Click"
+                                                    AutomationProperties.Name="{Binding FavoriteAutomationName}"
+                                                    ToolTipService.ToolTip="{Binding FavoriteAutomationName}"
+                                                    VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                <TextBlock Text="{Binding StarGlyph}"
+                                                           FontFamily="{StaticResource IconFont}" FontSize="13"
+                                                           Foreground="{Binding StarBrush}" />
+                                            </Button>
+                                        </Grid>
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <StackPanel x:Name="ChannelEmpty" Grid.Row="1" Visibility="Collapsed"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <TextBlock Text="没有匹配的频道" Style="{StaticResource BodyMutedText}"
-                                       HorizontalAlignment="Center" />
+
+                        <StackPanel x:Name="ChannelEmpty" Visibility="Collapsed"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Spacing="6" MaxWidth="230">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE734;" FontSize="22"
+                                      Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="ChannelEmptyTitle" Text="没有匹配的频道" FontSize="13.5"
+                                       FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       HorizontalAlignment="Center" TextAlignment="Center" />
+                            <TextBlock x:Name="ChannelEmptyHint" Text="" Style="{StaticResource BodyMutedText}"
+                                       FontSize="11.5" TextAlignment="Center" TextWrapping="Wrap" />
+                            <Button x:Name="ClearFilterButton" Style="{StaticResource TextButtonStyle}"
+                                    Height="30" Padding="10,0" Click="ClearFilters_Click"
+                                    AutomationProperties.Name="清空筛选" HorizontalAlignment="Center">
+                                <TextBlock Text="清空筛选" FontSize="11.5" Foreground="{StaticResource AccentBrush}" />
+                            </Button>
                         </StackPanel>
                     </Grid>
-                </Border>
+                </Grid>
 
-                <!-- 频道详情 + 节目单 -->
-                <Border Grid.Column="2" Background="{StaticResource SurfaceBrush}"
-                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14"
-                        Padding="20,18,20,18">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
+                <!-- 中栏：直播舞台 + 观看直播 / 节目单 / 切台 + 快捷键提示 -->
+                <StackPanel x:Name="CenterStack" Grid.Column="1" VerticalAlignment="Center"
+                            HorizontalAlignment="Stretch" MaxWidth="820">
+                    <Grid x:Name="StageHost" Height="354" SizeChanged="StageHost_SizeChanged">
+                        <Border x:Name="StageCard" CornerRadius="14" Background="{StaticResource Surface2Brush}"
+                                BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                            <Grid>
+                                <Grid x:Name="StageContent">
+                                    <!-- 右下角超大半透明 ghost 主字 -->
+                                    <TextBlock x:Name="StageGhost" Text="" FontFamily="{StaticResource SerifFont}"
+                                               FontSize="150" FontWeight="Bold" Foreground="#14FFFFFF"
+                                               HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                               Margin="0,0,12,0" TextWrapping="NoWrap" IsHitTestVisible="False"
+                                               TextTrimming="CharacterEllipsis" />
 
-                        <StackPanel Grid.Row="0" Spacing="4">
-                            <TextBlock x:Name="NowPlaying" Text="未选择频道" Style="{StaticResource EyebrowText}" />
-                            <TextBlock x:Name="ChannelName" Text="—" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="26" FontWeight="SemiBold"
-                                       Foreground="{StaticResource PaperBrush}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="ChannelMeta" Text="" Style="{StaticResource MonoFaintText}" />
-                        </StackPanel>
+                                    <!-- 下 / 上压暗，保证叠字可读 -->
+                                    <Border VerticalAlignment="Bottom" Height="200" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0.5,1" EndPoint="0.5,0">
+                                                <GradientStop Color="#F20C0A08" Offset="0" />
+                                                <GradientStop Color="#990C0A08" Offset="0.44" />
+                                                <GradientStop Color="#000C0A08" Offset="1" />
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Border VerticalAlignment="Top" Height="78" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                                <GradientStop Color="#800C0A08" Offset="0" />
+                                                <GradientStop Color="#000C0A08" Offset="1" />
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
 
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="0,16,0,0">
-                            <Button x:Name="PlayButton" Style="{StaticResource PrimaryButtonStyle}" Height="38"
-                                    Padding="16,0" Click="Play_Click" AutomationProperties.Name="播放频道">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="14"
-                                              Foreground="{StaticResource DarkInkBrush}" />
-                                    <TextBlock Text="播放" FontSize="12.5" FontWeight="SemiBold"
-                                               Foreground="{StaticResource DarkInkBrush}" />
+                                    <!-- 舞台内容：顶部 LIVE / HD；中部徽标 + 频道名 + 台号；底部正在播出 -->
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+
+                                        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6"
+                                                    Margin="13,12,12,0">
+                                            <Border Background="{StaticResource AccentBrush}" CornerRadius="6"
+                                                    Padding="8,4,8,4">
+                                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                                    <Ellipse Width="5" Height="5" Fill="{StaticResource DarkInkBrush}"
+                                                             VerticalAlignment="Center" />
+                                                    <TextBlock Text="LIVE" FontFamily="{StaticResource MonoFont}"
+                                                               FontSize="9" FontWeight="Bold"
+                                                               Foreground="{StaticResource DarkInkBrush}"
+                                                               CharacterSpacing="90" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#1FFFFFFF" BorderBrush="#3DFFFFFF"
+                                                    BorderThickness="1" CornerRadius="5" Padding="6,3,6,3"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="HD" FontFamily="{StaticResource MonoFont}"
+                                                           FontSize="8" FontWeight="SemiBold"
+                                                           Foreground="#D9FFFFFF" CharacterSpacing="60" />
+                                            </Border>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Row="1" HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center" MaxWidth="440">
+                                            <Border x:Name="StageEmblem" Width="72" Height="72" CornerRadius="16"
+                                                    Background="{StaticResource Surface2Brush}"
+                                                    BorderBrush="#33FFFFFF" BorderThickness="1"
+                                                    HorizontalAlignment="Center">
+                                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="StageEmblemTop" Text=""
+                                                               FontFamily="{StaticResource MonoFont}" FontSize="8.5"
+                                                               FontWeight="Bold" Foreground="#E6FFFFFF"
+                                                               HorizontalAlignment="Center" CharacterSpacing="30" />
+                                                    <TextBlock x:Name="StageEmblemMain" Text=""
+                                                               FontSize="28" FontWeight="Bold"
+                                                               Foreground="#FFFFFFFF"
+                                                               HorizontalAlignment="Center" TextWrapping="NoWrap" />
+                                                </StackPanel>
+                                            </Border>
+                                            <TextBlock x:Name="ChannelName" Text="—"
+                                                       FontFamily="{StaticResource SerifFont}" FontSize="30"
+                                                       FontWeight="SemiBold" Foreground="#FFF7F0E6"
+                                                       TextAlignment="Center" TextWrapping="NoWrap"
+                                                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"
+                                                       Margin="0,10,0,0" />
+                                            <TextBlock x:Name="ChannelMeta" Text="" FontFamily="{StaticResource MonoFont}"
+                                                       FontSize="9" CharacterSpacing="150" Foreground="#A6FFFFFF"
+                                                       TextAlignment="Center" TextWrapping="NoWrap"
+                                                       HorizontalAlignment="Center" Margin="0,5,0,0" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Row="2" Margin="14,0,14,12" Spacing="5">
+                                            <Grid ColumnSpacing="7">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border x:Name="StageNowPill" Grid.Column="0" VerticalAlignment="Center"
+                                                        Background="#26E7A23E" BorderBrush="#59E7A23E"
+                                                        BorderThickness="1" CornerRadius="5" Padding="6,2,6,3">
+                                                    <TextBlock Text="正在播出" FontSize="9" FontWeight="Bold"
+                                                               Foreground="{StaticResource AccentBrush}"
+                                                               CharacterSpacing="40" />
+                                                </Border>
+                                                <TextBlock x:Name="StageNowTitle" Grid.Column="1"
+                                                           Text="正在播出 · 暂无节目单" FontSize="15.5"
+                                                           FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                            <Grid x:Name="StageProgressRow" ColumnSpacing="8" Visibility="Collapsed">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <ProgressBar x:Name="StageProgress" Grid.Column="0" Height="3"
+                                                             Minimum="0" Maximum="1" Value="0"
+                                                             Foreground="{StaticResource AccentBrush}"
+                                                             Background="#33FFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="StageNowTime" Grid.Column="1" Text=""
+                                                           FontFamily="{StaticResource MonoFont}" FontSize="9"
+                                                           Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <Grid x:Name="StageNextRow" ColumnSpacing="6" Visibility="Collapsed">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="接下来"
+                                                           FontFamily="{StaticResource MonoFont}" FontSize="8"
+                                                           CharacterSpacing="90" Foreground="#6BFFFFFF"
+                                                           VerticalAlignment="Center" />
+                                                <TextBlock x:Name="StageNextText" Grid.Column="1" Text=""
+                                                           FontSize="10" Foreground="#94FFFFFF"
+                                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Grid>
+                                </Grid>
+
+                                <!-- 未选中频道时的占位 -->
+                                <StackPanel x:Name="StagePlaceholder" Visibility="Collapsed"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="24"
+                                              Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="StagePlaceholderTitle" Text="未选择频道"
+                                               FontFamily="{StaticResource SerifFont}" FontSize="22"
+                                               FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="StagePlaceholderHint" Text="从左侧列表挑一个频道开始"
+                                               Style="{StaticResource BodyMutedText}" FontSize="16"
+                                               HorizontalAlignment="Center" TextAlignment="Center" />
                                 </StackPanel>
-                            </Button>
-                            <Button x:Name="FavoriteButton" Style="{StaticResource GhostButtonStyle}" Height="38"
-                                    Padding="12,0" Click="Favorite_Click" AutomationProperties.Name="收藏频道">
-                                <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon x:Name="FavoriteIcon" FontFamily="{StaticResource IconFont}"
-                                              Glyph="&#xE734;" FontSize="13" Foreground="{StaticResource PaperBrush}" />
-                                    <TextBlock x:Name="FavoriteText" Text="收藏" FontSize="12"
-                                               Foreground="{StaticResource PaperBrush}" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="NextLineButton" Style="{StaticResource GhostButtonStyle}" Height="38"
-                                    Padding="12,0" Click="NextLine_Click" Visibility="Collapsed"
-                                    AutomationProperties.Name="换线路">
-                                <TextBlock Text="换线" FontSize="12" Foreground="{StaticResource PaperBrush}" />
-                            </Button>
-                        </StackPanel>
+                            </Grid>
+                        </Border>
 
-                        <ScrollViewer Grid.Row="2" Margin="0,18,0,0" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="10">
-                                <Border Background="{StaticResource Surface2Brush}" CornerRadius="10"
-                                        Padding="14,12,14,12">
-                                    <StackPanel Spacing="6">
-                                        <Grid>
-                                            <TextBlock Text="正在播出" Style="{StaticResource EyebrowText}" />
-                                            <TextBlock x:Name="EpgNowTime" Text="" HorizontalAlignment="Right"
-                                                       Style="{StaticResource MonoFaintText}" />
-                                        </Grid>
-                                        <TextBlock x:Name="EpgNowTitle" Text="—" FontSize="15"
-                                                   Foreground="{StaticResource PaperBrush}"
-                                                   TextWrapping="Wrap" />
-                                        <ProgressBar x:Name="EpgProgress" Minimum="0" Maximum="1" Value="0"
-                                                     Height="3" Margin="0,4,0,0"
-                                                     Foreground="{StaticResource AccentBrush}" />
-                                        <Grid>
-                                            <TextBlock x:Name="EpgNext" Text="" Style="{StaticResource MonoFaintText}"
-                                                       TextWrapping="Wrap" />
-                                        </Grid>
-                                    </StackPanel>
-                                </Border>
-                                <StackPanel x:Name="EpgList" Spacing="2" />
+                        <!-- 整块舞台点击播放（在内容之上、收藏星标之下） -->
+                        <Button x:Name="StagePlayButton" Style="{StaticResource StageHitButtonStyle}"
+                                Click="Play_Click" AutomationProperties.Name="播放当前频道"
+                                ToolTipService.ToolTip="点按播放当前频道" />
+                        <Button x:Name="StageFavoriteButton" Style="{StaticResource StageFavButtonStyle}"
+                                Click="StageFavorite_Click" AutomationProperties.Name="收藏频道">
+                            <TextBlock x:Name="StageFavoriteIcon" Text="&#xE734;"
+                                       FontFamily="{StaticResource IconFont}" FontSize="15"
+                                       Foreground="{StaticResource PaperBrush}" />
+                        </Button>
+                    </Grid>
+
+                    <Grid Margin="0,10,0,0" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="WatchButton" Grid.Column="0" Style="{StaticResource PrimaryButtonStyle}"
+                                Height="42" CornerRadius="11" HorizontalAlignment="Stretch" Click="Play_Click"
+                                AutomationProperties.Name="播放频道">
+                            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="14"
+                                          Foreground="{StaticResource DarkInkBrush}" />
+                                <TextBlock Text="观看直播" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{StaticResource DarkInkBrush}" />
                             </StackPanel>
-                        </ScrollViewer>
+                        </Button>
+                        <Button x:Name="GuideButton" Grid.Column="1" Style="{StaticResource GhostButtonStyle}"
+                                Height="42" Padding="16,0" CornerRadius="11" Click="OpenGuide_Click"
+                                AutomationProperties.Name="打开节目单">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE787;" FontSize="13"
+                                          Foreground="{StaticResource PaperBrush}" />
+                                <TextBlock Text="节目单" FontSize="12.5" Foreground="{StaticResource PaperBrush}" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="PrevChannelButton" Grid.Column="2" Style="{StaticResource GhostButtonStyle}"
+                                Width="42" Height="42" Padding="0" CornerRadius="11" Click="PrevChannel_Click"
+                                AutomationProperties.Name="上一频道" ToolTipService.ToolTip="上一频道 (↑)">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70E;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                        </Button>
+                        <Button x:Name="NextChannelButton" Grid.Column="3" Style="{StaticResource GhostButtonStyle}"
+                                Width="42" Height="42" Padding="0" CornerRadius="11" Click="NextChannel_Click"
+                                AutomationProperties.Name="下一频道" ToolTipService.ToolTip="下一频道 (↓)">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70D;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                        </Button>
                     </Grid>
-                </Border>
+
+                    <TextBlock x:Name="ShortcutHint" Text="↑↓ 选台 · Enter 播放 · F 收藏 · E 节目单"
+                               FontFamily="{StaticResource MonoFont}" FontSize="8.5"
+                               CharacterSpacing="50" Foreground="{StaticResource FaintBrush}"
+                               HorizontalAlignment="Center" Margin="0,9,0,0" />
+                </StackPanel>
+
+                <!-- 右栏：PROGRAM GUIDE 今日节目单 -->
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Border x:Name="GuidePanel" Grid.Row="0" Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="16"
+                            Padding="12,12,12,10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="PROGRAM GUIDE" FontFamily="{StaticResource MonoFont}"
+                                               FontSize="8.5" FontWeight="SemiBold" CharacterSpacing="140"
+                                               Foreground="{StaticResource AccentBrush}" />
+                                    <TextBlock Text="今日节目单" FontSize="14.5" FontWeight="Bold"
+                                               Foreground="{StaticResource PaperBrush}" Margin="0,3,0,0" />
+                                </StackPanel>
+                                <Button x:Name="GuideAllButton" Grid.Column="1" Style="{StaticResource TextButtonStyle}"
+                                        Height="24" Padding="6,0" VerticalAlignment="Top" Click="OpenGuide_Click"
+                                        AutomationProperties.Name="打开全部节目单"
+                                        ToolTipService.ToolTip="查看今日全部节目">
+                                    <TextBlock Text="全部 →" FontSize="10.5"
+                                               Foreground="{StaticResource AccentBrush}" />
+                                </Button>
+                            </Grid>
+
+                            <TextBlock x:Name="GuideDate" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
+                                       FontSize="9.5" Margin="0,4,0,6" />
+
+                            <Grid Grid.Row="2">
+                                <ScrollViewer x:Name="GuideScroll" VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl x:Name="GuideList" ItemTemplate="{StaticResource EpgRowTemplate}" />
+                                </ScrollViewer>
+
+                                <StackPanel x:Name="GuideEmpty" Visibility="Collapsed"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            Spacing="6" MaxWidth="230">
+                                    <ProgressRing x:Name="GuideRing" Width="22" Height="22" IsActive="False"
+                                                  Foreground="{StaticResource AccentBrush}" Visibility="Collapsed" />
+                                    <TextBlock x:Name="GuideEmptyTitle" Text="暂无节目单" FontSize="11.5"
+                                               FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="GuideEmptyHint" Text="" FontSize="10.5"
+                                               Foreground="{StaticResource FaintBrush}" TextAlignment="Center"
+                                               TextWrapping="Wrap" LineHeight="17" />
+                                    <Button x:Name="GuideConfigButton" Style="{StaticResource TextButtonStyle}"
+                                            Height="28" Padding="8,0" Click="Configure_Click"
+                                            AutomationProperties.Name="配置节目单" Visibility="Collapsed">
+                                        <TextBlock Text="配置节目单" FontSize="10.5"
+                                                   Foreground="{StaticResource AccentBrush}" />
+                                    </Button>
+                                    <Button x:Name="GuideReloadButton" Style="{StaticResource TextButtonStyle}"
+                                            Height="28" Padding="8,0" Click="GuideReload_Click"
+                                            AutomationProperties.Name="重新加载节目单" Visibility="Collapsed">
+                                        <TextBlock Text="重新加载" FontSize="10.5"
+                                                   Foreground="{StaticResource AccentBrush}" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <TextBlock x:Name="GuideFooter" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
+                               FontSize="9" Margin="4,7,4,0" TextTrimming="CharacterEllipsis" />
+                </Grid>
             </Grid>
+
+            <!-- ── 整块内容区状态：加载中 / 错误 / 无频道 ── -->
+            <StackPanel x:Name="StatePanel" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10"
+                        MaxWidth="560">
+                <ProgressRing x:Name="StateRing" Width="28" Height="28" IsActive="False"
+                              Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" />
+                <TextBlock x:Name="StateTitle" Text="正在准备直播源" FontFamily="{StaticResource SerifFont}"
+                           FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                           HorizontalAlignment="Center" TextAlignment="Center" />
+                <TextBlock x:Name="LiveIntro" Text="正在读取直播源…" Style="{StaticResource BodyMutedText}"
+                           FontSize="12.5" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="540"
+                           LineHeight="21" HorizontalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center"
+                            Margin="0,4,0,0">
+                    <Button x:Name="StateRetryButton" Style="{StaticResource PrimaryButtonStyle}" Height="36"
+                            Padding="16,0" CornerRadius="9" Click="Reload_Click"
+                            AutomationProperties.Name="重试" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="12"
+                                      Foreground="{StaticResource DarkInkBrush}" />
+                            <TextBlock Text="重试" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{StaticResource DarkInkBrush}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="StateConfigButton" Style="{StaticResource GhostButtonStyle}" Height="36"
+                            Padding="14,0" CornerRadius="9" Click="Configure_Click"
+                            AutomationProperties.Name="配置直播源" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE713;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="配置直播源" FontSize="12"
+                                       Foreground="{StaticResource PaperBrush}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </StackPanel>
         </Grid>
 
-        <!-- 直播源配置 -->
+        <!-- ── 全部节目单弹层（560×560，Esc 可关） ── -->
+        <Grid x:Name="GuideOverlay" Visibility="Collapsed">
+            <Button x:Name="GuideScrim" Style="{StaticResource ScrimButtonStyle}"
+                    Click="GuideDismiss_Click" AutomationProperties.Name="关闭全部节目单遮罩" />
+            <Border x:Name="AllGuideCard" Width="560" Height="560" HorizontalAlignment="Center"
+                    VerticalAlignment="Center" Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" CornerRadius="16"
+                    Padding="22,18,22,16">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="PROGRAM GUIDE" FontFamily="{StaticResource MonoFont}" FontSize="8.5"
+                                       FontWeight="SemiBold" CharacterSpacing="140"
+                                       Foreground="{StaticResource AccentBrush}" />
+                            <TextBlock Text="今日节目单" FontFamily="{StaticResource SerifFont}" FontSize="24"
+                                       FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                        <Button x:Name="GuideCloseButton" Grid.Column="1" Style="{StaticResource IconButtonStyle}"
+                                Width="32" Height="32" CornerRadius="16" VerticalAlignment="Top"
+                                Click="GuideDismiss_Click" AutomationProperties.Name="关闭节目单"
+                                ToolTipService.ToolTip="关闭 (Esc)">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                        </Button>
+                    </Grid>
+
+                    <TextBlock x:Name="AllGuideMeta" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
+                               FontSize="9.5" Margin="0,5,0,10" TextTrimming="CharacterEllipsis" />
+
+                    <Grid Grid.Row="2">
+                        <ScrollViewer x:Name="AllGuideScroll" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="AllGuideList" ItemTemplate="{StaticResource EpgRowTemplate}" />
+                        </ScrollViewer>
+                        <StackPanel x:Name="AllGuideEmpty" Visibility="Collapsed"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Spacing="6" MaxWidth="330">
+                            <TextBlock x:Name="AllGuideEmptyTitle" Text="暂无节目单" FontSize="13.5"
+                                       FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock x:Name="AllGuideEmptyHint" Text="" Style="{StaticResource BodyMutedText}"
+                                       FontSize="11.5" TextAlignment="Center" TextWrapping="Wrap"
+                                       LineHeight="19" />
+                            <Button x:Name="AllGuideConfigButton" Style="{StaticResource TextButtonStyle}"
+                                    Height="30" Padding="10,0" Click="GuideConfig_Click"
+                                    AutomationProperties.Name="配置节目单" Visibility="Collapsed">
+                                <TextBlock Text="配置节目单" FontSize="11.5"
+                                           Foreground="{StaticResource AccentBrush}" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Grid.Row="3" Margin="0,10,0,0">
+                        <TextBlock Text="Esc 关闭 · ↑↓ 选台 · Enter 播放" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="8.5" CharacterSpacing="50"
+                                   Foreground="{StaticResource FaintBrush}" />
+                        <TextBlock x:Name="AllGuideCount" Text="" HorizontalAlignment="Right"
+                                   Style="{StaticResource MonoFaintText}" FontSize="8.5" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- ── 直播源配置弹层（保留旧版 SourceBox / EpgBox / ConfigOverlay） ── -->
         <Grid x:Name="ConfigOverlay" Visibility="Collapsed">
-            <Button HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="#66000000"
-                    BorderThickness="0" Padding="0" IsTabStop="False" Click="ConfigDismiss_Click" />
+            <Button x:Name="ConfigScrim" Style="{StaticResource ScrimButtonStyle}"
+                    Click="ConfigDismiss_Click" AutomationProperties.Name="关闭直播源配置遮罩" />
             <Border Width="520" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineStrongBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="26,22,26,22">
                 <StackPanel Spacing="12">
-                    <TextBlock Text="直播源" FontFamily="{StaticResource SerifFont}" FontSize="22"
-                               FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="LIVE SOURCE" Style="{StaticResource EyebrowText}"
+                                       Foreground="{StaticResource AccentBrush}" />
+                            <TextBlock Text="直播源" FontFamily="{StaticResource SerifFont}" FontSize="22"
+                                       FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       Margin="0,3,0,0" />
+                        </StackPanel>
+                        <Button x:Name="ConfigCloseButton" Grid.Column="1" Style="{StaticResource IconButtonStyle}"
+                                Width="32" Height="32" CornerRadius="16" VerticalAlignment="Top"
+                                Click="ConfigDismiss_Click" AutomationProperties.Name="关闭直播源配置">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                        </Button>
+                    </Grid>
                     <TextBlock Text="支持 TXT（分组,#genre#）与 M3U（#EXTM3U）地址；也可以直接粘贴内容。留空则用当前订阅里的 lives 段。"
                                Style="{StaticResource BodyMutedText}" FontSize="12" TextWrapping="Wrap" />
+                    <TextBlock Text="直播源地址 / 内容" Style="{StaticResource EyebrowText}" />
                     <TextBox x:Name="SourceBox" Style="{StaticResource FormTextBoxStyle}" Height="86"
                              AcceptsReturn="True" TextWrapping="Wrap"
-                             PlaceholderText="https://example.com/live.txt 或 /path/live.m3u" />
+                             PlaceholderText="https://example.com/live.txt 或 /path/live.m3u"
+                             AutomationProperties.Name="直播源地址" />
                     <TextBlock Text="节目单（XMLTV，可选）" Style="{StaticResource EyebrowText}" />
                     <TextBox x:Name="EpgBox" Style="{StaticResource FormTextBoxStyle}" Height="34"
-                             PlaceholderText="http://example.com/epg.xml" />
-                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,6,0,0">
-                        <Button Style="{StaticResource GhostButtonStyle}" Height="34" Padding="16,0"
-                                CornerRadius="8" Click="ConfigDismiss_Click">
+                             PlaceholderText="http://example.com/epg.xml"
+                             AutomationProperties.Name="节目单地址" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right"
+                                Margin="0,6,0,0">
+                        <Button x:Name="ConfigCancelButton" Style="{StaticResource GhostButtonStyle}"
+                                Height="34" Padding="16,0" CornerRadius="8" Click="ConfigDismiss_Click"
+                                AutomationProperties.Name="取消">
                             <TextBlock Text="取消" FontSize="12" Foreground="{StaticResource PaperBrush}" />
                         </Button>
-                        <Button Style="{StaticResource PrimaryButtonStyle}" Height="34" Padding="18,0"
-                                Click="ConfigSave_Click">
+                        <Button x:Name="ConfigSaveButton" Style="{StaticResource PrimaryButtonStyle}"
+                                Height="34" Padding="18,0" CornerRadius="8" Click="ConfigSave_Click"
+                                AutomationProperties.Name="保存并刷新">
                             <TextBlock Text="保存并刷新" FontSize="12" FontWeight="SemiBold"
                                        Foreground="{StaticResource DarkInkBrush}" />
                         </Button>
