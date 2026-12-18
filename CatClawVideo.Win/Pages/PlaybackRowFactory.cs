@@ -178,6 +178,7 @@ internal static class PlaybackRowFactory
             SourceName = entry.SourceId,
             LineIndex = entry.LineIndex,
             EpisodeIndex = entry.EpisodeIndex,
+            StartFullScreen = true,
         });
     }
 

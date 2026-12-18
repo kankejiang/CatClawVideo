@@ -1,0 +1,603 @@
+using CatClawVideo.Win.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Navigation;
+using System.Text.Json.Nodes;
+
+namespace CatClawVideo.Win.Pages;
+
+/// <summary>
+/// 影片详情页内嵌小窗播放（对齐 Android DetailScreen 的 DetailPlayer）：
+/// - 默认展示封面 + 中央播放键，不自动解析、不自动起播；
+/// - 点播放/选集后先经 <see cref="RealCatalogService.ResolvePlayAsync"/> 解析本站线路，
+///   再用独立 <see cref="MpvHost"/> 把 mpv 画面嵌进 PreviewVideoHost（小窗只占页面首屏左侧）；
+/// - 顶部信息条 / 底部控制条在 mpv HWND 区域之外，始终可点击；
+/// - 右下全屏把已解析的 <see cref="PlayInfoDto"/> 与当前进度交给 PlayerPage，不再重打一次 playerContent；
+/// - 离页/换片/换线时停止并释放内嵌播放器；滚动到小窗完全离开视口时临时隐藏 HWND 防止浮到其他 UI 上。
+/// </summary>
+public sealed partial class DetailPage
+{
+    private MpvHost? _previewMpv;
+    private DispatcherTimer? _previewTimer;
+    private PlayInfoDto? _previewInfo;
+    private string _previewKey = "";
+    private bool _previewCoreReady;
+    private bool _previewActive;
+    private bool _previewResolving;
+    private bool _previewPaused = true;
+    private bool _previewEof;
+    private bool _previewHasError;
+    private bool _previewTickBusy;
+    private bool _previewSuppressSeek;
+    private bool _previewHandedOff;
+    private int _previewGeneration;
+    private DateTime _previewLastHistory = DateTime.MinValue;
+    private double _previewPosition;
+    private double _previewDuration;
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        var handoff = _previewHandedOff;
+        _previewHandedOff = false;
+        // 交接给全屏时不能 player.destroy：PlayerPage 会 player.create 接管并销毁旧例，避免双杀/黑屏。
+        StopPreview(resetUi: false, handoff: handoff);
+        base.OnNavigatedFrom(e);
+    }
+
+    private void ResetPreviewOnNavigate()
+    {
+        _previewHandedOff = false;
+        StopPreview(resetUi: false);
+        _previewInfo = null;
+        _previewKey = "";
+        _previewPosition = 0;
+        _previewDuration = 0;
+        _previewPaused = true;
+        _previewEof = false;
+        _previewHasError = false;
+        ResetPreviewVisual();
+    }
+
+    /// <summary>ShowFilm 收尾：保持正在播放/解析/错误现场，只在空闲时刷新封面元信息。</summary>
+    private void OnFilmShownForPreview()
+    {
+        if (_previewActive || _previewResolving || _previewHasError)
+        {
+            return;
+        }
+        ResetPreviewVisual();
+    }
+
+    private void ResetPreviewVisual()
+    {
+        if (PreviewVideoHost is null)
+        {
+            return;
+        }
+        PreviewVideoHost.Visibility = Visibility.Collapsed;
+        BackdropImage.Visibility = Visibility.Visible;
+        PreviewScrim.Visibility = Visibility.Visible;
+        PosterChip.Visibility = PosterImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
+        PreviewBigPlay.Visibility = Visibility.Visible;
+        PreviewBigPlayIcon.Glyph = "\uE768";
+        PreviewLoading.Visibility = Visibility.Collapsed;
+        PreviewLoadingRing.IsActive = false;
+        PreviewErrorBox.Visibility = Visibility.Collapsed;
+        PreviewErrorText.Text = "";
+        PreviewPlayIcon.Glyph = "\uE768";
+        PreviewCurTime.Text = "00:00";
+        PreviewDurTime.Text = "00:00";
+        _previewSuppressSeek = true;
+        PreviewSeekSlider.Maximum = 1;
+        PreviewSeekSlider.Value = 0;
+        PreviewSeekSlider.IsEnabled = false;
+        _previewSuppressSeek = false;
+        PreviewMeta.Text = "小窗预览 · PREVIEW";
+    }
+
+    private void ShowPreviewLoading()
+    {
+        PreviewVideoHost.Visibility = Visibility.Collapsed;
+        BackdropImage.Visibility = Visibility.Visible;
+        PreviewScrim.Visibility = Visibility.Visible;
+        PosterChip.Visibility = PosterImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
+        PreviewBigPlay.Visibility = Visibility.Collapsed;
+        PreviewErrorBox.Visibility = Visibility.Collapsed;
+        PreviewErrorText.Text = "";
+        PreviewLoading.Visibility = Visibility.Visible;
+        PreviewLoadingRing.IsActive = true;
+        PreviewLoadingText.Text = "正在解析播放地址…";
+        PreviewSeekSlider.IsEnabled = false;
+        PreviewCurTime.Text = "00:00";
+        PreviewDurTime.Text = "00:00";
+        PreviewMeta.Text = $"正在解析 · {_film.SourceName}";
+    }
+
+    /// <summary>历史续播条目或失效封面加载失败时，收掉小海报占位，避免左侧出现一个空白相框。</summary>
+    private void PosterImage_ImageFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        PosterChip.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowPreviewError(string message)
+    {
+        _previewHasError = true;
+        _previewActive = false;
+        _previewPaused = true;
+        _previewCoreReady = false;
+        PreviewVideoHost.Visibility = Visibility.Collapsed;
+        BackdropImage.Visibility = Visibility.Visible;
+        PreviewScrim.Visibility = Visibility.Visible;
+        PosterChip.Visibility = PosterImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
+        PreviewBigPlay.Visibility = Visibility.Visible;
+        PreviewBigPlayIcon.Glyph = "\uE768";
+        PreviewLoading.Visibility = Visibility.Collapsed;
+        PreviewLoadingRing.IsActive = false;
+        PreviewErrorText.Text = ShortenPreview(message, 190);
+        ToolTipService.SetToolTip(PreviewErrorText, message);
+        PreviewErrorBox.Visibility = Visibility.Visible;
+        PreviewPlayIcon.Glyph = "\uE768";
+        PreviewSeekSlider.IsEnabled = false;
+        PreviewMeta.Text = "小窗预览 · PREVIEW";
+    }
+
+    private static string ShortenPreview(string text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..max] + "…";
+
+    private void StartPreviewTimer()
+    {
+        _previewTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _previewTimer.Tick -= PreviewTimer_Tick;
+        _previewTimer.Tick += PreviewTimer_Tick;
+        _previewTimer.Start();
+    }
+
+    private void StopPreview(bool resetUi, bool handoff = false)
+    {
+        _previewGeneration++;
+        _previewTimer?.Stop();
+        var hadCore = _previewCoreReady;
+        var wasActive = _previewActive;
+        if (wasActive && !handoff)
+        {
+            _ = SavePreviewHistoryAsync(force: true);
+        }
+        _previewCoreReady = false;
+        _previewActive = false;
+        _previewResolving = false;
+        _previewPaused = true;
+        if (hadCore && !handoff)
+        {
+            try
+            {
+                AppServices.Core.Call("player.stop");
+                AppServices.Core.Call("player.destroy");
+            }
+            catch
+            {
+            }
+        }
+        try
+        {
+            _previewMpv?.Dispose();
+        }
+        catch
+        {
+        }
+        _previewMpv = null;
+        if (resetUi)
+        {
+            _previewHasError = false;
+            ResetPreviewVisual();
+        }
+    }
+
+    private async Task StartPreviewAsync()
+    {
+        if (_previewResolving)
+        {
+            return;
+        }
+        var lineIdx = _film.PlayLines.Count > 0
+            ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
+            : 0;
+        var epIdx = Math.Max(0, _episode - 1);
+        if (_film.PlayLines.Count > 0 && _film.PlayLines[lineIdx].Episodes.Count > 0)
+        {
+            epIdx = Math.Clamp(epIdx, 0, _film.PlayLines[lineIdx].Episodes.Count - 1);
+        }
+        var key = $"{lineIdx}|{epIdx}";
+        if (_previewActive && _previewCoreReady && _previewKey == key)
+        {
+            if (_previewPaused || _previewEof)
+            {
+                await SetPreviewPausedAsync(false);
+            }
+            return;
+        }
+
+        StopPreview(resetUi: false);
+        var gen = ++_previewGeneration;
+        _previewKey = key;
+        _previewInfo = null;
+        _previewPosition = 0;
+        _previewDuration = 0;
+        _previewPaused = true;
+        _previewEof = false;
+        _previewHasError = false;
+        _previewResolving = true;
+        ShowPreviewLoading();
+
+        PlayInfoDto? info = null;
+        try
+        {
+            info = await RealCatalogService.ResolvePlayAsync(_film, lineIdx, epIdx);
+        }
+        catch (Exception ex)
+        {
+            info = new PlayInfoDto { Title = _film.Title, Note = ex.Message };
+        }
+        if (gen != _previewGeneration)
+        {
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(info?.Url))
+        {
+            _previewResolving = false;
+            ShowPreviewError(info?.Note ?? "片源没有返回可播放的地址");
+            return;
+        }
+
+        var start = await ResolvePreviewStartAsync(lineIdx, epIdx);
+        if (gen != _previewGeneration)
+        {
+            return;
+        }
+        _previewInfo = info;
+        _previewPosition = start;
+
+        // 小窗在页面首屏：从选集按钮滚下来点时，先把详情页滚回顶部再嵌入渲染 HWND。
+        try
+        {
+            PageScroll.ChangeView(null, 0, null, disableAnimation: true);
+        }
+        catch
+        {
+        }
+
+        BackdropImage.Visibility = Visibility.Collapsed;
+        PreviewScrim.Visibility = Visibility.Collapsed;
+        PosterChip.Visibility = Visibility.Collapsed;
+        PreviewBigPlay.Visibility = Visibility.Collapsed;
+        PreviewLoading.Visibility = Visibility.Collapsed;
+        PreviewErrorBox.Visibility = Visibility.Collapsed;
+        PreviewVideoHost.Visibility = Visibility.Visible;
+        UpdatePreviewMetaText();
+        PreviewPlayIcon.Glyph = "\uE769";
+
+        try
+        {
+            _previewMpv = new MpvHost();
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
+            _previewMpv.Attach(hwnd, PreviewVideoHost);
+            await AppServices.Core.CallAsync("player.create", new JsonObject
+            {
+                ["hwnd"] = _previewMpv.Hwnd.ToInt64(),
+            });
+            _previewCoreReady = true;
+            if (gen != _previewGeneration)
+            {
+                StopPreview(resetUi: true);
+                return;
+            }
+            var headers = new JsonObject();
+            foreach (var pair in info.Headers)
+            {
+                headers[pair.Key] = pair.Value;
+            }
+            await AppServices.Core.CallAsync("player.load", new JsonObject
+            {
+                ["url"] = info.Url,
+                ["title"] = _film.Title,
+                ["headers"] = headers,
+                ["start"] = start,
+            });
+            if (gen != _previewGeneration)
+            {
+                StopPreview(resetUi: true);
+                return;
+            }
+            _previewActive = true;
+            _previewPaused = false;
+            PreviewSeekSlider.IsEnabled = true;
+            PreviewSeekSlider.Maximum = Math.Max(1, _previewDuration);
+            PreviewCurTime.Text = FormatPreviewTime(_previewPosition);
+            PreviewDurTime.Text = FormatPreviewTime(_previewDuration);
+            PreviewPlayIcon.Glyph = "\uE769";
+            StartPreviewTimer();
+            _ = SavePreviewHistoryAsync(force: true);
+        }
+        catch (Exception ex)
+        {
+            if (gen == _previewGeneration)
+            {
+                StopPreview(resetUi: true);
+                ShowPreviewError("播放器启动失败：" + ex.Message);
+            }
+        }
+        finally
+        {
+            if (gen == _previewGeneration)
+            {
+                _previewResolving = false;
+                PreviewLoadingRing.IsActive = false;
+                PreviewLoading.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void UpdatePreviewMetaText()
+    {
+        var source = string.IsNullOrWhiteSpace(_film.SourceName) ? "订阅源" : _film.SourceName;
+        if (_film.PlayLines.Count > 0)
+        {
+            var lineIdx = Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1);
+            var line = _film.PlayLines[lineIdx];
+            var epIdx = Math.Clamp(Math.Max(0, _episode - 1), 0, Math.Max(0, line.Episodes.Count - 1));
+            var ep = line.Episodes.Count > 0
+                ? EpisodeDisplayName(line.Episodes[epIdx].Name, epIdx + 1, line.Episodes.Count)
+                : "";
+            PreviewMeta.Text = string.IsNullOrWhiteSpace(ep)
+                ? $"{source} · {line.Name}"
+                : $"{source} · {ep}";
+        }
+        else
+        {
+            PreviewMeta.Text = $"{source} · {_film.Title}";
+        }
+    }
+
+    private async Task<double> ResolvePreviewStartAsync(int lineIdx, int epIdx)
+    {
+        if (!AppPrefs.Current.ResumePlayback)
+        {
+            return 0;
+        }
+        try
+        {
+            var entry = await PlaybackStore.FindAsync(_film.RealSiteKey ?? "", _film.RealItemId ?? "");
+            if (entry is null || entry.Position < 5)
+            {
+                return 0;
+            }
+            if (entry.LineIndex != lineIdx || entry.EpisodeIndex != epIdx)
+            {
+                return 0;
+            }
+            if (entry.Duration > 0 && entry.Position > entry.Duration - 30)
+            {
+                return 0;
+            }
+            return entry.Position;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private async Task SavePreviewHistoryAsync(bool force)
+    {
+        if (_film is null || !_film.IsReal || _previewPosition <= 1 || _previewDuration <= 0)
+        {
+            return;
+        }
+        if (!force && DateTime.UtcNow - _previewLastHistory < PlaybackStore.SaveInterval)
+        {
+            return;
+        }
+        _previewLastHistory = DateTime.UtcNow;
+        try
+        {
+            var lineIdx = Math.Clamp(_lineIndex, 0, Math.Max(0, _film.PlayLines.Count - 1));
+            var epIdx = Math.Max(0, _episode - 1);
+            var name = _film.PlayLines.Count > 0 && lineIdx < _film.PlayLines.Count &&
+                       _film.PlayLines[lineIdx].Episodes.Count > 0
+                ? _film.PlayLines[lineIdx].Episodes[Math.Min(epIdx, _film.PlayLines[lineIdx].Episodes.Count - 1)].Name
+                : _film.Episodes > 0 ? $"第 {_episode} 集" : "正片";
+            await PlaybackStore.SaveAsync(
+                _film.RealSiteKey ?? "",
+                _film.RealItemId ?? "",
+                _film.Title,
+                _film.RemotePosterUrl,
+                lineIdx,
+                epIdx,
+                name,
+                _previewPosition,
+                _previewDuration);
+        }
+        catch
+        {
+        }
+    }
+
+    private async void PreviewPlayToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_previewResolving)
+        {
+            return;
+        }
+        _previewHasError = false;
+        if (_previewActive && _previewCoreReady)
+        {
+            _previewEof = false;
+            if (_previewDuration > 0 && _previewPosition >= _previewDuration - 0.8)
+            {
+                try
+                {
+                    await AppServices.Core.CallAsync("player.seek", new JsonObject { ["seconds"] = 0 });
+                }
+                catch
+                {
+                }
+                _previewPosition = 0;
+            }
+            await SetPreviewPausedAsync(!_previewPaused);
+            return;
+        }
+        await StartPreviewAsync();
+    }
+
+    private async Task SetPreviewPausedAsync(bool paused)
+    {
+        if (!_previewCoreReady)
+        {
+            return;
+        }
+        try
+        {
+            await AppServices.Core.CallAsync("player.pause", new JsonObject { ["paused"] = paused });
+            _previewPaused = paused;
+            _previewEof = false;
+            PreviewPlayIcon.Glyph = paused ? "\uE768" : "\uE769";
+        }
+        catch
+        {
+        }
+    }
+
+    private async void PreviewSeek_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_previewSuppressSeek || !_previewActive || !_previewCoreReady)
+        {
+            return;
+        }
+        _previewPosition = e.NewValue;
+        PreviewCurTime.Text = FormatPreviewTime(_previewPosition);
+        try
+        {
+            await AppServices.Core.CallAsync("player.seek", new JsonObject { ["seconds"] = _previewPosition });
+        }
+        catch
+        {
+        }
+    }
+
+    private async void PreviewTimer_Tick(object? sender, object e)
+    {
+        if (!_previewActive || !_previewCoreReady || _previewTickBusy)
+        {
+            return;
+        }
+        _previewTickBusy = true;
+        try
+        {
+            PlayerStateDto state;
+            try
+            {
+                state = await AppServices.Core.CallAsync<PlayerStateDto>("player.state");
+            }
+            catch
+            {
+                return;
+            }
+            if (!_previewActive || !_previewCoreReady)
+            {
+                return;
+            }
+            if (state.Duration is > 0)
+            {
+                _previewDuration = state.Duration.Value;
+            }
+            if (state.TimePos is >= 0)
+            {
+                _previewPosition = state.TimePos.Value;
+            }
+            _previewPaused = state.Paused;
+            _previewEof = state.Eof;
+            _previewSuppressSeek = true;
+            PreviewSeekSlider.Maximum = Math.Max(1, _previewDuration);
+            PreviewSeekSlider.Value = Math.Clamp(_previewPosition, 0, Math.Max(1, _previewDuration));
+            PreviewCurTime.Text = FormatPreviewTime(_previewPosition);
+            PreviewDurTime.Text = FormatPreviewTime(_previewDuration);
+            _previewSuppressSeek = false;
+            PreviewPlayIcon.Glyph = _previewPaused ? "\uE768" : "\uE769";
+            if (!_previewPaused && _previewDuration > 0)
+            {
+                await SavePreviewHistoryAsync(force: false);
+            }
+        }
+        finally
+        {
+            _previewTickBusy = false;
+        }
+    }
+
+    private async void PreviewFullButton_Click(object sender, RoutedEventArgs e)
+    {
+        var active = _previewActive && _previewCoreReady && _previewInfo?.Url is { Length: > 0 };
+        if (active)
+        {
+            await SavePreviewHistoryAsync(force: true);
+        }
+        var lineIdx = _film.PlayLines.Count > 0
+            ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
+            : 0;
+        var epIdx = Math.Max(0, _episode - 1);
+        var epName = _film.Episodes > 0 ? $"第 {_episode} 集" : "正片";
+        if (_film.PlayLines.Count > 0 && lineIdx < _film.PlayLines.Count &&
+            _film.PlayLines[lineIdx].Episodes.Count > 0)
+        {
+            epIdx = Math.Min(epIdx, _film.PlayLines[lineIdx].Episodes.Count - 1);
+            epName = _film.PlayLines[lineIdx].Episodes[epIdx].Name;
+        }
+        var request = new PlayerRequest
+        {
+            Film = _film,
+            Episode = _episode,
+            EpisodeName = epName,
+            SourceName = _film.SourceName,
+            LineIndex = lineIdx,
+            EpisodeIndex = epIdx,
+            Info = active ? _previewInfo : null,
+            StartPosition = active ? _previewPosition : 0,
+            // 小窗右下角「全屏」= 直接满屏播放（对齐 Android 详情页 openFullscreen），不再先进入带标题栏的窗口播放页。
+            StartFullScreen = true,
+        };
+        if (active)
+        {
+            _previewHandedOff = true;
+        }
+        App.MainWindow?.OpenPlayer(request);
+    }
+
+    /// <summary>小窗滚出视口时隐藏置顶 mpv HWND，避免它悬在页面其他内容上；音频继续。</summary>
+    private void PageScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_previewMpv is null || !_previewActive)
+        {
+            return;
+        }
+        try
+        {
+            var top = PreviewStage.TransformToVisual(PageScroll).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var bottom = top + PreviewStage.ActualHeight;
+            var fullyVisible = top >= -0.5 && bottom <= PageScroll.ActualHeight + 0.5;
+            _previewMpv.SetVisible(fullyVisible);
+        }
+        catch
+        {
+            // 布局过渡帧忽略
+        }
+    }
+
+    private static string FormatPreviewTime(double seconds)
+    {
+        var total = Math.Max(0, (int)seconds);
+        var h = total / 3600;
+        var m = total % 3600 / 60;
+        var s = total % 60;
+        return h > 0 ? $"{h:00}:{m:00}:{s:00}" : $"{m:00}:{s:00}";
+    }
+}

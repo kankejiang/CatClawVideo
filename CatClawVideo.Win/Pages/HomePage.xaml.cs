@@ -35,6 +35,8 @@ public sealed partial class HomePage : Page
     // ── 「等待片库」进度条 / 等待动画状态 ─────────────────────────────────
     private bool _waiting;
     private bool _waitFinishing;      // 已拿到结果，正在收尾到 100%（这段时间由收尾动画驱动，定时器让位）
+    private bool _homeLoadFailed;     // 首页加载失败/超时：Hero 与空态显示明确错误，而不是永远“等待片库”
+    private bool _homeNoSource;
     private long _waitStartTicks;
     private long _waitStageStartTicks;
     private HomeLoadStage _waitStage = HomeLoadStage.Config;
@@ -51,7 +53,7 @@ public sealed partial class HomePage : Page
     private static readonly string[] WaitStageLabels =
     {
         "正在读取订阅配置",
-        "正在唤醒放映机",
+        "正在启动播放内核",
         "正在连接订阅源",
         "正在拉取片库列表",
     };
@@ -142,27 +144,42 @@ public sealed partial class HomePage : Page
 
     private async Task LoadRealAsync()
     {
+        _homeLoadFailed = false;
+        _homeNoSource = false;
         EnterWaitingState();
+        HomeRetryButton.Visibility = Visibility.Collapsed;
         try
         {
             SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
-            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage);
+            // 订阅源/Guard 的 homeContent 偶发长时间不返回（尤其下载盘类源）；不能让首页无限卡在加载态。
+            // 正常冷启动约 20–30 秒，这里给 50 秒；超时后退出等待、明确提示并给“重新加载”按钮。
+            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage)
+                .WaitAsync(TimeSpan.FromSeconds(50));
             await CompleteWaitingStateAsync(result.Films.Count);
+            _homeLoadFailed = false;
+            _homeNoSource = false;
+            HomeRetryButton.Visibility = Visibility.Collapsed;
             ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
         }
         catch (Exception ex)
         {
-            ExitWaitingState();
             var noSource = ex.Message.Contains("还没有片源", StringComparison.Ordinal);
-            SourcePillName.Text = noSource ? "还没有片源" : "订阅源连接失败";
+            var timedOut = ex is TimeoutException;
+            _homeLoadFailed = true;
+            _homeNoSource = noSource;
+            ExitWaitingState();
+            SourcePillName.Text = noSource ? "还没有片源" : timedOut ? "订阅源响应超时" : "订阅源连接失败";
             SourcePillCount.Text = "0 部";
             App.MainWindow?.SetStatus(noSource ? "NO SOURCE" : "LIVE · OFFLINE");
             HomeIntro.Text = noSource
                 ? "还没有接入任何订阅源，去「片源」页添加一个。"
-                : "订阅源暂时连不上，稍后可在「片源」页重新检测。";
+                : timedOut
+                    ? "订阅源首页 50 秒内没有响应，点「重新加载」再试一次，或去「片源」页重新检测。"
+                    : "订阅源暂时连不上，点「重新加载」再试一次，或去「片源」页重新检测。";
             ClearHero();
             ShowFilms();
+            HomeRetryButton.Visibility = Visibility.Visible;
         }
         finally
         {
@@ -175,6 +192,10 @@ public sealed partial class HomePage : Page
     /// <summary>RealCatalogService 的加载阶段回调（在线程池上触发）→ 切回 UI 线程。</summary>
     private void OnHomeStage(HomeLoadStage stage)
     {
+        if (!_waiting)
+        {
+            return;
+        }
         if (DispatcherQueue.HasThreadAccess)
         {
             ApplyWaitStage(stage);
@@ -194,6 +215,8 @@ public sealed partial class HomePage : Page
         }
         _waiting = true;
         _waitFinishing = false;
+        UpdateHomeHeadline();
+        HomeRetryButton.Visibility = Visibility.Collapsed;
         _waitPct = 0;
         _waitStartTicks = Stopwatch.GetTimestamp();
         _waitStageStartTicks = _waitStartTicks;
@@ -202,6 +225,8 @@ public sealed partial class HomePage : Page
         _waitStageCeil = WaitStageTo[0];
 
         ClearHero();
+        HeroTitle.Text = "正在加载片库";
+        HeroEn.Text = "LOADING";
         HeroTypingDots.Visibility = Visibility.Visible;
         HeroPosterSkeleton.Visibility = Visibility.Visible;
         HeroLoadingPanel.Visibility = Visibility.Visible;
@@ -234,6 +259,7 @@ public sealed partial class HomePage : Page
         }
         _waiting = false;
         _waitFinishing = false;
+        UpdateHomeHeadline();
         _waitTimer?.Stop();
         StopWaitAnimations();
 
@@ -421,8 +447,8 @@ public sealed partial class HomePage : Page
     {
         var elapsed = (Stopwatch.GetTimestamp() - _waitStartTicks) * 1000.0 / Stopwatch.Frequency / 1000.0;
         HeroStageText.Text = "片库已就绪";
-        SideQuoteText.Text = "今晚的放映单已备好";
-        SideWaitHint.Text = $"共 {filmCount} 部 · 可以开始放映了";
+        SideQuoteText.Text = "片库内容已加载完成";
+        SideWaitHint.Text = $"共 {filmCount} 部 · 可以开始观看了";
         HeroElapsedText.Text = $"共 {filmCount} 部";
         HeroWaitHint.Text = $"用时 {elapsed:0.0} 秒";
         HeroTitle.Text = "片库已就绪";
@@ -500,6 +526,12 @@ public sealed partial class HomePage : Page
     /// </summary>
     private void ApplyResult(RealHomeResult result, bool append)
     {
+        _homeLoadFailed = false;
+        _homeNoSource = false;
+        if (HomeRetryButton is not null)
+        {
+            HomeRetryButton.Visibility = Visibility.Collapsed;
+        }
         if (append)
         {
             CatalogStore.Append(result.Films);
@@ -539,6 +571,24 @@ public sealed partial class HomePage : Page
         }
         ShowFilms();
         UpdateLoadMoreHint();
+    }
+
+    /// <summary>首页离线/超时态的「重新加载」按钮：重新向订阅源请求片库，不再只能干等“等待片库”。</summary>
+    private async void HomeRetry_Click(object sender, RoutedEventArgs e)
+    {
+        if (_realLoading)
+        {
+            return;
+        }
+        _realLoading = true;
+        try
+        {
+            await LoadRealAsync();
+        }
+        finally
+        {
+            _realLoading = false;
+        }
     }
 
     /// <summary>读最近一条历史，填「继续观看」卡。核心不可用时保持空态，不弹错。</summary>
@@ -600,6 +650,7 @@ public sealed partial class HomePage : Page
             SourceName = entry.SourceId,
             LineIndex = entry.LineIndex,
             EpisodeIndex = entry.EpisodeIndex,
+            StartFullScreen = true,
         });
     }
 
@@ -619,7 +670,57 @@ public sealed partial class HomePage : Page
                 : $"{CatalogStore.SiteName} · {TvBoxConfigService.ActiveSourceLabel}";
             SourcePillCount.Text = "0 部";
             ClearHero();
+            if (!_waiting)
+            {
+                if (_homeLoadFailed)
+                {
+                    HomeEmptyTitle.Text = _homeNoSource ? "还没有可用片源" : "片库还没有加载出来";
+                    HomeEmptySub.Text = _homeNoSource
+                        ? "去「片源」页添加一个订阅源，再回来重新加载。"
+                        : "订阅源响应超时或连接失败，点上方「重新加载」再试一次。";
+                }
+                else
+                {
+                    HomeEmptyTitle.Text = "这个分类暂时没有片子";
+                    HomeEmptySub.Text = "换个类型，或者去检索页找找。";
+                }
+            }
         }
+        UpdateHomeHeadline();
+    }
+
+    /// <summary>
+    /// 首页大标题不再写死「今晚」等时段/场景文案：
+    /// 加载中显示真实进度态，选分类时显示当前分类名，其余按当前订阅源动态生成（无源回退为「发现影片」）。
+    /// </summary>
+    private void UpdateHomeHeadline()
+    {
+        if (HomeHeadline is null)
+        {
+            return;
+        }
+        if (_waiting)
+        {
+            HomeHeadline.Text = "正在加载片库";
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(_activeCategoryId) && _activeCategoryId != "all")
+        {
+            var category = CatalogStore.Categories.FirstOrDefault(c =>
+                string.Equals(c.Id, _activeCategoryId, StringComparison.Ordinal));
+            if (category is not null && !string.IsNullOrWhiteSpace(category.Name))
+            {
+                HomeHeadline.Text = category.Name;
+                return;
+            }
+        }
+        var site = (CatalogStore.SiteName ?? "").Trim();
+        var cut = site.IndexOfAny(new[] { '┃', '|', '·', '｜' });
+        if (cut > 0)
+        {
+            site = site[..cut].Trim();
+        }
+        HomeHeadline.Text = string.IsNullOrWhiteSpace(site) ? "发现影片" : $"{site} 片库";
     }
 
     private void ClearHero()
@@ -627,7 +728,9 @@ public sealed partial class HomePage : Page
         _heroFilm = null;
         HeroImage.Source = null;
         HeroPoster.Source = null;
-        HeroTitle.Text = "等待片库";
+        HeroTitle.Text = _homeLoadFailed
+            ? (_homeNoSource ? "还没有可用片源" : "片库未连接")
+            : "等待片库";
         HeroEn.Text = "LIBRARY";
         HeroNo.Text = "";
         HeroBadge.Visibility = Visibility.Collapsed;
@@ -635,7 +738,11 @@ public sealed partial class HomePage : Page
         HeroGenres.Text = "—";
         HeroEpisodes.Text = "—";
         HeroDuration.Text = "—";
-        HeroQuote.Text = "从订阅源加载片库后，这里会显示当前站点推荐。";
+        HeroQuote.Text = _homeLoadFailed
+            ? (_homeNoSource
+                ? "还没有接入订阅源，去「片源」页添加一个订阅源。"
+                : "订阅源暂时没有响应，点「重新加载」再试一次。")
+            : "从订阅源加载片库后，这里会显示当前站点推荐。";
         HeroQuote.Visibility = Visibility.Visible;
         SideBigValue.Text = "—";
         SideBigLabel.Text = "YEAR";
@@ -644,7 +751,7 @@ public sealed partial class HomePage : Page
         SideDurationValue.Text = "—";
         SideSlotRow.Visibility = Visibility.Collapsed;
         SideDurationRow.Visibility = Visibility.Collapsed;
-        SideQuoteText.Text = "等待订阅源返回影片信息。";
+        SideQuoteText.Text = _homeLoadFailed ? "订阅源暂时没有返回影片信息。" : "等待订阅源返回影片信息。";
         SideQuoteBlock.Visibility = Visibility.Visible;
         SideCurrentTotal.Text = "";
     }
@@ -1220,6 +1327,7 @@ public sealed partial class HomePage : Page
             Episode = film.CurrentEpisode,
             EpisodeName = film.Episodes > 0 ? $"第 {film.CurrentEpisode} 集" : "正片",
             SourceName = film.SourceName,
+            StartFullScreen = true,
         });
     }
 

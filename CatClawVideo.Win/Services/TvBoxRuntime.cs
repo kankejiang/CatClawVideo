@@ -2565,6 +2565,24 @@ public sealed class TvBoxRuntime : IDisposable
                 line,
                 @"(?:127\.0\.0\.1|localhost):66\d{2}",
                 "127.0.0.1:" + _artProxyPort);
+            // 夸父/玩偶这类壳会把流地址写成带 owner 前缀的路径：
+            //   http://127.0.0.1:6678/_catvod_owner/<owner>/proxy/play/<盘>/<文件>
+            // 经端口改写后变成 Art.java proxy 隧道端口，但 Art.serveOne 只透传
+            // 以 /proxy/play/ 开头的路径；带 _catvod_owner 前缀会落入探活分支，
+            // 返回 200 text/plain "ok"（2 字节），mpv 拿到空流后 20 秒自动换线、
+            // 画面停在 00:00。实测壳的流服务（guest 66xx）接受去掉 owner 前缀的
+            // /proxy/play/... 并返回正常 206/Content-Range，故在宿主改写时剥掉。
+            // ART 原始行里 URL 的斜杠可能是未转义 / 或 org.json 转义的 \/。
+            line = System.Text.RegularExpressions.Regex.Replace(
+                line,
+                @"/_catvod_owner/[^/\\?""\s]+/proxy/play/",
+                "/proxy/play/",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            line = System.Text.RegularExpressions.Regex.Replace(
+                line,
+                @"\\/_catvod_owner\\/[^/\\?""\s]+\\/proxy\\/play\\/",
+                "/proxy/play/",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         }
         if (_artGoProxyPort > 0)
         {

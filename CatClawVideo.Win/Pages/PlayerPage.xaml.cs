@@ -63,6 +63,10 @@ public sealed partial class PlayerPage : Page
     private MpvHost? _mpv;
     private PlayInfoDto? _info;
     private bool _fullScreen;
+    private bool _shutdown;
+    private int _pickerLineIndex;
+    private Window? _fullScreenTopWindow;
+    private AppWindow? _watchedAppWindow;
 
     // ── 播放能力状态（与 mpv 真实属性同步）──────────────────────────
     private double _speed = 1.0;
@@ -112,10 +116,7 @@ public sealed partial class PlayerPage : Page
             SourceName = "",
         };
 
-        var previous = Frame.BackStack.Count > 0
-            ? Frame.BackStack[Frame.BackStack.Count - 1].SourcePageType
-            : null;
-        BackLabel.Text = previous == typeof(DetailPage) ? "返回详情" : "返回片库";
+        ToolTipService.SetToolTip(BackButton, _request.IsLive ? "返回上一页" : "返回影片详情");
     }
 
     private async void PlayerPage_Loaded(object sender, RoutedEventArgs e)
@@ -129,6 +130,13 @@ public sealed partial class PlayerPage : Page
         _info = _request.Info;
         UpdateToolbarLabels();
         ApplyLiveChrome(_request.IsLive);
+        UpdateMeta();
+        if (_request.StartFullScreen && !_request.IsLive)
+        {
+            // 详情页小窗的「全屏」/首页「播放正片」/续播：一次点击直接进入系统全屏，不再经过带标题栏的窗口态播放页。
+            // 必须等本帧 Loaded 返回后再切 presenter：在导航/Loaded 里同步 SetPresenter 会重入挂死 UI 线程（已实测）。
+            DispatcherQueue.TryEnqueue(() => SetFullScreen(true));
+        }
 
         if (_request.IsLive)
         {
@@ -162,7 +170,9 @@ public sealed partial class PlayerPage : Page
 
         if (_info?.Url is { Length: > 0 } url)
         {
-            await StartRealAsync(url, _info, await ResolveResumePositionAsync());
+            // 详情页小窗交接：沿用已解析的 info，并从小窗当前位置无缝续起（不再重打 playerContent）。
+            var start = _request.StartPosition > 0.5 ? _request.StartPosition : await ResolveResumePositionAsync();
+            await StartRealAsync(url, _info, start);
             return;
         }
 
@@ -379,6 +389,13 @@ public sealed partial class PlayerPage : Page
         DanmakuText.Foreground = _danmakuOn
             ? (Brush)Application.Current.Resources["AccentBrush"]
             : (Brush)Application.Current.Resources["MutedBrush"];
+        // 对齐 Android 0.4.5 ControlChip：开启时品牌色字/描边 + 柔光底
+        DanmakuButton.BorderBrush = _danmakuOn
+            ? (Brush)Application.Current.Resources["AccentBrush"]
+            : new SolidColorBrush(ColorHelper.FromArgb(0x2A, 0xEF, 0xE6, 0xD6));
+        DanmakuButton.Background = _danmakuOn
+            ? (Brush)Application.Current.Resources["AccentSoftBrush"]
+            : new SolidColorBrush(ColorHelper.FromArgb(0x14, 0xEF, 0xE6, 0xD6));
     }
 
     private void ApplyLiveChrome(bool live)
@@ -394,6 +411,7 @@ public sealed partial class PlayerPage : Page
         LiveOverlay.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         if (live)
         {
+            CloseEpisodePicker();
             PlayerEp.Text = string.IsNullOrWhiteSpace(_request.LiveChannelName)
                 ? "直播"
                 : _request.LiveChannelName;
@@ -532,14 +550,20 @@ public sealed partial class PlayerPage : Page
             var name = _request.EpisodeName is { Length: > 0 }
                 ? _request.EpisodeName
                 : $"第 {_request.Episode} 集";
-            PlayerSub.Text = $"第 {_request.Episode} 集 · {name}";
+            PlayerSub.Text = string.IsNullOrWhiteSpace(_request.SourceName)
+                ? name
+                : $"{_request.SourceName} · {name}";
             PlayerEp.Text = $"第 {_request.Episode} 集 / 共 {film.Episodes} 集";
             NextButton.Visibility = _request.Episode < film.Episodes ? Visibility.Visible : Visibility.Collapsed;
         }
         else
         {
-            PlayerSub.Text = $"{film.Kind} · {film.Duration}";
-            PlayerEp.Text = _request.SourceName;
+            PlayerSub.Text = string.IsNullOrWhiteSpace(_request.SourceName)
+                ? $"{film.Kind} · {film.Duration}"
+                : _request.SourceName;
+            var kind = string.IsNullOrWhiteSpace(film.Kind) ? "" : film.Kind;
+            var dur = string.IsNullOrWhiteSpace(film.Duration) ? "" : film.Duration;
+            PlayerEp.Text = kind.Length == 0 ? dur : dur.Length == 0 ? kind : $"{kind} · {dur}";
             NextButton.Visibility = Visibility.Collapsed;
         }
     }
@@ -1471,15 +1495,25 @@ public sealed partial class PlayerPage : Page
 
     private void FullScreen_Click(object sender, RoutedEventArgs e)
     {
+        SetFullScreen(!_fullScreen);
+    }
+
+    /// <summary>进入/退出系统全屏：视频铺满屏幕，顶/底控制栏迁到置顶暗色叠加窗，4 秒无操作自动隐藏。</summary>
+    private void SetFullScreen(bool entering)
+    {
         var appWindow = App.MainWindow?.AppWindow;
-        if (appWindow is null)
+        if (appWindow is null || _fullScreen == entering)
         {
             return;
         }
 
-        var entering = !_fullScreen;
         try
         {
+            if (entering)
+            {
+                // 先挂边界监听：下方 SetPresenter 可能立刻触发 AppWindow.Changed，叠加窗需按最终全屏尺寸重排。
+                WatchFullScreenBounds();
+            }
             appWindow.SetPresenter(entering ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
             _fullScreen = entering;
             App.MainWindow?.SetPlayerFullScreen(entering);
@@ -1494,12 +1528,14 @@ public sealed partial class PlayerPage : Page
             }
             else
             {
+                UnwatchFullScreenBounds();
                 StopControlsAutoHide();
                 StopMouseWatch();
             }
         }
         catch (Exception ex)
         {
+            UnwatchFullScreenBounds();
             App.MainWindow?.ShowStatus("全屏切换失败：" + ex.Message);
         }
     }
@@ -1515,28 +1551,14 @@ public sealed partial class PlayerPage : Page
     {
         VideoHost.Margin = _fullScreen
             ? new Thickness(0)
-            : new Thickness(0, 92, 0, 178);
+            : new Thickness(0, 78, 0, 122);
     }
 
     private void ExitFullScreen()
     {
-        if (!_fullScreen)
+        if (_fullScreen)
         {
-            return;
-        }
-
-        _fullScreen = false;
-        StopControlsAutoHide();
-        StopMouseWatch();
-        ShowControls(true);
-        ApplyPlayerLayout();
-        App.MainWindow?.SetPlayerFullScreen(false);
-        try
-        {
-            App.MainWindow?.AppWindow?.SetPresenter(AppWindowPresenterKind.Overlapped);
-        }
-        catch
-        {
+            SetFullScreen(false);
         }
     }
 
@@ -1547,13 +1569,16 @@ public sealed partial class PlayerPage : Page
     private Windows.Foundation.Point _lastMousePos;
     private Window? _fullScreenControlsWindow;
     private Panel? _bottomControlsParent;
+    private Panel? _topControlsParent;
+    private int _bottomControlsIndex = -1;
+    private int _topControlsIndex = -1;
     /// <summary>
-    /// 显示/隐藏全屏控制条。
+    /// 显示/隐藏全屏控制叠层（顶栏 + 底栏，各自独立置顶暗色小窗）。
     /// <para><b>为什么必须用独立窗口</b>：mpv 的渲染 HWND 是置顶的，会盖住同一位置的
     /// XAML 元素。所以控制条既不能留在 XAML 里（会被盖住），也不能靠改 VideoHost 尺寸让位
     /// （频繁改尺寸会让 mpv 的 D3D11 swapchain 崩，实测 0xc0000005 @ mpv-2.dll）。</para>
-    /// <para><b>怎么做到背景透明</b>：用 SetWindowRgn 把窗口裁剪成「只包含各个控件的矩形」，
-    /// 区域之外根本不属于这个窗口 → 100% 透出视频；区域之内是控件自己（按钮有实心底）。</para>
+    /// <para>底栏窗用 SetWindowRgn 裁成整条底带（其余区域不属于窗口 → 完全透出视频），
+    /// 顶栏窗本身就是一个窄条；两者都不改 mpv 尺寸，显示/隐藏只移动窗口。</para>
     /// </summary>
     private void ShowFullScreenControls(bool show)
     {
@@ -1564,29 +1589,49 @@ public sealed partial class PlayerPage : Page
                 return;
             }
 
+            // ── 底部控制条 ──
             _bottomControlsParent = BottomControls.Parent as Panel;
+            _bottomControlsIndex = _bottomControlsParent?.Children.IndexOf(BottomControls) ?? -1;
             _bottomControlsParent?.Children.Remove(BottomControls);
-
             var host = new Grid
             {
-                // 不透明黑底：窗口整体 alpha 负责让它「半透明」，合成后就是 TVBox 那种暗带
-                Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0A, 0x0A, 0x0A)),
+                // 不透明深色底：窗口整体 alpha 负责让它「半透明」，合成后就是暗带
+                Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0C, 0x0B, 0x09)),
             };
             BottomControls.Opacity = 1;
             host.Children.Add(BottomControls);
-
             _fullScreenControlsWindow = new Window { Content = host };
             RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
+
+            // ── 顶部控制条（返回 / 标题元信息 / 选集，对齐 Android 全屏顶栏）──
+            _topControlsParent = VodTopBar.Parent as Panel;
+            _topControlsIndex = _topControlsParent?.Children.IndexOf(VodTopBar) ?? -1;
+            _topControlsParent?.Children.Remove(VodTopBar);
+            var topHost = new Grid
+            {
+                Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0C, 0x0B, 0x09)),
+            };
+            VodTopBar.Opacity = 1;
+            topHost.Children.Add(VodTopBar);
+            _fullScreenTopWindow = new Window { Content = topHost };
+            var topHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenTopWindow);
+            RemoveWindowFrame(topHwnd);
+            var topEx = GetWindowLongW(topHwnd, GwlExStyle);
+            SetWindowLongW(topHwnd, GwlExStyle, topEx | WsExLayered);
+            SetLayeredWindowAttributes(topHwnd, 0, ControlsAlpha, LwaAlpha);
+
             PositionFullScreenControlsWindow();
             _fullScreenControlsWindow.Activate();
-            ApplySolidControlsBackdrop(true);
+            _fullScreenTopWindow.Activate();
 
             // ⚠ 裁剪必须等布局完成：窗口刚创建时 ActualWidth 还是 0，
             //   直接算出来 bands.Count==0 就 return 了，窗口保持整块不透明 ——
-            //   这正是「黑条看得见」的直接原因。用 LayoutUpdated 等到有尺寸再算一次。
+            //   用 LayoutUpdated 等到有尺寸再算一次。
             _regionApplied = false;
             host.LayoutUpdated -= ControlsHost_LayoutUpdated;
             host.LayoutUpdated += ControlsHost_LayoutUpdated;
+            topHost.LayoutUpdated -= ControlsHost_LayoutUpdated;
+            topHost.LayoutUpdated += ControlsHost_LayoutUpdated;
 
             StartControlsAutoHide();
             StartMouseWatch();
@@ -1596,20 +1641,38 @@ public sealed partial class PlayerPage : Page
         StopControlsAutoHide();
         StopMouseWatch();
         var controlsWindow = _fullScreenControlsWindow;
+        var topWindow = _fullScreenTopWindow;
         _fullScreenControlsWindow = null;
+        _fullScreenTopWindow = null;
         _regionApplied = false;
+        // 先还原顶部（原始下标较小），再按原下标还原底部，保证仍位于 EpisodePickerHost / LiveOverlay 之下。
+        if (_topControlsParent is not null)
+        {
+            (VodTopBar.Parent as Panel)?.Children.Remove(VodTopBar);
+            VodTopBar.Opacity = 1;
+            var index = _topControlsIndex >= 0
+                ? Math.Min(_topControlsIndex, _topControlsParent.Children.Count)
+                : _topControlsParent.Children.Count;
+            _topControlsParent.Children.Insert(index, VodTopBar);
+            _topControlsParent = null;
+            _topControlsIndex = -1;
+        }
         if (_bottomControlsParent is not null)
         {
             (BottomControls.Parent as Panel)?.Children.Remove(BottomControls);
             BottomControls.Opacity = 1;
-            ApplySolidControlsBackdrop(false);
-            _bottomControlsParent.Children.Add(BottomControls);
+            var index = _bottomControlsIndex >= 0
+                ? Math.Min(_bottomControlsIndex, _bottomControlsParent.Children.Count)
+                : _bottomControlsParent.Children.Count;
+            _bottomControlsParent.Children.Insert(index, BottomControls);
             _bottomControlsParent = null;
+            _bottomControlsIndex = -1;
         }
         try
         {
             App.MainWindow?.Activate();
             controlsWindow?.Close();
+            topWindow?.Close();
         }
         catch
         {
@@ -1627,11 +1690,53 @@ public sealed partial class PlayerPage : Page
         if (ApplyControlsWindowRegion())
         {
             _regionApplied = true;
-            if (sender is FrameworkElement fe)
+            if (_fullScreenControlsWindow?.Content is FrameworkElement bottomHost)
             {
-                fe.LayoutUpdated -= ControlsHost_LayoutUpdated;
+                bottomHost.LayoutUpdated -= ControlsHost_LayoutUpdated;
+            }
+            if (_fullScreenTopWindow?.Content is FrameworkElement topHost)
+            {
+                topHost.LayoutUpdated -= ControlsHost_LayoutUpdated;
             }
         }
+    }
+
+    /// <summary>系统全屏切换/窗口尺寸变化后，叠加控制窗要跟着主窗口重新定位并重算底带区域。</summary>
+    private void WatchFullScreenBounds()
+    {
+        var appWindow = App.MainWindow?.AppWindow;
+        if (appWindow is null || _watchedAppWindow == appWindow)
+        {
+            return;
+        }
+        UnwatchFullScreenBounds();
+        _watchedAppWindow = appWindow;
+        appWindow.Changed += AppWindow_Changed;
+    }
+
+    private void UnwatchFullScreenBounds()
+    {
+        if (_watchedAppWindow is not null)
+        {
+            _watchedAppWindow.Changed -= AppWindow_Changed;
+            _watchedAppWindow = null;
+        }
+    }
+
+    private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!_fullScreen)
+        {
+            return;
+        }
+        // 尺寸/位置可能连续变化；合并到 UI 队列下一次刷新，确保按最终 AppWindow 边界重算。
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_fullScreen && _fullScreenControlsWindow is not null)
+            {
+                ApplyControlsWindowRegion();
+            }
+        });
     }
 
     /// <summary>
@@ -1651,15 +1756,12 @@ public sealed partial class PlayerPage : Page
         {
             return false;
         }
+        // 布局定下来后按真实高度重新贴底/贴顶（初始用的是兜底高度，可能偏大/偏小）
+        PositionFullScreenControlsWindow();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow);
         var scale = root.XamlRoot?.RasterizationScale ?? 1.0;
         var controlsHeight = GetControlsWindowHeight(scale);
-
-        // 布局定下来后按真实高度重新贴底（初始用的是兜底高度，可能偏大）
-        var position = App.MainWindow.AppWindow.Position;
         var size = App.MainWindow.AppWindow.Size;
-        _fullScreenControlsWindow.AppWindow.MoveAndResize(
-            new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
 
         // 区域 = 整条底带（全宽 × 控制条真实高度）
         IntPtr rgn = CreateRectRgn(0, 0, size.Width, controlsHeight);
@@ -1673,6 +1775,15 @@ public sealed partial class PlayerPage : Page
         var ex = GetWindowLongW(hwnd, GwlExStyle);
         SetWindowLongW(hwnd, GwlExStyle, ex | WsExLayered);
         SetLayeredWindowAttributes(hwnd, 0, ControlsAlpha, LwaAlpha);
+
+        // 顶栏是独立的窄窗（全宽 × 顶栏高度），同样整窗半透明
+        if (_fullScreenTopWindow is not null)
+        {
+            var topHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenTopWindow);
+            var topEx = GetWindowLongW(topHwnd, GwlExStyle);
+            SetWindowLongW(topHwnd, GwlExStyle, topEx | WsExLayered);
+            SetLayeredWindowAttributes(topHwnd, 0, ControlsAlpha, LwaAlpha);
+        }
         return true;
     }
 
@@ -1683,17 +1794,30 @@ public sealed partial class PlayerPage : Page
     /// </summary>
     private int GetControlsWindowHeight(double scale)
     {
-        // BottomControls 的 Margin 是 "34,0,34,22"，上下留白都要算进去
+        // BottomControls 的 Margin 是 "30,0,30,14"，上下留白都要算进去
         var contentHeight = BottomControls.ActualHeight;
         if (contentHeight <= 0)
         {
-            // 布局还没就绪：给一个够用的兜底（三行内容约 100 逻辑像素）
-            contentHeight = 100;
+            // 布局还没就绪：给一个够用的兜底（时间行 + 能力胶囊行约 66 逻辑像素）
+            contentHeight = 68;
         }
         var topGap = 8.0;
         var bottomGap = Math.Max(BottomControls.Margin.Bottom, 10.0);
         var logical = contentHeight + topGap + bottomGap;
-        return Math.Max(80, (int)Math.Ceiling(logical * scale));
+        return Math.Max(64, (int)Math.Ceiling(logical * scale));
+    }
+
+    /// <summary>全屏顶栏叠加窗高度 = 顶栏实际高度 + 顶部外边距 + 底部留白。</summary>
+    private int GetTopControlsHeight(double scale)
+    {
+        var contentHeight = VodTopBar.ActualHeight;
+        if (contentHeight <= 0)
+        {
+            contentHeight = 44;
+        }
+        var topGap = Math.Max(VodTopBar.Margin.Top, 8.0);
+        var logical = contentHeight + topGap + 8.0;
+        return Math.Max(56, (int)Math.Ceiling(logical * scale));
     }
 
     /// <summary>控制条窗口整体不透明度（0-255）。对齐 TVBox：暗底约 78%，按钮再亮一档。</summary>
@@ -1725,7 +1849,7 @@ public sealed partial class PlayerPage : Page
             SwpNoMove | SwpNoSize | SwpFrameChanged | SwpNoActivate);
     }
 
-    /// <summary>控制条窗口贴到屏幕底部，高度按控制条实际需要给足余量。</summary>
+    /// <summary>控制叠层窗口贴到主窗口顶部/底部：顶栏窄窗 + 底栏窄窗（中间完全镂空）。</summary>
     private void PositionFullScreenControlsWindow()
     {
         if (_fullScreenControlsWindow is null || App.MainWindow is null)
@@ -1738,41 +1862,11 @@ public sealed partial class PlayerPage : Page
         var controlsHeight = GetControlsWindowHeight(scale);
         _fullScreenControlsWindow.AppWindow.MoveAndResize(
             new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
-    }
-
-    /// <summary>
-    /// 控制条配色对齐 TVBox：整条半透明暗底 + 比底略亮的半透明圆角按钮。
-    /// <para>窗口整体已经有 alpha（见 <see cref="ControlsAlpha"/>），所以这里用
-    /// 「不透明黑底 + 浅灰按钮」，合成后自然变成 TVBox 那种层次。</para>
-    /// </summary>
-    private void ApplySolidControlsBackdrop(bool apply)
-    {
-        var brush = apply
-            ? new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x28, 0x28, 0x28))
-            : new SolidColorBrush(Colors.Transparent);
-        foreach (var button in EnumerateDescendants<Button>(BottomControls))
+        if (_fullScreenTopWindow is not null)
         {
-            button.Background = brush;
-            button.CornerRadius = new CornerRadius(8);
-            button.Padding = new Thickness(10, 0, 10, 0);
-        }
-    }
-
-    private static IEnumerable<T> EnumerateDescendants<T>(DependencyObject root)
-        where T : DependencyObject
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match)
-            {
-                yield return match;
-            }
-            foreach (var nested in EnumerateDescendants<T>(child))
-            {
-                yield return nested;
-            }
+            var topHeight = GetTopControlsHeight(scale);
+            _fullScreenTopWindow.AppWindow.MoveAndResize(
+                new RectInt32(position.X, position.Y, size.Width, topHeight));
         }
     }
 
@@ -1793,8 +1887,12 @@ public sealed partial class PlayerPage : Page
         var controlsHeight = GetControlsWindowHeight(scale);
         if (show)
         {
-            _fullScreenControlsWindow.AppWindow.MoveAndResize(
-                new RectInt32(position.X, position.Y + size.Height - controlsHeight, size.Width, controlsHeight));
+            // 选集面板打开时它画在主窗口全屏画布上，顶/底叠加条先让位，避免盖住面板和关闭按钮。
+            if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+            {
+                return;
+            }
+            PositionFullScreenControlsWindow();
             if (!_regionApplied)
             {
                 // 区域还没算出来（首次显示），再催一次
@@ -1808,12 +1906,17 @@ public sealed partial class PlayerPage : Page
         {
             _fullScreenControlsWindow.AppWindow.MoveAndResize(
                 new RectInt32(position.X, position.Y + size.Height + 300, size.Width, controlsHeight));
+            if (_fullScreenTopWindow is not null)
+            {
+                _fullScreenTopWindow.AppWindow.MoveAndResize(
+                    new RectInt32(position.X, position.Y + size.Height + 300, size.Width, GetTopControlsHeight(scale)));
+            }
         }
     }
 
     private void StartControlsAutoHide()
     {
-        _controlsHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _controlsHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _controlsHideTimer.Tick -= ControlsHideTimer_Tick;
         _controlsHideTimer.Tick += ControlsHideTimer_Tick;
         _controlsHideTimer.Stop();
@@ -1858,8 +1961,11 @@ public sealed partial class PlayerPage : Page
             var p = App.MainWindow.AppWindow.Position;
             var s = App.MainWindow.AppWindow.Size;
             var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
-            var bandTop = p.Y + s.Height - (int)(120 * scale);
-            return cursor.Y >= bandTop && cursor.Y <= p.Y + s.Height;
+            var topBandBottom = p.Y + GetTopControlsHeight(scale);
+            var bottomBandTop = p.Y + s.Height - (int)(130 * scale);
+            // 鼠标停在顶栏（返回/选集）或底栏（进度/能力胶囊）上时都不自动隐藏
+            return (cursor.Y >= p.Y && cursor.Y <= topBandBottom)
+                   || (cursor.Y >= bottomBandTop && cursor.Y <= p.Y + s.Height);
         }
         catch
         {
@@ -1895,6 +2001,10 @@ public sealed partial class PlayerPage : Page
         if (!_fullScreen)
         {
             StopMouseWatch();
+            return;
+        }
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
             return;
         }
         var now = GetCursorPoint();
@@ -2591,8 +2701,200 @@ public sealed partial class PlayerPage : Page
         await StartRealAsync(_info.Url, _info);
     }
 
+    // ══ 点播选集 / 线路面板（对齐 Android EpisodePickerSheet）══════════════════
+
+    private void EpisodePicker_Click(object sender, RoutedEventArgs e) => OpenEpisodePicker();
+
+    private void EpisodePickerDismiss_Click(object sender, RoutedEventArgs e) => CloseEpisodePicker();
+
+    private void OpenEpisodePicker()
+    {
+        if (_request.IsLive || _request.Film.PlayLines.Count == 0)
+        {
+            App.MainWindow?.ShowStatus(_request.IsLive ? "直播选集请在频道列表切换" : "当前片源没有可选线路");
+            return;
+        }
+        _pickerLineIndex = Math.Clamp(_request.LineIndex, 0, _request.Film.PlayLines.Count - 1);
+        PickerFilmTitle.Text = _request.Film.Title;
+        BuildEpisodePicker();
+        EpisodePickerHost.Visibility = Visibility.Visible;
+        // mpv HWND 置顶会盖住 XAML 面板；打开面板先收起渲染窗口（音频继续）
+        _mpv?.SetVisible(false);
+        if (_fullScreen)
+        {
+            // 全屏时顶/底栏在独立置顶叠加窗里；打开选集先收起叠加窗，让主窗口的全屏选集面板完整显示。
+            ShowControls(false);
+            StopControlsAutoHide();
+        }
+    }
+
+    private void CloseEpisodePicker()
+    {
+        if (EpisodePickerHost is null || EpisodePickerHost.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+        EpisodePickerHost.Visibility = Visibility.Collapsed;
+        if (_mpv is not null && !_request.IsLive)
+        {
+            _mpv.SetVisible(true);
+        }
+        if (_fullScreen)
+        {
+            ShowControls(true);
+            StartControlsAutoHide();
+        }
+    }
+
+    private void BuildEpisodePicker()
+    {
+        var film = _request.Film;
+        if (film.PlayLines.Count == 0)
+        {
+            return;
+        }
+        _pickerLineIndex = Math.Clamp(_pickerLineIndex, 0, film.PlayLines.Count - 1);
+        PickerSourcePanel.Children.Clear();
+        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var accentSoft = (Brush)Application.Current.Resources["AccentSoftBrush"];
+        for (var i = 0; i < film.PlayLines.Count; i++)
+        {
+            var index = i;
+            var selected = i == _pickerLineIndex;
+            var label = new TextBlock
+            {
+                Text = film.PlayLines[i].Name,
+                FontSize = 11,
+                Foreground = selected ? accent : paper,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var button = new Button
+            {
+                Style = (Style)Application.Current.Resources["PlayerChipButtonStyle"],
+                Content = label,
+                Tag = i,
+            };
+            if (selected)
+            {
+                button.Background = accentSoft;
+                button.BorderBrush = accent;
+            }
+            button.Click += (_, _) =>
+            {
+                _pickerLineIndex = index;
+                BuildEpisodePicker();
+            };
+            PickerSourcePanel.Children.Add(button);
+        }
+
+        var line = film.PlayLines[_pickerLineIndex];
+        PickerLineLabel.Text = $"线路 {_pickerLineIndex + 1}/{film.PlayLines.Count} · {(line.Episodes.Count > 0 ? $"{line.Episodes.Count} 集" : "无剧集")}";
+        PickerEpisodeLabel.Text = string.IsNullOrWhiteSpace(line.Name) ? "—" : line.Name;
+        var items = new List<EpisodeVm>();
+        for (var i = 0; i < line.Episodes.Count; i++)
+        {
+            var name = line.Episodes[i].Name;
+            var current = _pickerLineIndex == _request.LineIndex && i == _request.EpisodeIndex;
+            items.Add(new EpisodeVm(
+                PickerEpisodeText(name, i, line.Episodes.Count),
+                current,
+                _pickerLineIndex,
+                i + 1));
+        }
+        PickerEpisodeRepeater.ItemsSource = items;
+    }
+
+    /// <summary>下载盘线路的“集名”常是整条资源文件名；选集格只显示简短集号（对齐 Android episodeLabel）。</summary>
+    private static string PickerEpisodeText(string? name, int index, int count)
+    {
+        var text = (name ?? "").Trim();
+        var looksLikeFile = text.Contains(".mp4", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains(".m3u8", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains(".mkv", StringComparison.OrdinalIgnoreCase)
+                            || text.Length > 16;
+        if (string.IsNullOrWhiteSpace(text) || looksLikeFile)
+        {
+            return count <= 1 ? "正片" : $"第 {index + 1} 集";
+        }
+        return text;
+    }
+
+    private async void PickerEpisode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { CommandParameter: EpisodeVm vm })
+        {
+            return;
+        }
+        var index = Math.Max(0, vm.EpisodeNumber - 1);
+        CloseEpisodePicker();
+        await SwitchToEpisodeAsync(vm.LineIndex, index);
+    }
+
+    /// <summary>面板里手动切线路/切集：沿用播放页的解析、错误提示与自动换线逻辑。</summary>
+    private async Task SwitchToEpisodeAsync(int lineIndex, int episodeIndex)
+    {
+        var film = _request.Film;
+        if (film.PlayLines.Count == 0)
+        {
+            return;
+        }
+        lineIndex = Math.Clamp(lineIndex, 0, film.PlayLines.Count - 1);
+        var line = film.PlayLines[lineIndex];
+        if (line.Episodes.Count == 0)
+        {
+            ShowEmpty("这条线路没有可选剧集");
+            return;
+        }
+        episodeIndex = Math.Clamp(episodeIndex, 0, line.Episodes.Count - 1);
+        if (lineIndex == _request.LineIndex && episodeIndex == _request.EpisodeIndex && _ready)
+        {
+            return;
+        }
+        await SaveHistoryAsync(force: true);
+        _autoNextPending = false;
+        _eofHandled = false;
+        _switchAttempts = 0;
+        _request.LineIndex = lineIndex;
+        _request.EpisodeIndex = episodeIndex;
+        _request.Episode = episodeIndex + 1;
+        _request.EpisodeName = line.Episodes[episodeIndex].Name;
+        _request.Info = null;
+        UpdateMeta();
+        ShowLoadingNotice($"正在解析：{line.Name} · {_request.EpisodeName}");
+        try
+        {
+            var info = await RealCatalogService.ResolvePlayAsync(film, lineIndex, episodeIndex);
+            if (info.Url is { Length: > 0 })
+            {
+                _info = info;
+                _request.Info = info;
+                await StartRealAsync(info.Url, info);
+                return;
+            }
+            if (!await SwitchToNextLineAsync(info.Note ?? "解析失败"))
+            {
+                ShowEmpty(info.Note ?? "解析失败");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowEmpty("切换选集失败：" + ex.Message);
+        }
+    }
+
     private void Back_Click(object sender, RoutedEventArgs e)
     {
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
+            CloseEpisodePicker();
+            return;
+        }
+        if (!_request.IsLive)
+        {
+            NavigateToFilmDetail();
+            return;
+        }
         if (Frame.CanGoBack)
         {
             Frame.GoBack();
@@ -2603,13 +2905,92 @@ public sealed partial class PlayerPage : Page
         }
     }
 
+    /// <summary>
+    /// 点播页左上角返回：无论是从小窗直达全屏、首页“播放正片/继续观看”、历史续播还是窗口态播放页进入，
+    /// 都回到当前影片的详情页（对齐 Android：全屏播放返回详情，而不是回首页）。
+    /// <para>上一层已经是这部片的详情页时直接 GoBack（保留详情滚动位置与状态）；
+    /// 否则导航到该片详情，并把当前 PlayerPage 从返回栈移除——这样详情页再点返回会回到首页/历史等来源页，
+    /// 不会又弹回播放器。</para>
+    /// </summary>
+    private void NavigateToFilmDetail()
+    {
+        var film = _request.Film;
+        var filmId = film.Id;
+        if (Frame.BackStack.Count > 0)
+        {
+            var previous = Frame.BackStack[Frame.BackStack.Count - 1];
+            var sameFilm = previous.Parameter is not string previousId
+                           || string.IsNullOrEmpty(filmId)
+                           || string.Equals(previousId, filmId, StringComparison.Ordinal);
+            if (previous.SourcePageType == typeof(DetailPage) && sameFilm)
+            {
+                Frame.GoBack();
+                return;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(filmId))
+        {
+            if (Frame.CanGoBack)
+            {
+                Frame.GoBack();
+            }
+            else
+            {
+                Frame.Navigate(typeof(DetailPage));
+            }
+            return;
+        }
+        // 历史续播/首页直开时影片可能只是一个临时 Film：登记进 CatalogStore，详情页按 id 才能取到。
+        CatalogStore.Register(film);
+        Frame.Navigate(typeof(DetailPage), filmId);
+        var backStack = Frame.BackStack;
+        for (var i = backStack.Count - 1; i >= 0; i--)
+        {
+            if (backStack[i].SourcePageType == typeof(PlayerPage))
+            {
+                backStack.RemoveAt(i);
+                break;
+            }
+        }
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        // 页面离开就停：不依赖 Unloaded 是否触发，也不让全屏 mpv 在后台继续出声。
+        ShutdownPlayback();
+    }
+
     private void PlayerPage_Unloaded(object sender, RoutedEventArgs e)
     {
+        ShutdownPlayback();
+    }
+
+    private void ShutdownPlayback()
+    {
+        if (_shutdown)
+        {
+            return;
+        }
+        _shutdown = true;
+        try
+        {
+            CloseEpisodePicker();
+        }
+        catch
+        {
+        }
         _timer?.Stop();
         _timer = null;
         StopLiveChromeWatch();
         _ready = false;
-        ExitFullScreen();
+        try
+        {
+            ExitFullScreen();
+        }
+        catch
+        {
+        }
         // 退出时同步落一次历史（卸载后不能再 await，fire-and-forget）
         _ = SaveHistoryAsync(force: true);
         StopMpv();

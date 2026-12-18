@@ -40,6 +40,40 @@ public sealed class MpvHost : IDisposable
     private FrameworkElement? _area;
     private (int X, int Y, int W, int H) _last;
     private bool _visible = true;
+    private static readonly object ActiveGate = new();
+    private static readonly List<MpvHost> ActiveHosts = new();
+
+    public MpvHost()
+    {
+        lock (ActiveGate)
+        {
+            ActiveHosts.Add(this);
+        }
+    }
+
+    /// <summary>
+    /// 离开播放/预览页面时的兜底：停掉核心播放器并销毁所有仍存活的 mpv 宿主子窗口，
+    /// 避免页面生命周期异常时视频声音继续在首页/其他页面后台播放。
+    /// </summary>
+    public static void DisposeAllActive()
+    {
+        MpvHost[] copy;
+        lock (ActiveGate)
+        {
+            copy = ActiveHosts.ToArray();
+            ActiveHosts.Clear();
+        }
+        foreach (var host in copy)
+        {
+            try
+            {
+                host.Dispose();
+            }
+            catch
+            {
+            }
+        }
+    }
 
     public IntPtr Hwnd => _hwnd;
 
@@ -124,6 +158,10 @@ public sealed class MpvHost : IDisposable
 
     public void Dispose()
     {
+        lock (ActiveGate)
+        {
+            ActiveHosts.Remove(this);
+        }
         if (_area is not null)
         {
             _area.LayoutUpdated -= Area_LayoutUpdated;

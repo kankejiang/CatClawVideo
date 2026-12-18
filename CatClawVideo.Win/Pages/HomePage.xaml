@@ -57,7 +57,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
                         <TextBlock Text="LIBRARY / 片库" Style="{StaticResource EyebrowText}" />
-                        <TextBlock Text="今晚，看点什么" Style="{StaticResource SerifPageTitle}"
+                        <TextBlock x:Name="HomeHeadline" Text="发现影片" Style="{StaticResource SerifPageTitle}"
                                    Margin="0,11,0,0" />
                         <TextBlock x:Name="HomeIntro" Text="从订阅源加载片库后，这里会显示当前站点的影片。"
                                    Style="{StaticResource BodyMutedText}" FontSize="13"
@@ -227,7 +227,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="13">
                                     <Rectangle Width="24" Height="1" Fill="{StaticResource PaperBrush}" Opacity="0.6"
                                                VerticalAlignment="Center" />
-                                    <TextBlock Text="首页推荐" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                            <TextBlock Text="本期推荐" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
                                                CharacterSpacing="180" Foreground="{StaticResource PaperBrush}" />
                                     <TextBlock x:Name="HeroNo" Text="" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
                                                CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" />
@@ -409,6 +409,15 @@
                                                       Foreground="{StaticResource MutedBrush}" />
                                         </StackPanel>
                                     </Button>
+                                    <Button x:Name="HomeRetryButton" Style="{StaticResource GhostButtonStyle}" Height="42"
+                                            Padding="14,0" Click="HomeRetry_Click" Visibility="Collapsed"
+                                            ToolTipService.ToolTip="重新向订阅源请求片库">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="13"
+                                                      Foreground="{StaticResource PaperBrush}" />
+                                            <TextBlock Text="重新加载" FontSize="12.5" Foreground="{StaticResource PaperBrush}" />
+                                        </StackPanel>
+                                    </Button>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
@@ -429,7 +438,7 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <Grid Grid.Row="0">
-                            <TextBlock Text="放映单 / TONIGHT" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="本期精选 / FEATURED" Style="{StaticResource EyebrowText}" />
                             <TextBlock x:Name="SideCurrentTotal" Text="" HorizontalAlignment="Right"
                                        Style="{StaticResource MonoFaintText}" />
                         </Grid>
@@ -637,9 +646,9 @@
             </StackPanel>
 
             <StackPanel x:Name="HomeEmpty" Visibility="Collapsed" Margin="0,44,0,0">
-                <TextBlock Text="这个分类暂时没有片子" FontFamily="{StaticResource SerifFont}" FontSize="20"
+                <TextBlock x:Name="HomeEmptyTitle" Text="这个分类暂时没有片子" FontFamily="{StaticResource SerifFont}" FontSize="20"
                            Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="换个类型，或者去检索页找找。" Style="{StaticResource BodyMutedText}"
+                <TextBlock x:Name="HomeEmptySub" Text="换个类型，或者去检索页找找。" Style="{StaticResource BodyMutedText}"
                            HorizontalAlignment="Center" Margin="0,6,0,0" />
             </StackPanel>
         </StackPanel>

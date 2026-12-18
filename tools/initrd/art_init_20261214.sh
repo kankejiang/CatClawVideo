@@ -100,7 +100,12 @@ export TMPDIR=/data/local/tmp
 export LD_LIBRARY_PATH=/apex/com.android.art/lib64:/apex/com.android.os.statsd/lib64:/system/lib64
 # 13 的 boot classpath：core 五件在 ART apex，framework 件在 /system/framework
 # BCP 全部走 /system 路径（core jar 已从 apex 拷出）——避免触发 apex linker namespace
-export CATCLAW_JVM_EXTRA="-Xnoimage-dex2oat -Xnodex2oat -Xverify:none"
+# ART13 的 verifier 会硬拒 Guard/OLLVM 加固源（ProxyOrigin.getan 同名 Drawable），
+# -Xverify:none 在 ART13 上无效。必须配套 libart.so 的 VerifyClass=kNoFailure 补丁 +
+# x86_64 boot image；-Ximage 写无 ISA 中缀的组件前缀（ART 自己拼 x86_64/），
+# 写成 /system/framework/x86_64/boot.art 会被拼成 x86_64/x86_64/ 而加载失败。
+# 修复/校验：python Tools/initrd/restore_x86_verifier_patch.py（幂等，自动备份）。
+export CATCLAW_JVM_EXTRA="-Xnorelocate -Xcheck:jni -Ximage:/system/framework/boot.art:/system/framework/boot-core-libart.art:/system/framework/boot-core-icu4j.art:/system/framework/boot-okhttp.art:/system/framework/boot-bouncycastle.art:/system/framework/boot-apache-xml.art:/system/framework/boot-conscrypt.art:/system/framework/boot-framework.art:/system/framework/boot-ext.art:/system/framework/boot-telephony-common.art:/system/framework/boot-voip-common.art:/system/framework/boot-ims-common.art:/system/framework/boot-android.hidl.base-V1.0-java.art:/system/framework/boot-android.hidl.manager-V1.0-java.art:/system/framework/boot-android.test.base.art"
 export CATCLAW_BCP="/system/javalib/core-oj.jar:/system/javalib/core-libart.jar:/system/javalib/core-icu4j.jar:/system/javalib/okhttp.jar:/system/javalib/bouncycastle.jar:/system/javalib/apache-xml.jar:/system/javalib/conscrypt.jar:/system/framework/framework.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/android.hidl.base-V1.0-java.jar:/system/framework/android.hidl.manager-V1.0-java.jar:/system/framework/android.test.base.jar"
 
 # ── ARM 转译内核层注册（binfmt_misc）──

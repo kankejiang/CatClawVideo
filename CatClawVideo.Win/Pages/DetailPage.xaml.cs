@@ -14,15 +14,56 @@ public sealed partial class DetailPage : Page
     private bool _favorite;
     private int _lineIndex;
     private bool _detailLoading;
+    private readonly List<EpisodeVm> _episodeItems = new();
+    private const int EpisodePageSize = 8;
+    private int _episodePage = 1;
+    private double _splitHeight = double.NaN;
 
     public DetailPage()
     {
         InitializeComponent();
+        PageScroll.SizeChanged += PageScroll_SizeChanged;
+        Loaded += (_, _) => UpdateSplitLayout();
+    }
+
+    private void PageScroll_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateSplitLayout();
+
+    /// <summary>
+    /// 播放小窗与右侧选集框共享同一高度：随页面可视高度伸缩；
+    /// 宽度方面播放卡占满左列剩余空间、选集框固定 280，一起随窗口横向变化。
+    /// 右侧列表区使用 * 行并在内部滚动，压矮时页码条不会被挤出面板。
+    /// </summary>
+    private void UpdateSplitLayout()
+    {
+        if (PageScroll is null || PreviewCard is null || EpisodePanel is null ||
+            DetailHeaderRow is null || PreviewActions is null)
+        {
+            return;
+        }
+        var viewport = PageScroll.ActualHeight > 0 ? PageScroll.ActualHeight : PageScroll.ViewportHeight;
+        if (viewport <= 0)
+        {
+            return;
+        }
+        var header = DetailHeaderRow.ActualHeight > 0
+            ? DetailHeaderRow.ActualHeight + DetailHeaderRow.Margin.Top + DetailHeaderRow.Margin.Bottom
+            : 70;
+        // 左列 StackPanel Spacing=14；再给下一个分区留约 18 的露头，避免首屏被完全顶满。
+        var actions = PreviewActions.ActualHeight > 0 ? PreviewActions.ActualHeight + 14 : 56;
+        var target = Math.Clamp(viewport - header - actions - 18, 300, 560);
+        if (!double.IsNaN(_splitHeight) && Math.Abs(_splitHeight - target) < 0.5)
+        {
+            return;
+        }
+        _splitHeight = target;
+        PreviewCard.Height = target;
+        EpisodePanel.Height = target;
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        ResetPreviewOnNavigate();
         _film = CatalogStore.Get(e.Parameter is string id ? id : null) ?? new Film
         {
             Id = "",
@@ -66,21 +107,36 @@ public sealed partial class DetailPage : Page
     private void ShowFilm()
     {
         TitleText.Text = _film.Title;
+        SideEpisodeTitle.Text = _film.Title;
         EnglishText.Text = _film.En;
+        EnglishText.Visibility = string.IsNullOrWhiteSpace(_film.En)
+                                 || string.Equals(_film.En, "CONTINUE", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(_film.En, "LOCAL", StringComparison.OrdinalIgnoreCase)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         DetailCrumb.Text = $"片库 / {_film.Title}";
         KindText.Text = $"{_film.Kind} / {_film.KindEn.ToUpperInvariant()}";
         MetaText.Text = _film.Meta;
-        BackdropImage.Source = _film.BackdropSource;
+        BackdropImage.Source = _film.BackdropSource ?? _film.PosterSource;
         PosterImage.Source = _film.PosterSource;
 
         DescriptionText.Text = _film.Description;
+        DescriptionText.Visibility = string.IsNullOrWhiteSpace(_film.Description)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         QuoteText.Text = _film.Quote;
+        QuoteBorder.Visibility = string.IsNullOrWhiteSpace(_film.Quote)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         DirectorText.Text = _film.Director;
         WriterText.Text = _film.Writer;
         CastText.Text = _film.Cast;
         RegionText.Text = _film.Region;
         LanguageText.Text = _film.Language;
         NoteText.Text = _film.Note;
+        NoteCard.Visibility = string.IsNullOrWhiteSpace(_film.Note)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
 
         FactYear.Text = _film.Year.ToString();
         FactType.Text = _film.FactType;
@@ -88,7 +144,7 @@ public sealed partial class DetailPage : Page
         EpisodeCountText.Text = _film.Episodes > 0
             ? $"共 {_film.Episodes} 集 · 当前第 {_episode} 集"
             : "单片";
-        DetailPlayText.Text = _film.Episodes > 0 ? $"继续播放 · 第 {_episode} 集" : "播放正片";
+        DetailPlayText.Text = _film.Episodes > 0 ? $"小窗播放 · 第 {_episode} 集" : "小窗播放";
         var hasLines = _film.PlayLines.Count > 0;
         LineText.Text = _detailLoading && _film.IsReal
             ? "正在读取订阅源线路…"
@@ -100,6 +156,7 @@ public sealed partial class DetailPage : Page
         SourceLineText.Text = _film.IsReal ? siteName : $"{siteName} · {LineText.Text}";
         BuildEpisodes();
         BuildRelated();
+        OnFilmShownForPreview();
     }
 
     private void UpdateLineMenu()
@@ -121,22 +178,182 @@ public sealed partial class DetailPage : Page
 
     private void BuildEpisodes()
     {
-        List<EpisodeVm> episodes;
+        _episodeItems.Clear();
         if (_film.PlayLines.Count > 0)
         {
             var line = _film.PlayLines[Math.Min(_lineIndex, _film.PlayLines.Count - 1)];
-            episodes = line.Episodes.Select((ep, i) => new EpisodeVm(ep.Name, i + 1 == _episode, _lineIndex, i)).ToList();
+            var count = line.Episodes.Count;
+            for (var i = 0; i < count; i++)
+            {
+                _episodeItems.Add(new EpisodeVm(
+                    EpisodeDisplayName(line.Episodes[i].Name, i + 1, count),
+                    i + 1 == _episode,
+                    _lineIndex,
+                    i + 1));
+            }
         }
         else if (_film.Episodes > 0)
         {
-            episodes = Enumerable.Range(1, _film.Episodes)
-                .Select(n => new EpisodeVm(n.ToString("00"), n == _episode, _lineIndex, n - 1)).ToList();
+            for (var n = 1; n <= _film.Episodes; n++)
+            {
+                _episodeItems.Add(new EpisodeVm($"第 {n:00} 集", n == _episode, _lineIndex, n));
+            }
         }
         else
         {
-            episodes = new List<EpisodeVm> { new("正片", true, _lineIndex, 0) };
+            _episodeItems.Add(new EpisodeVm("正片", true, _lineIndex, 1));
         }
-        EpisodeRepeater.ItemsSource = episodes;
+        // 换片/换线/详情返回时，自动翻到当前集所在页（每页 8 集：第 1 集在第 1 页，第 50 集在第 7 页）。
+        _episodePage = Math.Clamp((Math.Max(1, _episode) - 1) / EpisodePageSize + 1, 1, TotalEpisodePages);
+        RenderEpisodePage();
+    }
+
+    private int TotalEpisodePages => Math.Max(1, (_episodeItems.Count + EpisodePageSize - 1) / EpisodePageSize);
+
+    /// <summary>只渲染当前页的 8 个竖排选集项与页码条；翻页不重建整部剧的按钮列表。</summary>
+    private void RenderEpisodePage()
+    {
+        var total = _episodeItems.Count;
+        var totalPages = TotalEpisodePages;
+        _episodePage = Math.Clamp(_episodePage, 1, totalPages);
+        var start = (_episodePage - 1) * EpisodePageSize;
+        var take = Math.Clamp(total - start, 0, EpisodePageSize);
+        var pageItems = take > 0 ? _episodeItems.GetRange(start, take) : new List<EpisodeVm>();
+        EpisodeRepeater.ItemsSource = pageItems;
+        // 翻页后列表回到顶部；面板被压矮时尤其需要，避免停在上一页的滚动位置。
+        EpisodeScroll?.ChangeView(null, 0, null, true);
+
+        EpisodeCountText.Text = total > 0 ? $"共 {total} 集 · 当前第 {_episode} 集" : "暂无可选剧集";
+        EpisodePageInfo.Text = total > 0
+            ? $"第 {start + 1}–{start + take} 集 / 共 {total} 集 · 第 {_episodePage} / {totalPages} 页"
+            : "暂无可选剧集";
+        EpisodePrevButton.IsEnabled = _episodePage > 1;
+        EpisodeNextButton.IsEnabled = _episodePage < totalPages;
+        EpisodePrevButton.Opacity = _episodePage > 1 ? 1 : 0.35;
+        EpisodeNextButton.Opacity = _episodePage < totalPages ? 1 : 0.35;
+
+        EpisodePageButtons.Children.Clear();
+        foreach (var page in BuildEpisodePageWindow(_episodePage, totalPages))
+        {
+            if (page is null)
+            {
+                EpisodePageButtons.Children.Add(new TextBlock
+                {
+                    Text = "…",
+                    FontSize = 10,
+                    Foreground = (Brush)Application.Current.Resources["FaintBrush"],
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Width = 12,
+                    TextAlignment = TextAlignment.Center,
+                });
+                continue;
+            }
+            var number = page.Value;
+            var button = new Button
+            {
+                Content = number.ToString(),
+                Tag = number,
+                Style = (Style)Application.Current.Resources["ChipButtonStyle"],
+                Height = 28,
+                MinWidth = 28,
+                Padding = new Thickness(6, 0, 6, 0),
+                CornerRadius = new CornerRadius(7),
+            };
+            if (number == _episodePage)
+            {
+                button.Background = (Brush)Application.Current.Resources["PaperBrush"];
+                button.Foreground = (Brush)Application.Current.Resources["DarkInkBrush"];
+            }
+            else
+            {
+                button.Foreground = (Brush)Application.Current.Resources["MutedBrush"];
+            }
+            button.Click += EpisodePageButton_Click;
+            EpisodePageButtons.Children.Add(button);
+        }
+    }
+
+    /// <summary>页码条：少页全列出；多页只列 当前页±1 + 首尾，其余用省略号，几百集也不会撑爆一行。</summary>
+    private static List<int?> BuildEpisodePageWindow(int current, int totalPages)
+    {
+        var pages = new List<int?>();
+        if (totalPages <= 7)
+        {
+            for (var p = 1; p <= totalPages; p++)
+            {
+                pages.Add(p);
+            }
+            return pages;
+        }
+        var start = Math.Max(2, current - 1);
+        var end = Math.Min(totalPages - 1, current + 1);
+        if (current <= 3)
+        {
+            start = 2;
+            end = 4;
+        }
+        else if (current >= totalPages - 2)
+        {
+            start = totalPages - 3;
+            end = totalPages - 1;
+        }
+        pages.Add(1);
+        if (start > 2)
+        {
+            pages.Add(null);
+        }
+        for (var p = start; p <= end; p++)
+        {
+            pages.Add(p);
+        }
+        if (end < totalPages - 1)
+        {
+            pages.Add(null);
+        }
+        pages.Add(totalPages);
+        return pages;
+    }
+
+    private void EpisodePrev_Click(object sender, RoutedEventArgs e)
+    {
+        if (_episodePage > 1)
+        {
+            _episodePage--;
+            RenderEpisodePage();
+        }
+    }
+
+    private void EpisodeNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (_episodePage < TotalEpisodePages)
+        {
+            _episodePage++;
+            RenderEpisodePage();
+        }
+    }
+
+    private void EpisodePageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: int page } && page != _episodePage)
+        {
+            _episodePage = page;
+            RenderEpisodePage();
+        }
+    }
+
+    /// <summary>下载盘线路的剧集名常是整条资源文件名；选集格只显示“正片/集号”（对齐手机端 episodeLabel）。</summary>
+    private static string EpisodeDisplayName(string? name, int oneBased, int count)
+    {
+        var text = (name ?? "").Trim();
+        var looksLikeFile = text.Contains(".mp4", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains(".m3u8", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains(".mkv", StringComparison.OrdinalIgnoreCase)
+                            || text.Length > 14;
+        if (string.IsNullOrWhiteSpace(text) || looksLikeFile)
+        {
+            return count <= 1 ? "正片" : $"第 {oneBased:00} 集";
+        }
+        return text;
     }
 
     private void BuildRelated()
@@ -147,6 +364,11 @@ public sealed partial class DetailPage : Page
 
     private void Play_Click(object sender, RoutedEventArgs e)
     {
+        if (_film.IsReal)
+        {
+            _ = StartPreviewAsync();
+            return;
+        }
         var line = _film.PlayLines.Count > 0
             ? _film.PlayLines[Math.Min(_lineIndex, _film.PlayLines.Count - 1)]
             : null;
@@ -175,7 +397,7 @@ public sealed partial class DetailPage : Page
         _episode = Math.Max(1, vm.EpisodeNumber);
         _film.CurrentEpisode = _episode;
         BuildEpisodes();
-        DetailPlayText.Text = _film.Episodes > 0 ? $"继续播放 · 第 {_episode} 集" : "播放正片";
+        DetailPlayText.Text = _film.Episodes > 0 ? $"小窗播放 · 第 {_episode} 集" : "小窗播放";
         Play_Click(sender, e);
     }
 
@@ -195,6 +417,7 @@ public sealed partial class DetailPage : Page
         _lineIndex = index;
         _episode = 1;
         _film.CurrentEpisode = 1;
+        StopPreview(resetUi: true);
         ShowFilm();
     }
 

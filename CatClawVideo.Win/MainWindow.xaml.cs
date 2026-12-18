@@ -230,6 +230,12 @@ public sealed partial class MainWindow : Window
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
     {
         var pageType = e.SourcePageType;
+        if (pageType != typeof(PlayerPage))
+        {
+            // 兜底清理：离开播放器/预览页（Home、Detail、搜索、片源、直播等）时停掉全局唯一 mpv 并释放宿主窗口。
+            // 之前返回首页后详情预览或播放器页面卸载不彻底时，音频会继续在后台播；这里统一收口，确保任何非播放页都无声。
+            AppServices.StopAllPlayback();
+        }
         // 首次启动向导：整窗独占，不显示导航栏/标题栏。
         // ⚠ 必须在这里处理：本方法对「非播放器页面」会把 rail 恢复成可见，
         // 而 Navigate(OnboardingPage) 同样会触发本方法 —— 只在构造函数里隐藏会被覆盖回来。
@@ -280,4 +286,3 @@ public sealed partial class MainWindow : Window
         };
     }
 }
-
