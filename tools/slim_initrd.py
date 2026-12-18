@@ -205,8 +205,8 @@ def cmd_apply(args):
 
     为什么需要这一步：`slim` 只产出候选文件（如 `.zwork/slim/art_initrd_slim1.gz`），
     而实际被 QEMU 读取的是 `QemuGuest/x86guest/art_initrd_x64.gz`。
-    `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore，重新 fetch-assets 会覆盖，
-    所以「构建候选」和「启用候选」必须分成两步，且启用后要能被记录/回滚。
+    `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore；2026-12-18 起 `vm-assets-v2` 已是
+    slim2（fetch 回来就是 slim 版），本工具仍用于后续候选的 apply / 回滚。
     """
     target = args.target
     backup = target + ".bak"

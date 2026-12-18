@@ -504,8 +504,8 @@ JavaBridge/bridge-new.jar
 
 # ── 三仓库拆分后的大件与已迁出路径（2026-10-03）──
 # 文件**保留在本地**（构建/运行需要），但不入库；取件见 tools/fetch-assets.ps1
-#   QemuGuest/       ← CatClaw.Qemu 的 vm-assets-v1 附件（444.9MB：QEMU + 内核 + ART initrd）
-#   mpv-2.dll        ← 本仓库 assets-v1 附件（115.4MB，libmpv 后端）
+#   QemuGuest/       ← CatClaw.Qemu 的 vm-assets-v2 附件（345.85MB / 155 文件：QEMU + 内核 + slim2 initrd；取件 tools/fetch-assets.ps1）
+#   mpv-2.dll        ← 本仓库 assets-v1 附件（115.4MB，libmpv 后端；当前落盘 native\mpv-2.dll）
 /CatClawVideo.Maui/QemuGuest/
 /CatClawVideo.Maui/Platforms/Windows/libs/mpv-2.dll
 # 已迁往 CatClaw.Qemu 仓库（源码/构建工具链/已退役的随包 JRE）

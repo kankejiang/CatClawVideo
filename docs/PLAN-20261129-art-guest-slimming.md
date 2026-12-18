@@ -79,8 +79,8 @@ python tools/slim_initrd.py apply            # 启用 .zwork/slim/art_initrd_sli
 python tools/slim_initrd.py apply --restore  # 回滚到 .gz.bak 原件
 ```
 
-⚠ `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore，**重新跑
-`tools/fetch-assets.ps1` 会覆盖回原版**，拉完要再 `apply` 一次。
+⚠ `QemuGuest/` 来自外部 CatClaw.Qemu 资产且被 gitignore。**2026-12-18 起 `vm-assets-v2` 已是瘦身后的
+slim2**，`tools/fetch-assets.ps1` 拉到的就是 slim 版（此前「重新跑会覆盖回原版、拉完要再 `apply`」已过时）。
 
 实测（Ryzen 5 5600 / WHPX / 6 GB / 4 vCPU，宿主侧 `guest 桥就绪，用时 X s`，各 3 次）：
 

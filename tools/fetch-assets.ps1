@@ -4,9 +4,9 @@
 
 .DESCRIPTION
   1) mpv-2.dll          ← kankejiang/CatClawVideo 的 assets-v1（本仓库 tools/assets.json 校验）
-                         解到 CatClawVideo.Maui\Platforms\Windows\libs\
-  2) QEMU guest 运行时  ← 兄弟仓库 CatClaw.Qemu 的 vm-assets-v1（转调它的 fetch-assets.ps1）
-                         解到 CatClawVideo.Maui\QemuGuest\
+                         解到 native\（CatClawVideo.Win 直接 Content 引用 ..\native\mpv-2.dll）
+  2) QEMU guest 运行时  ← 兄弟仓库 CatClaw.Qemu 的 vm-assets-v2（转调它的 fetch-assets.ps1）
+                         解到 QemuGuest\（主仓库根；当前 WinUI 3 主程序使用）
 
   缓存目录 %LOCALAPPDATA%\CatClawQemuAssets：命中且 SHA256 一致就直接用，不再下载。
   网络不可用时脚本会以非零码退出，但不会留下半个文件（校验失败即删）。
@@ -74,12 +74,12 @@ if (-not $SkipMpv) {
 if (-not $SkipVm) {
     $vmScript = Join-Path (Split-Path -Parent $Dest) "CatClaw.Qemu\tools\fetch-assets.ps1"
     if (Test-Path $vmScript) {
-        & $vmScript -Dest (Join-Path $Dest "CatClawVideo.Maui") -Cache $Cache $(if ($Force) { "-Force" })
+        & $vmScript -Dest $Dest -Cache $Cache $(if ($Force) { "-Force" })
     } else {
         Write-Host ""
         Write-Host "⚠ 未找到兄弟仓库套件脚本：$vmScript" -ForegroundColor Yellow
         Write-Host "  QEMU guest 运行时未取件（磁力/Guard 源会判引擎未就绪、自动回落内置 BT）。" -ForegroundColor Yellow
-        Write-Host "  克隆 https://github.com/kankejiang/CatClaw.Qemu 到同级目录，或手工把 Release 附件解到 CatClawVideo.Maui\QemuGuest\ 。" -ForegroundColor Yellow
+        Write-Host "  克隆 https://github.com/kankejiang/CatClaw.Qemu 到同级目录，或手工把 vm-assets-v2 的 qemu-guest-win64.zip 解到 QemuGuest\ 。" -ForegroundColor Yellow
     }
 }
 

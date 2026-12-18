@@ -2,6 +2,9 @@
 
 > 2026-12-14 · 审核范围：`backend/art-host`（Rust，QEMU 宿主）、`CatClawVideo.Win/Services/TvBoxRuntime.cs`
 > 的 ART 启动/多桥调度、`QemuGuest/x86guest/art_initrd_x64.gz` 里的 guest `/init`。
+>
+> 2026-12-18：本轮的 **slim2** initrd 已固化到 CatClaw.Qemu `vm-assets-v2`（`tools/fetch-assets.ps1` 默认取到），
+> 随包校验见 `QemuGuest/PROVENANCE.md`。
 
 ## 结论
 

@@ -4,6 +4,8 @@
 
 背景
 ----
+（2026-12-18 起 `vm-assets-v2` 的 slim2 initrd 已带下列修复，无需再跑；下面记录的是 `vm-assets-v1` 原版的问题。）
+
 `vm-assets-v1` 的 `qemu-guest-win64.zip` 里，initrd 虽然带着 x86_64 boot 组件，但：
   1) `init` 的 `CATCLAW_JVM_EXTRA` 没有 `-Ximage` / `-Xnorelocate`；
   2) `apex/com.android.art/lib64/libart.so` 的 `ClassVerifier::VerifyClass`
@@ -42,7 +44,7 @@ mpv 无流可播、20 秒自动换线、停在 00:00。宿主在 RewriteArtEndpo
   python Tools/initrd/restore_x86_verifier_patch.py --check    # 只检查，不改文件
   python Tools/initrd/restore_x86_verifier_patch.py --initrd <path>
 回滚：把脚本生成的 `art_initrd_x64.gz.pre-verifier.bak` 覆盖回 `art_initrd_x64.gz`
-（或重新解压 vm-assets-v1 的 zip）。
+（或重新跑 `tools/fetch-assets.ps1` 取 `vm-assets-v2` 的 zip）。
 
 注意：运行前先关闭 CatClawVideo / QEMU；Windows 上 initrd 被 QEMU 映射时无法覆盖。
 """
