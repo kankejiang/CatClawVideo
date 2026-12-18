@@ -42,7 +42,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 
 [Files]
 ; WinUI 3 / WinAppSDK / .NET 自包含运行时 / Rust catclaw_core.dll / libmpv mpv-2.dll 全在发布目录里。
-Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,*.xml"
+Source: "{#MyPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,*.xml,*.bak,*.pre-*"
 ; VC++ 2015-2022 x64 运行库（应用本地部署，mpv-2.dll 与部分原生依赖需要）。
 Source: "installer\vcrt\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 

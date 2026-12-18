@@ -1,4 +1,4 @@
-﻿# 猫爪影视 Windows Release 一键打包（WinUI 3 + Rust）
+# 猫爪影视 Windows Release 一键打包（WinUI 3 + Rust）
 # 用法:
 #   .\build-win-release.ps1                 # 打包并在结束前等待按键
 #   .\build-win-release.ps1 -NoPause        # 适合命令行 / CI
@@ -149,8 +149,10 @@ $guestDst = Join-Path $publishDir "QemuGuest"
 if (Test-Path $guestDst) {
     Remove-Item $guestDst -Recurse -Force -ErrorAction SilentlyContinue
 }
-# 只带运行时，不带开发期的日志/缓存；QemuGuest 里现在只有 qemu + share + x86guest。
-Invoke-Native { & robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP } | Out-Null
+# 只带运行时，不带开发期的日志/缓存/initrd 备份；QemuGuest 里现在只有 qemu + share + x86guest。
+# 2026-12-18：历史上遗留的 art_initrd_x64.gz.pre-verifier.bak（389.6MB）曾被一起打进安装包，
+# 被排除后 QemuGuest 为 155 个文件 / 524.1MB，与 PROVENANCE.md 一致。
+Invoke-Native { & robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP /XF "*.bak" "*.pre-*" } | Out-Null
 if ($LASTEXITCODE -ge 8) {
     Write-Host "拷贝 QemuGuest 失败（robocopy exit=$LASTEXITCODE）" -ForegroundColor Red
     Pause-And-Exit 1

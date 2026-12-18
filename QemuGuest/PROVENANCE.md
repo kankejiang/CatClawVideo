@@ -14,7 +14,7 @@ guest 侧构建工具链见 `CatClaw.Qemu/guest/qemu-src/`。
 | `share/` | 43 个 QEMU 运行时件（PC BIOS 等，x86 直启必需，aarch64 不需要） | — |
 | 其余 110 个 DLL | QEMU 依赖（**图形栈已裁剪**：libGLESv2×3 / libEGL×2 / libvk_swiftshader 共 6 个 DLL 已移除，`-nographic` 无头运行不需要；其余硬依赖经存活探测确认保留） | — |
 | `x86guest/vmlinuz-6.1.0-50-amd64` | Debian 6.1 内核（含 binder_linux.ko，init 负责 insmod） | `653421d9774c0de2` |
-| `x86guest/art_initrd_x64.gz` | guest initrd = busybox 基座 + Android 13 子集 + ART 13 + ndk_translation + 桥（`gb.dex`/`ui_stub.dex`）+ `artlaunch`；由 `tools/x86guest/mk_x86_initrd.sh` 组装、条目级注入见 `tools/initrd/replace_initrd_entries.py` | `06132dbdf686d09d` |
+| `x86guest/art_initrd_x64.gz` | guest initrd = busybox 基座 + Android 13 子集 + ART 13 + ndk_translation + 桥（`gb.dex`/`ui_stub.dex`）+ `artlaunch`；由 `tools/x86guest/mk_x86_initrd.sh` 组装、条目级注入见 `tools/initrd/replace_initrd_entries.py`；发行前以 gzip -9 重压缩（解压后内容 sha256 `bf859d794a5bc560…`，与 .pre-verifier 备份解压内容一致） | `3197c2b765f74f78` |
 
 合计 155 个文件 / 524.1 MB。
 
