@@ -1,5 +1,18 @@
 # 更新日志
 
+## 0.3.7 — 2026-12-18
+
+> **纯安装包瘦身版**：应用功能与 0.3.6 完全一致，安装包从 985.62 MB 降到 573.14 MB（−412.48 MB，−41.9%），安装后占用 1350.6 MB → 934.5 MB。
+
+### 瘦身内容
+- **剔除混入的 389.58 MB 过期备份**：`QemuGuest\x86guest\art_initrd_x64.gz.pre-verifier.bak`（10 月 5 日旧 initrd）不再随包；QemuGuest 从 940.24 MB / 156 文件回到 `PROVENANCE.md` 记录的 **524.14 MB / 155 文件**。
+- **initrd 改用 gzip -9 重压缩**：`art_initrd_x64.gz` 416.15 MB → **389.63 MB**（−26.52 MB）；解压后 839,156,804 字节，内容 SHA-256 完全一致（`bf859d79…`）。Debug TCG 启动实测 ART 桥就绪、homeContent 正常返回。
+- **打包防线**：`build-win-release.ps1` 复制 QemuGuest 时排除 `*.bak` / `*.pre-*`；`build-win-setup.iss` 的 `Excludes` 同步兜底；`PROVENANCE.md` 更新压缩后摘要。
+
+### 未改动
+- 应用代码、播放内核、QemuGuest 运行时内容、JavaBridge/JRE、mpv-2.dll、WinUI/.NET 自包含文件全部保留；音视频/线路/选集/详情小窗等功能无变化。
+- 已发布的 v0.3.6 资产保持原样（985.62 MB）；本版为独立的新版本发布。
+
 ## 0.3.6 — 2026-12-18
 
 > Windows 端新版本：详情页改版（左侧小窗预览 + 右侧竖排分页选集）、播放页全屏叠加层、片库加载等待页与离线重试；同时把 Rust ART 宿主与 x86_64 轻量运行时随安装包发布，并集中修复播放/网络/桥稳定性问题。

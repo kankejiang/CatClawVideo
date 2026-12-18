@@ -1,4 +1,4 @@
-# 猫爪影视 Windows Release 一键打包（WinUI 3 + Rust）
+﻿# 猫爪影视 Windows Release 一键打包（WinUI 3 + Rust）
 # 用法:
 #   .\build-win-release.ps1                 # 打包并在结束前等待按键
 #   .\build-win-release.ps1 -NoPause        # 适合命令行 / CI
