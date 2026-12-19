@@ -1,11 +1,11 @@
 ; 猫爪影视 Windows 安装程序（Inno Setup 6/7）
 ; 用法: build-win-release.ps1 会先 publish，再调用本文件。
-;       也可手工: ISCC.exe /DMyAppVersion=0.3.7 /DMyPublishDir=CatClawVideo.Win\bin\win-release\publish build-win-setup.iss
+;       也可手工: ISCC.exe /DMyAppVersion=0.3.8 /DMyPublishDir=CatClawVideo.Win\bin\win-release\publish build-win-setup.iss
 ; 发布目录: WinUI 3 + Rust cdylib + libmpv 的自包含绿色目录。
 
 #define MyAppName "猫爪影视"
 #ifndef MyAppVersion
-#define MyAppVersion "0.3.7"
+#define MyAppVersion "0.3.8"
 #endif
 #ifndef MyPublishDir
 #define MyPublishDir "CatClawVideo.Win\bin\win-release\publish"
