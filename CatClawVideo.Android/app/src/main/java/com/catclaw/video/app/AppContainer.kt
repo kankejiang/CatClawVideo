@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.exoplayer.ExoPlayer
+import com.catclaw.video.data.push.PushLineOption
+import com.catclaw.video.data.push.PushWebRules
+import com.catclaw.video.data.push.SubscriptionPushResult
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.model.ParseRule
@@ -21,6 +24,7 @@ import com.catclaw.video.data.provider.VodRepository
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
+import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +206,18 @@ class AppContainer(context: Context) {
     private val _pushStarting = MutableStateFlow(false)
     val pushStarting: StateFlow<Boolean> = _pushStarting.asStateFlow()
 
+    /** 站点推送网页与静态资源只从 APK 自带 assets 读取，完全离线可用。 */
+    private val pushPageHtml: String? by lazy { readPushAsset("push/index.html") }
+    private val pushAssets: Map<String, String> by lazy {
+        listOf("push.css", "push.js").mapNotNull { name ->
+            readPushAsset("push/$name")?.let { name to it }
+        }.toMap()
+    }
+
+    private fun readPushAsset(path: String): String? = runCatching {
+        appContext.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrNull()
+
     fun pushPlay(url: String, title: String) {
         val u = url.trim()
         if (u.isNotEmpty()) _pushEvents.value = PushEvent.Play(u, title.trim())
@@ -276,6 +292,97 @@ class AppContainer(context: Context) {
         }.toString()
     }
 
+    /** `/api/status`：电视当前订阅与站点信息（不返回订阅 URL，避免在局域网网页里无谓暴露）。 */
+    fun pushStatusJson(): String {
+        val allSites = _sites.value
+        val activeSite = _currentSite.value
+        val activeUrl = _activeSubscriptionUrl.value
+        val savedName = _savedSubscriptions.value
+            .firstOrNull { it.url == activeUrl }
+            ?.name
+            ?.takeIf { it.isNotBlank() }
+        val subscriptionName = savedName
+            ?: activeSite?.subscriptionName?.takeIf { it.isNotBlank() }
+            ?: ""
+        return JsonObject().apply {
+            addProperty(
+                "subscriptionConfigured",
+                !activeUrl.isNullOrBlank() && allSites.isNotEmpty(),
+            )
+            addProperty("subscription", subscriptionName)
+            addProperty("siteTotal", allSites.size)
+            addProperty("sitePlayable", allSites.count { it.playable })
+            addProperty("activeSite", activeSite?.name.orEmpty())
+        }.toString()
+    }
+
+    /**
+     * 网页推送订阅的实际执行者：先探测多仓，需要时把线路列表交回网页选择；
+     * 选定后调用与本地输入完全相同的 [loadSubscription]，保证行为一致。
+     */
+    suspend fun pushSubscription(
+        rawUrl: String,
+        displayName: String,
+        lineIndex: Int?,
+    ): SubscriptionPushResult {
+        val url = PushWebRules.normalizeHttpUrl(rawUrl)
+            ?: return SubscriptionPushResult.Failed("请输入有效的 http(s) 订阅地址")
+        return try {
+            if (lineIndex == null) {
+                val lines = probeLines(url)
+                if (lines.isNotEmpty()) {
+                    return SubscriptionPushResult.ChooseLine(
+                        lines.mapIndexed { index, line ->
+                            PushLineOption(
+                                index = index,
+                                name = line.name.trim().ifBlank { "线路 ${index + 1}" },
+                            )
+                        }
+                    )
+                }
+            }
+            val index = (lineIndex ?: 0).coerceAtLeast(0)
+            val name = displayName.trim().take(60).takeIf { it.isNotEmpty() }
+            val result = loadSubscription(
+                rawUrl = SubscriptionRef.withLine(url, index),
+                lineIndex = index,
+                displayName = name,
+            )
+            result.fold(
+                onSuccess = { sites ->
+                    val stored = _activeSubscriptionUrl.value
+                    val loadedName = _savedSubscriptions.value
+                        .firstOrNull { it.url == stored }
+                        ?.name
+                        ?.takeIf { it.isNotBlank() }
+                        ?: sites.firstOrNull()?.subscriptionName?.takeIf { it.isNotBlank() }
+                        ?: name
+                        ?: "新订阅"
+                    SubscriptionPushResult.Loaded(
+                        subscriptionName = loadedName,
+                        lineIndex = index,
+                        total = sites.size,
+                        playable = sites.count { it.playable },
+                        activeSite = _currentSite.value?.name,
+                        previewSites = sites.filter { it.playable }.take(6).map { it.name },
+                    )
+                },
+                onFailure = { error ->
+                    SubscriptionPushResult.Failed(
+                        error.message?.takeIf { it.isNotBlank() }
+                            ?: "订阅加载失败，请检查地址后重试",
+                    )
+                },
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            SubscriptionPushResult.Failed(
+                t.message?.takeIf { it.isNotBlank() } ?: "订阅加载失败，请检查地址后重试",
+            )
+        }
+    }
+
     /** 启动推送服务；端口被占时自动顺延。已在运行时只更新回调（Activity 重建）。 */
     fun startPushServer() {
         _pushStarting.value = true
@@ -286,6 +393,15 @@ class AppContainer(context: Context) {
             override fun onLiveApi(url: String) = pushLiveApi(url)
             override fun onDanmuApi(url: String) = pushDanmuApi(url)
             override fun mediaJson(): String = this@AppContainer.mediaJson()
+            override fun pageHtml(): String? = pushPageHtml
+            override fun webAsset(name: String): String? = pushAssets[name]
+            override fun statusJson(): String = this@AppContainer.pushStatusJson()
+            override suspend fun pushSubscription(
+                rawUrl: String,
+                displayName: String,
+                lineIndex: Int?,
+            ): SubscriptionPushResult =
+                this@AppContainer.pushSubscription(rawUrl, displayName, lineIndex)
         }
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             val addr = com.catclaw.video.data.push.PushServer.start(listener)
@@ -479,7 +595,11 @@ class AppContainer(context: Context) {
      *
      * @param lineIndex 多仓线路下标；传 -1 表示「用地址里 `#line=N` 声明的值」
      */
-    suspend fun loadSubscription(rawUrl: String, lineIndex: Int = -1): Result<List<VodSite>> =
+    suspend fun loadSubscription(
+        rawUrl: String,
+        lineIndex: Int = -1,
+        displayName: String? = null,
+    ): Result<List<VodSite>> =
         withContext(Dispatchers.IO) {
             // 换订阅：首页旧分类/列表全部作废，避免新订阅首屏还挂着上一个订阅的内容
             resetHomeState()
@@ -494,9 +614,12 @@ class AppContainer(context: Context) {
                         _sites.value = sites
                         // 先落库并广播：站点分类可能很慢，保存状态不该跟着等
                         val stored = SubscriptionRef.withLine(ref.url, index)
+                        val storedName = displayName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+                            ?: sites.firstOrNull()?.subscriptionName?.takeIf { it.isNotBlank() }
+                            ?: ref.url
                         db.addSubscription(
                             stored,
-                            sites.firstOrNull()?.subscriptionName ?: ref.url,
+                            storedName,
                         )
                         _activeSubscriptionUrl.value = stored
                         refreshSavedSubscriptions()

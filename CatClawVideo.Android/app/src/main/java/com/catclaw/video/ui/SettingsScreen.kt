@@ -541,8 +541,8 @@ fun SettingsScreen(
                     SettingsGroup(title = "远程控制") {
                         SettingRow(
                             icon = Icons.Default.QrCode2,
-                            title = "手机推送",
-                            desc = "手机扫码推片 / 在电视上搜索",
+                            title = "站点推送",
+                            desc = "手机扫码输入订阅源 / 推片 / 搜索",
                             right = { SettingValue("打开") },
                             onClick = { showPushDialog = true },
                         )

@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -35,6 +38,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.push.PushWebRules
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
@@ -44,10 +48,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 手机推送弹窗（移植 TVBox `PushActivity`）。
+ * 站点推送弹窗（对齐 TVBox `PushActivity` 的「电视出码、手机扫码」流程）。
  *
  * <p>电视端常驻一个局域网 HTTP 服务，这里把地址生成二维码给手机扫；
- * 手机打开后可以推送视频地址起播，或推送片名让电视直接搜索。</p>
+ * 手机打开后可以直接粘贴订阅源地址并推送到电视 —— 不用拿遥控器逐字输入。
+ * 同一个页面还保留推片、搜索、直播源与弹幕接口等遥控功能。</p>
  */
 @Composable
 fun PushDialog(
@@ -57,14 +62,20 @@ fun PushDialog(
     val address by container.pushAddress.collectAsStateWithLifecycle()
     val starting by container.pushStarting.collectAsStateWithLifecycle()
     var qr by remember { mutableStateOf<Bitmap?>(null) }
+    val compact = LocalConfiguration.current.screenHeightDp < 600
+    val qrSize = if (compact) 164.dp else 212.dp
+    // 源配置页与设置页都扫这张码：直接落到网页的「站点推送」标签。
+    val target = PushWebRules.sourcePageUrl(address.orEmpty())
 
     // 服务本应在 AppContainer 初始化时就起来了；这里兜底重试一次
     LaunchedEffect(Unit) {
         if (container.pushAddress.value == null) container.startPushServer()
     }
 
-    LaunchedEffect(address) {
-        qr = address?.let { withContext(Dispatchers.Default) { generateQr(it) } }
+    LaunchedEffect(target) {
+        qr = target.takeIf { it.isNotBlank() }?.let {
+            withContext(Dispatchers.Default) { generateQr(it) }
+        }
     }
 
     val colors = CatClaw.colors
@@ -72,32 +83,38 @@ fun PushDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = Space.lg, vertical = Space.md),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 440.dp)
+                    .widthIn(max = 460.dp)
                     .clip(RoundedCornerShape(Radius.lg))
                     .background(colors.surface)
-                    .padding(Space.xl),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.xl, vertical = if (compact) Space.lg else Space.xl),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "手机推送",
+                    text = "站点推送 · 手机扫码",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary,
                 )
                 Spacer(Modifier.height(Space.xs))
                 Text(
-                    text = "手机与电视连接同一个 Wi-Fi，扫码打开推送页",
+                    text = "手机与电视连接同一个 Wi-Fi，用相机或浏览器扫码",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textTertiary,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(Space.lg))
+                Spacer(Modifier.height(if (compact) Space.sm else Space.lg))
                 Box(
                     modifier = Modifier
-                        .size(220.dp)
+                        .size(qrSize)
                         .clip(RoundedCornerShape(Radius.md))
                         .background(Color.White),
                     contentAlignment = Alignment.Center,
@@ -106,7 +123,7 @@ fun PushDialog(
                     when {
                         bmp != null -> Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "推送地址二维码",
+                            contentDescription = "站点推送地址二维码",
                             modifier = Modifier.fillMaxSize().padding(10.dp),
                         )
                         starting -> CircularProgressIndicator(
@@ -123,7 +140,7 @@ fun PushDialog(
                     }
                 }
 
-                Spacer(Modifier.height(Space.md))
+                Spacer(Modifier.height(if (compact) Space.sm else Space.md))
                 Text(
                     text = address ?: if (starting) "正在启动推送服务…" else "推送服务未启动",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -132,15 +149,15 @@ fun PushDialog(
                 )
                 Spacer(Modifier.height(Space.xs))
                 Text(
-                    text = "推送视频直链或网页地址；推送片名可直接搜索",
+                    text = "扫码后在手机上粘贴订阅源地址，选择线路并推送到电视；也可以推片、搜索和切换接口",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textTertiary,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(Space.lg))
+                Spacer(Modifier.height(if (compact) Space.md else Space.lg))
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    SecondaryButton(text = "刷新", onClick = { container.startPushServer() })
+                    SecondaryButton(text = "刷新地址", onClick = { container.startPushServer() })
                     PrimaryButton(text = "关闭", onClick = onDismiss)
                 }
             }

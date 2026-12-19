@@ -1,24 +1,48 @@
 package com.catclaw.video.data.push
 
 import android.util.Base64
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.runBlocking
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URLDecoder
 
+/** 多仓订阅的一条可选线路（只暴露序号与名称给网页，不泄露真实源地址）。 */
+data class PushLineOption(val index: Int, val name: String)
+
+/** 网页推送订阅的结果；由 AppContainer 完成实际加载，推送服务只负责转换成 JSON。 */
+sealed interface SubscriptionPushResult {
+    data class Loaded(
+        val subscriptionName: String,
+        val lineIndex: Int,
+        val total: Int,
+        val playable: Int,
+        val activeSite: String?,
+        val previewSites: List<String>,
+    ) : SubscriptionPushResult
+
+    data class ChooseLine(val lines: List<PushLineOption>) : SubscriptionPushResult
+
+    data class Failed(val message: String) : SubscriptionPushResult
+}
+
 /**
- * 局域网推送 + 远程控制服务（移植 TVBox `PushActivity` + `RemoteServer`）。
+ * 局域网站点推送 + 遥控服务（对齐 TVBox `PushActivity` / `RemoteServer`）。
  *
- * <p>电视端开一个 HTTP 服务，手机扫码/输入地址后打开控制页：</p>
+ * <p>电视端常驻一个 HTTP 服务，手机扫码后打开站点推送网页：</p>
  * <ul>
- *   <li>推送视频直链 / 网页播放页；</li>
- *   <li>推送片名让电视立即搜索；</li>
- *   <li>远程换订阅、换直播源、换弹幕接口；</li>
- *   <li>查看当前播放进度（`/media`）。</li>
+ *   <li>粘贴订阅源地址，直接推送到电视并加载（支持多仓线路选择）；</li>
+ *   <li>推送视频直链 / 网页播放页，或片名让电视立即搜索；</li>
+ *   <li>远程切换直播源、弹幕接口；</li>
+ *   <li>查看当前播放进度与已载入的站点状态（`/media`、`/api/status`）。</li>
  * </ul>
  *
  * <p>兼容 TVBox RemoteServer 的接口形态：`GET /push/<编码地址>`、
- * `GET/POST /action?do=push|search|api|liveApi|danmuApi`。页面和接口只在内网可达，
+ * `GET/POST /action?do=push|search|api|liveApi|danmuApi`。网页额外使用
+ * `/api/subscription` 取得可等待的 JSON 结果与多仓选线信息；页面与接口只在内网可达，
  * 不做鉴权（与 TVBox 行为一致）。</p>
  */
 object PushServer {
@@ -27,12 +51,33 @@ object PushServer {
     interface Listener {
         fun onPush(url: String, title: String)
         fun onSearch(keyword: String)
+
+        /** TVBox 旧版 `/action?do=api` 远程换源（事件式，立即返回）。 */
         fun onConfig(url: String)
         fun onLiveApi(url: String)
         fun onDanmuApi(url: String)
 
         /** 当前播放信息 JSON；未在播放返回 "{}"。 */
         fun mediaJson(): String
+
+        /** 站点推送网页 HTML；读不到资源时返回 null。 */
+        fun pageHtml(): String? = null
+
+        /** 站点推送网页静态资源（`push.css` / `push.js`）。 */
+        fun webAsset(name: String): String? = null
+
+        /** 电视当前订阅 / 站点状态 JSON；端口、能力字段由服务合并。 */
+        fun statusJson(): String = "{}"
+
+        /**
+         * 网页提交订阅时调用：`lineIndex == null` 先探测多仓；多仓返回 [SubscriptionPushResult.ChooseLine]，
+         * 选定线路后再次调用并实际加载。可能做网络请求，服务在 HTTP 工作线程里阻塞等待结果。
+         */
+        suspend fun pushSubscription(
+            rawUrl: String,
+            displayName: String,
+            lineIndex: Int?,
+        ): SubscriptionPushResult = SubscriptionPushResult.Failed("当前设备不支持网页推送订阅")
     }
 
     // 避开本地代理占用的 9978..9999（爬虫 /proxy 回调固定走那一段）
@@ -91,6 +136,14 @@ object PushServer {
             val path = session.uri.trimEnd('/').ifEmpty { "/" }
             val params = readParams(session)
 
+            return try {
+                route(path, params)
+            } catch (t: Throwable) {
+                text(Response.Status.INTERNAL_ERROR, "服务内部错误：${t.message ?: "未知错误"}")
+            }
+        }
+
+        private fun route(path: String, params: Map<String, String>): Response {
             // TVBox 同款：/push/<URL 编码或 b64: 前缀的地址>
             if (path.startsWith("/push/")) {
                 var url = path.substring(6)
@@ -115,7 +168,10 @@ object PushServer {
             }
 
             return when (path) {
-                "/", "/push", "/index.html" -> html()
+                "/", "/index.html", "/push", "/push.html", "/source", "/subscription" -> html()
+                "/assets/push.css", "/push.css" -> asset("push.css", "text/css; charset=utf-8")
+                "/assets/push.js", "/push.js" -> asset("push.js", "application/javascript; charset=utf-8")
+                "/favicon.ico", "/favicon.svg" -> noContent()
                 "/api/push" -> {
                     val url = params["url"].orEmpty().trim()
                     if (url.isEmpty()) {
@@ -134,13 +190,89 @@ object PushServer {
                         text(Response.Status.OK, "已在电视上搜索「$keyword」")
                     }
                 }
+                "/api/subscription" -> pushSubscription(params)
                 "/action" -> handleAction(params)
-                "/media" -> json(listener.mediaJson())
-                "/api/status" -> json(
-                    """{"app":"CatClawVideo","running":true,"push":true,"search":true,"action":true,"media":true}"""
+                "/media" -> json(
+                    Response.Status.OK,
+                    listener.mediaJson().takeIf { it.isNotBlank() } ?: "{}",
                 )
+                "/api/status" -> status()
                 else -> text(Response.Status.NOT_FOUND, "Not Found")
             }
+        }
+
+        private fun pushSubscription(params: Map<String, String>): Response {
+            val url = PushWebRules.normalizeHttpUrl(params["url"].orEmpty())
+                ?: return jsonError(
+                    Response.Status.BAD_REQUEST,
+                    "invalid_url",
+                    "请输入有效的 http(s) 订阅地址",
+                )
+            val rawLine = params["line"]
+            val line = if (rawLine.isNullOrBlank()) {
+                null
+            } else {
+                PushWebRules.parseLineIndex(rawLine) ?: return jsonError(
+                    Response.Status.BAD_REQUEST,
+                    "invalid_line",
+                    "线路参数无效，请重新选择线路",
+                )
+            }
+            val displayName = params["name"].orEmpty().trim().take(60)
+            val outcome = runBlocking { listener.pushSubscription(url, displayName, line) }
+            return when (outcome) {
+                is SubscriptionPushResult.Loaded -> json(Response.Status.OK, loadedJson(outcome).toString())
+                is SubscriptionPushResult.ChooseLine -> json(Response.Status.OK, chooseLineJson(outcome).toString())
+                is SubscriptionPushResult.Failed -> jsonError(
+                    Response.Status.BAD_REQUEST,
+                    "load_failed",
+                    outcome.message.ifBlank { "订阅加载失败，请检查地址后重试" },
+                )
+            }
+        }
+
+        private fun loadedJson(result: SubscriptionPushResult.Loaded): JsonObject =
+            JsonObject().apply {
+                addProperty("ok", true)
+                addProperty("code", "loaded")
+                addProperty("message", "已推送到电视")
+                add("subscription", JsonObject().apply {
+                    addProperty("name", result.subscriptionName)
+                    addProperty("lineIndex", result.lineIndex)
+                    addProperty("line", result.lineIndex + 1)
+                })
+                add("stats", JsonObject().apply {
+                    addProperty("total", result.total)
+                    addProperty("playable", result.playable)
+                })
+                addProperty("activeSite", result.activeSite.orEmpty())
+                add("sites", JsonArray().apply {
+                    result.previewSites.forEach { add(it) }
+                })
+            }
+
+        private fun chooseLineJson(result: SubscriptionPushResult.ChooseLine): JsonObject =
+            JsonObject().apply {
+                addProperty("ok", false)
+                addProperty("code", "choose_line")
+                addProperty("message", "这是多仓订阅，请选择一条线路")
+                add("lines", JsonArray().apply {
+                    result.lines.forEach { option ->
+                        add(JsonObject().apply {
+                            addProperty("index", option.index)
+                            addProperty("name", option.name)
+                        })
+                    }
+                })
+            }
+
+        private fun jsonError(status: Response.Status, code: String, message: String): Response {
+            val body = JsonObject().apply {
+                addProperty("ok", false)
+                addProperty("code", code)
+                addProperty("message", message)
+            }.toString()
+            return json(status, body)
         }
 
         /** 对齐 TVBox InputRequestProcess：do=search|api|liveApi|danmuApi|push|refresh。 */
@@ -148,6 +280,8 @@ object PushServer {
             when (params["do"].orEmpty()) {
                 "search" -> listener.onSearch((params["word"] ?: params["title"]).orEmpty().trim())
                 "api" -> listener.onConfig(params["url"].orEmpty().trim())
+                // 新版 TVBox 的 do=setting 用 text 字段传配置地址
+                "setting" -> listener.onConfig((params["url"] ?: params["text"]).orEmpty().trim())
                 "liveApi" -> listener.onLiveApi(params["url"].orEmpty().trim())
                 "danmuApi" -> listener.onDanmuApi(params["url"].orEmpty().trim())
                 "push" -> params["url"].orEmpty().trim()
@@ -160,6 +294,20 @@ object PushServer {
             return text(Response.Status.OK, "ok")
         }
 
+        private fun status(): Response {
+            val obj = runCatching {
+                JsonParser.parseString(listener.statusJson()).asJsonObject
+            }.getOrNull() ?: JsonObject()
+            obj.addProperty("app", "CatClawVideo")
+            obj.addProperty("running", true)
+            obj.addProperty("push", true)
+            obj.addProperty("search", true)
+            obj.addProperty("action", true)
+            obj.addProperty("media", true)
+            obj.addProperty("subscriptionPush", true)
+            return json(Response.Status.OK, obj.toString())
+        }
+
         private fun readParams(session: IHTTPSession): Map<String, String> {
             if (session.method == Method.POST) {
                 runCatching { session.parseBody(HashMap()) }
@@ -167,160 +315,63 @@ object PushServer {
             return session.parameters.mapValues { it.value.firstOrNull().orEmpty() }
         }
 
-        private fun html(): Response = newFixedLengthResponse(
-            Response.Status.OK,
-            "text/html; charset=utf-8",
-            PAGE,
-        )
+        private fun html(): Response {
+            val page = listener.pageHtml()
+                ?: return text(Response.Status.SERVICE_UNAVAILABLE, "站点推送页面资源缺失")
+            return newFixedLengthResponse(
+                Response.Status.OK,
+                "text/html; charset=utf-8",
+                page,
+            ).apply {
+                addHeader("Cache-Control", "no-store")
+                addHeader("X-Content-Type-Options", "nosniff")
+                addHeader("Referrer-Policy", "no-referrer")
+                addHeader("X-Frame-Options", "DENY")
+                addHeader(
+                    "Content-Security-Policy",
+                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                        "img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
+                        "form-action 'self'; frame-ancestors 'none'",
+                )
+            }
+        }
+
+        private fun asset(name: String, mime: String): Response {
+            val body = listener.webAsset(name)
+                ?: return text(Response.Status.NOT_FOUND, "资源不存在：$name")
+            return newFixedLengthResponse(Response.Status.OK, mime, body).apply {
+                addHeader("Cache-Control", "no-cache")
+                addHeader("X-Content-Type-Options", "nosniff")
+            }
+        }
+
+        private fun noContent(): Response =
+            newFixedLengthResponse(Response.Status.NO_CONTENT, "image/x-icon", "")
 
         private fun text(status: Response.Status, message: String): Response =
-            newFixedLengthResponse(status, "text/plain; charset=utf-8", message)
+            newFixedLengthResponse(status, "text/plain; charset=utf-8", message).apply {
+                addHeader("Cache-Control", "no-store")
+                addHeader("X-Content-Type-Options", "nosniff")
+            }
 
-        private fun json(body: String): Response =
-            newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body)
+        private fun json(status: Response.Status, body: String): Response =
+            newFixedLengthResponse(status, "application/json; charset=utf-8", body).apply {
+                addHeader("Cache-Control", "no-store")
+                addHeader("X-Content-Type-Options", "nosniff")
+            }
     }
 
     private fun localIpv4(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().toList()
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
+            .filter { runCatching { it.isUp }.getOrDefault(true) }
+            .flatMap { nic ->
+                nic.inetAddresses.toList()
+                    .filterIsInstance<Inet4Address>()
+                    .map { address -> nic.name to address }
+            }
+            .filter { (_, address) -> !address.isLoopbackAddress && address.isSiteLocalAddress }
+            .minByOrNull { (name, _) -> PushWebRules.lanInterfacePriority(name) }
+            ?.second
             ?.hostAddress
     }.getOrNull()
-
-    private val PAGE = """
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>猫爪影视 · 手机推送</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 24px 18px 40px; background: #0b0b0f; color: #f5f5f7;
-         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-  h1 { font-size: 24px; margin: 0 0 4px; }
-  .sub { color: #8f8f9b; font-size: 13px; margin: 0 0 22px; }
-  .card { background: #15151b; border: 1px solid #26262f; border-radius: 16px; padding: 16px; margin-bottom: 14px; }
-  h2 { font-size: 15px; margin: 0 0 12px; color: #ff8a1f; }
-  input { width: 100%; height: 44px; margin-bottom: 10px; padding: 0 12px; border-radius: 10px;
-          border: 1px solid #33333d; background: #0f0f14; color: #f5f5f7; font-size: 15px; outline: none; }
-  input:focus { border-color: #ff8a1f; }
-  button { width: 100%; height: 44px; border: 0; border-radius: 10px; background: #ff8a1f;
-           color: #14100a; font-size: 15px; font-weight: 700; }
-  button:active { opacity: .85; }
-  #msg { min-height: 20px; font-size: 13px; color: #9fe0a8; white-space: pre-wrap; }
-  #media { color: #d8d8e0; font-size: 14px; line-height: 1.7; }
-  #media .muted { color: #6f6f7b; }
-  .tip { color: #6f6f7b; font-size: 12px; line-height: 1.6; margin-top: 16px; }
-</style>
-</head>
-<body>
-  <h1>猫爪影视</h1>
-  <p class="sub">手机推片 / 搜索 / 远程换源</p>
-
-  <div class="card">
-    <h2>当前播放</h2>
-    <div id="media" class="muted">读取中…</div>
-  </div>
-
-  <div class="card">
-    <h2>推送视频</h2>
-    <input id="title" placeholder="标题（可选）">
-    <input id="url" placeholder="m3u8 / mp4 直链，或网页播放页地址">
-    <button onclick="push()">推送到电视</button>
-  </div>
-
-  <div class="card">
-    <h2>搜索片名</h2>
-    <input id="kw" placeholder="输入片名，例如：凡人修仙传">
-    <button onclick="search()">在电视上搜索</button>
-  </div>
-
-  <div class="card">
-    <h2>远程换源</h2>
-    <input id="apiUrl" placeholder="TVBox / 影视仓订阅地址">
-    <button onclick="setApi()">切换订阅</button>
-  </div>
-
-  <div class="card">
-    <h2>直播源 / 弹幕接口</h2>
-    <input id="liveUrl" placeholder="M3U / M3U8 直播源地址">
-    <button onclick="setLive()">切换直播源</button>
-    <div style="height:10px"></div>
-    <input id="danmuUrl" placeholder="弹幕接口地址（留空恢复默认）">
-    <button onclick="setDanmu()">保存弹幕接口</button>
-  </div>
-
-  <p id="msg"></p>
-  <p class="tip">手机和电视需要连接同一个 Wi-Fi。推送网页地址时电视会自动嗅探其中的视频直链；换订阅/直播源后电视会立即生效。</p>
-
-<script>
-async function send(path, data) {
-  const msg = document.getElementById('msg');
-  msg.textContent = '发送中…';
-  try {
-    const resp = await fetch(path, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
-      body: new URLSearchParams(data)
-    });
-    msg.textContent = await resp.text();
-  } catch (e) {
-    msg.textContent = '发送失败：' + e;
-  }
-}
-function push() {
-  const url = document.getElementById('url').value.trim();
-  if (!url) { document.getElementById('msg').textContent = '请先填写视频地址'; return; }
-  send('/api/push', {url: url, title: document.getElementById('title').value.trim()});
-}
-function search() {
-  const kw = document.getElementById('kw').value.trim();
-  if (!kw) { document.getElementById('msg').textContent = '请先填写片名'; return; }
-  send('/api/search', {title: kw});
-}
-function setApi() {
-  const url = document.getElementById('apiUrl').value.trim();
-  if (!url) { document.getElementById('msg').textContent = '请先填写订阅地址'; return; }
-  send('/action', {do: 'api', url: url});
-}
-function setLive() {
-  const url = document.getElementById('liveUrl').value.trim();
-  if (!url) { document.getElementById('msg').textContent = '请先填写直播源地址'; return; }
-  send('/action', {do: 'liveApi', url: url});
-}
-function setDanmu() {
-  const url = document.getElementById('danmuUrl').value.trim();
-  send('/action', {do: 'danmuApi', url: url});
-}
-function fmt(ms) {
-  if (!ms || ms < 0) return '00:00';
-  const s = Math.floor(ms / 1000);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
-  const p = n => String(n).padStart(2, '0');
-  return (h > 0 ? h + ':' : '') + p(m) + ':' + p(ss);
-}
-async function loadMedia() {
-  const box = document.getElementById('media');
-  try {
-    const resp = await fetch('/media');
-    const m = await resp.json();
-    if (!m || !m.title) { box.className = 'muted'; box.textContent = '电视未在播放'; return; }
-    const state = m.state === 3 ? '播放中' : m.state === 1 ? '缓冲中' : m.state === 2 ? '已暂停' : '已停止';
-    box.className = '';
-    box.innerHTML = '<b>' + m.title + '</b>' + (m.artist ? ' · ' + m.artist : '') + '<br>' +
-      state + ' · ' + fmt(m.position) + ' / ' + fmt(m.duration) + ' · ' + (m.speed || 1) + 'x';
-  } catch (e) {
-    box.className = 'muted';
-    box.textContent = '电视未在播放';
-  }
-}
-setInterval(loadMedia, 2500);
-loadMedia();
-</script>
-</body>
-</html>
-""".trimIndent()
 }

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f3ee">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>站点推送 · 猫爪影视</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='27' fill='%23e65828'/%3E%3Cellipse cx='20' cy='23' rx='6' ry='8' fill='%2322130b'/%3E%3Cellipse cx='44' cy='23' rx='6' ry='8' fill='%2322130b'/%3E%3Cellipse cx='32' cy='19' rx='6' ry='8' fill='%2322130b'/%3E%3Cpath d='M32 32c-11 0-19 8-19 16 0 5 4 8 9 8 4 0 6-2 10-2s6 2 10 2c5 0 9-3 9-8 0-8-8-16-19-16Z' fill='%2322130b'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/push.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="?tab=source" aria-label="猫爪影视 站点推送">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><ellipse cx="8.8" cy="10.5" rx="3" ry="4.1"/><ellipse cx="15.7" cy="6.6" rx="3.1" ry="4.3"/><ellipse cx="23.2" cy="10.5" rx="3" ry="4.1"/><path d="M16 14.2c-5 0-8.9 4-8.9 8.2 0 2.5 2 4.3 4.5 4.3 1.7 0 2.9-.8 4.4-.8s2.7.8 4.4.8c2.5 0 4.5-1.8 4.5-4.3 0-4.2-3.9-8.2-8.9-8.2Z"/></svg>
+        </span>
+        <span class="brand-name">猫爪影视<span>站点推送</span></span>
+      </a>
+
+      <nav class="tabs" aria-label="推送功能">
+        <button type="button" class="tab-link is-active" data-tab="source" aria-current="page">站点推送</button>
+        <button type="button" class="tab-link" data-tab="video">遥控推片</button>
+        <button type="button" class="tab-link" data-tab="search">搜索片名</button>
+        <button type="button" class="tab-link" data-tab="config">直播与接口</button>
+      </nav>
+
+      <div class="conn-pill" id="connPill">
+        <span class="signal" aria-hidden="true"></span>
+        <span id="connPillText">正在连接…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- 站点推送 -->
+    <section class="tab-panel is-active" id="panel-source" data-panel="source" aria-label="站点推送">
+      <div class="page-head">
+        <p class="kicker">局域网推送</p>
+        <h1>推送订阅源</h1>
+        <p class="page-sub">在手机上粘贴订阅地址，一键发送到电视，不用遥控器逐字输入。</p>
+      </div>
+
+      <div class="layout">
+        <section class="panel-card" aria-label="订阅源表单">
+          <form id="sourceForm" novalidate>
+            <div class="field-group">
+              <div class="label-row">
+                <label for="subName">订阅名称</label>
+                <span class="label-note">选填</span>
+              </div>
+              <input class="text-input" id="subName" name="name" type="text" maxlength="40"
+                     autocomplete="off" placeholder="例如：客厅主力源">
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="subUrl">订阅地址</label>
+                <span class="label-note label-required">必填</span>
+              </div>
+              <div class="url-wrap">
+                <input class="text-input url-input" id="subUrl" name="url" type="url"
+                       inputmode="url" enterkeyhint="go" autocapitalize="off" autocomplete="off"
+                       spellcheck="false" placeholder="https://example.com/tvbox.json"
+                       aria-describedby="urlHint">
+                <button class="paste-btn" id="pasteBtn" type="button" aria-label="从剪贴板粘贴订阅地址">粘贴</button>
+              </div>
+              <p class="field-hint" id="urlHint">支持 TVBox、影视仓订阅与 MacCMS 接口；地址只发送到这台电视。</p>
+            </div>
+
+            <div id="sourceResult" class="source-result" aria-live="polite"></div>
+
+            <button class="btn btn-primary btn-wide" id="sourceSubmit" type="submit">
+              <span class="btn-label">推送到电视</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span><span id="sourceSubmitText">正在读取订阅…</span></span>
+            </button>
+          </form>
+        </section>
+
+        <aside class="tv-card" aria-label="电视当前状态">
+          <div class="tv-head">
+            <span class="label">电视当前订阅</span>
+            <div class="tv-link">
+              <span class="signal" aria-hidden="true"></span>
+              <span id="tvPreviewChip">等待连接</span>
+            </div>
+          </div>
+          <strong class="tv-sub" id="tvSubName">尚未读取订阅</strong>
+          <p class="tv-status" id="tvStatusLabel">等待第一次推送</p>
+
+          <div class="tv-stats">
+            <div><b id="tvPlayable">—</b><span>可用站点</span></div>
+            <div><b id="tvTotal">—</b><span>站点总数</span></div>
+          </div>
+
+          <div class="tv-row">
+            <span>正在使用</span>
+            <strong id="tvActiveSite">—</strong>
+          </div>
+
+          <div class="tv-foot">
+            <strong id="sideConnTitle">正在连接电视</strong>
+            <span id="sideConnSub">局域网直连</span>
+          </div>
+        </aside>
+      </div>
+
+      <ol class="howto" aria-label="使用步骤">
+        <li><span>1</span>手机和电视连接同一个 Wi-Fi</li>
+        <li><span>2</span>扫码后粘贴订阅地址</li>
+        <li><span>3</span>多仓订阅再选择一条线路</li>
+      </ol>
+    </section>
+
+    <!-- 遥控推片 -->
+    <section class="tab-panel" id="panel-video" data-panel="video" aria-label="遥控推片" hidden>
+      <div class="page-head">
+        <p class="kicker">遥控推片</p>
+        <h2 class="page-title">推片到电视</h2>
+        <p class="page-sub">粘贴视频直链或网页播放页，电视会立即播放。</p>
+      </div>
+
+      <div class="two-col">
+        <section class="panel-card" aria-label="推送视频表单">
+          <form id="videoForm" novalidate>
+            <div class="field-group">
+              <div class="label-row">
+                <label for="videoTitleInput">片名</label>
+                <span class="label-note">选填</span>
+              </div>
+              <input class="text-input" id="videoTitleInput" type="text" maxlength="80"
+                     autocomplete="off" placeholder="方便在电视上辨认，例如：第一序列 第二季">
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="videoUrl">视频地址</label>
+                <span class="label-note label-required">必填</span>
+              </div>
+              <input class="text-input url-input" id="videoUrl" type="url"
+                     inputmode="url" enterkeyhint="go" autocapitalize="off" autocomplete="off"
+                     spellcheck="false" placeholder="https://example.com/video.m3u8">
+            </div>
+
+            <button class="btn btn-primary btn-wide" type="submit">
+              <span class="btn-label">推送并播放</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span>正在推送…</span>
+            </button>
+          </form>
+        </section>
+
+        <section class="now-card" aria-label="电视正在播放" aria-live="polite">
+          <div class="now-head">
+            <span class="label">正在播放</span>
+            <span class="media-state" id="mediaState"><i></i>未播放</span>
+          </div>
+          <div class="now-main">
+            <span class="now-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="m9.5 7.5 7 4.5-7 4.5v-9Z"/></svg>
+            </span>
+            <div class="now-text">
+              <strong id="mediaTitle">电视现在没有播放内容</strong>
+              <span id="mediaSub" class="now-sub">推送一个视频地址，马上开播。</span>
+            </div>
+          </div>
+          <div class="progress" role="progressbar" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mediaProgressBar">
+            <span id="mediaProgress"></span>
+          </div>
+          <div class="now-times"><span id="mediaPosition">00:00</span><span id="mediaDuration">00:00</span></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 搜索片名 -->
+    <section class="tab-panel" id="panel-search" data-panel="search" aria-label="搜索片名" hidden>
+      <div class="page-head">
+        <p class="kicker">搜索片名</p>
+        <h2 class="page-title">在电视上搜索</h2>
+        <p class="page-sub">在手机上输入片名，电视会自动切到搜索页。</p>
+      </div>
+
+      <section class="panel-card search-card" aria-label="搜索表单">
+        <form id="searchForm" novalidate>
+          <label class="visually-hidden" for="searchKeyword">片名</label>
+          <div class="search-row">
+            <input class="text-input search-input" id="searchKeyword" type="search"
+                   enterkeyhint="search" autocomplete="off" maxlength="80"
+                   placeholder="输入片名，例如：凡人修仙传">
+            <button class="btn btn-primary search-submit" type="submit">
+              <span class="btn-label">发送到电视</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span>发送中…</span>
+            </button>
+          </div>
+        </form>
+        <p class="field-hint">片名越完整，搜索结果越准确。</p>
+      </section>
+    </section>
+
+    <!-- 直播与接口 -->
+    <section class="tab-panel" id="panel-config" data-panel="config" aria-label="直播与接口" hidden>
+      <div class="page-head">
+        <p class="kicker">接口设置</p>
+        <h2 class="page-title">直播与接口</h2>
+        <p class="page-sub">在手机上修改直播源或弹幕接口，保存后立即生效。</p>
+      </div>
+
+      <div class="two-col two-col-even">
+        <section class="panel-card" aria-labelledby="liveTitle">
+          <h3 class="card-title" id="liveTitle">直播源</h3>
+          <p class="card-desc">M3U / M3U8 或 TVBox 直播源地址</p>
+          <form id="liveForm" novalidate>
+            <label class="visually-hidden" for="liveUrl">直播源地址</label>
+            <input class="text-input url-input config-input" id="liveUrl" type="url" inputmode="url"
+                   enterkeyhint="go" autocapitalize="off" autocomplete="off" spellcheck="false"
+                   placeholder="https://example.com/live.m3u">
+            <button class="btn btn-primary btn-wide" type="submit">
+              <span class="btn-label">切换直播源</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span>正在保存…</span>
+            </button>
+          </form>
+        </section>
+
+        <section class="panel-card" aria-labelledby="danmuTitle">
+          <h3 class="card-title" id="danmuTitle">弹幕接口</h3>
+          <p class="card-desc">留空保存，可恢复默认弹幕接口</p>
+          <form id="danmuForm" novalidate>
+            <label class="visually-hidden" for="danmuUrl">弹幕接口地址</label>
+            <input class="text-input url-input config-input" id="danmuUrl" type="url" inputmode="url"
+                   enterkeyhint="go" autocapitalize="off" autocomplete="off" spellcheck="false"
+                   placeholder="https://example.com/danmaku">
+            <button class="btn btn-secondary btn-wide" type="submit">
+              <span class="btn-label">保存弹幕接口</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span>正在保存…</span>
+            </button>
+          </form>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>猫爪影视 · 站点推送</span>
+      <span>手机与电视需连接同一个 Wi-Fi</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/push.js"></script>
+</body>
+</html>

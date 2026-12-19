@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -34,6 +35,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +98,14 @@ fun SitePickerSheet(
         val kw = query.trim()
         if (kw.isEmpty()) sites else sites.filter { it.name.contains(kw, ignoreCase = true) }
     }
+    // 打开时直接停在当前勾选的站点，而不是又从第 1 行开始翻。
+    // 搜索后当前站点可能被过滤掉，此时回到结果顶部；清空搜索再回到当前站点。
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = sitePickerInitialIndex(filtered, currentKey),
+    )
+    LaunchedEffect(query, sites, currentKey) {
+        listState.scrollToItem(sitePickerInitialIndex(filtered, currentKey))
+    }
 
     CatClawSheet(onDismiss = onDismiss) {
         Column(
@@ -134,6 +144,7 @@ fun SitePickerSheet(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = Space.xl),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -149,6 +160,17 @@ fun SitePickerSheet(
             }
         }
     }
+}
+
+/**
+ * 站点选择列表首次打开时的落点：当前选中站点在过滤后列表中的下标。
+ *
+ * <p>独立成纯函数，避免「当前站点不在结果里 / 还没选中站点」时误用 -1；
+ * 这两种情况都从第 0 行开始。</p>
+ */
+internal fun sitePickerInitialIndex(sites: List<VodSite>, currentKey: String?): Int {
+    if (currentKey.isNullOrBlank()) return 0
+    return sites.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
 }
 
 @Composable

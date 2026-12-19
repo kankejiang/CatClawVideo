@@ -20,8 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -59,14 +61,17 @@ import com.catclaw.video.ui.components.LinePickerSheet
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.Panel
 import com.catclaw.video.ui.components.PrimaryButton
+import com.catclaw.video.ui.components.PushDialog
 import com.catclaw.video.ui.components.SectionHeader
 import com.catclaw.video.ui.components.StatusDot
+import com.catclaw.video.ui.components.focusRing
 import com.catclaw.video.ui.components.typeLabel
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.CatClawShape
 import com.catclaw.video.ui.theme.CenteredContent
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -97,6 +102,7 @@ fun SourceConfigScreen(
     var pendingLines by remember { mutableStateOf<List<TvBoxConfigParser.SubscriptionLine>>(emptyList()) }
     var showLinePicker by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
+    var showPushDialog by remember { mutableStateOf(false) }
 
     val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
     val activeSubscriptionUrl by container.activeSubscriptionUrl.collectAsStateWithLifecycle()
@@ -140,6 +146,13 @@ fun SourceConfigScreen(
         if (input.isBlank()) {
             container.lastSubscriptionUrl()?.let { input = it }
         }
+    }
+    // 手机扫码推送成功后，把新订阅地址回填到输入框，电视端也能看到刚刚生效的来源。
+    // 只跟随订阅地址本身（不跟随 loading），避免用户在本地切换站点时冲掉正在输入的链接。
+    LaunchedEffect(activeSubscriptionUrl) {
+        val active = activeSubscriptionUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (loading) container.loading.first { !it }
+        input = active
     }
 
     CatClawScreen(
@@ -199,6 +212,8 @@ fun SourceConfigScreen(
                                     GhostButton(text = "清空", onClick = { input = "" })
                                 }
                             }
+                            Spacer(Modifier.height(Space.md))
+                            SourcePushBanner(onClick = { showPushDialog = true })
                             message?.let {
                                 Spacer(Modifier.height(Space.sm))
                                 Text(
@@ -326,6 +341,61 @@ fun SourceConfigScreen(
                 onDismiss = { deleteTarget = null },
             )
         }
+
+        if (showPushDialog) {
+            PushDialog(container = container, onDismiss = { showPushDialog = false })
+        }
+}
+
+/** 源配置页的扫码入口：电视/遥控器场景的主通道，放在表单里而不是藏进设置。 */
+@Composable
+private fun SourcePushBanner(onClick: () -> Unit) {
+    val colors = CatClaw.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CatClawShape.card)
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairline, CatClawShape.card)
+            .focusRing(CatClawShape.card, scaleOnFocus = false)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.md, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(Radius.sm))
+                .background(colors.brandSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.QrCode2,
+                contentDescription = null,
+                tint = colors.brand,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(Space.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "手机扫码推送订阅",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "电视上不好输地址？同一 Wi-Fi 下扫码，粘贴后一键推送到电视",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+            )
+        }
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = "打开扫码推送",
+            tint = colors.textTertiary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }
 
 @Composable
