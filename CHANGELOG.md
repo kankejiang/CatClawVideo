@@ -18,6 +18,7 @@
 - **WHPX 检测与自动回退**：启动 Rust ART 宿主前通过 `WinHvPlatform.dll` 的 `WHvGetCapability` 探测 Windows Hypervisor Platform；可用时走 WHPX（默认 8GB / 4 vCPU / 3 桥），不可用或启动失败时自动回退 TCG（3GB / 2 vCPU / 1 桥）。支持 `CATCLAW_ART_ACCEL=whpx|tcg` 强制指定；启动阶段与成功后写入状态和诊断日志。
 - **界面精简**：移除左侧栏顶部的装饰性 logo 与首页等待态重复标题区，调整放映单与主视觉布局，给继续观看牌堆留出完整展示空间。
 - **数据兼容**：新增 `SearchGridView`、`SearchHistory`、`SearchSiteKeys` 三项偏好并落盘，配置备份可一并导出 / 恢复；站点解析新增 `searchable` 字段。
+- **修复从旧版覆盖升级后启动崩溃**：旧 .NET MAUI 版（0.3.4 及更早）残留的 `resources.pri` 会被 WinUI 3 抢先加载 → 启动即崩（`Microsoft.UI.Xaml.dll` / `0xC000027B`）。安装器现在会在拷贝新文件前删掉它，并回收 MAUI / OpenTK / Silk / FFmpeg 等旧残留（约 150 MB）。
 
 ## 0.3.8 — 2026-12-19
 
