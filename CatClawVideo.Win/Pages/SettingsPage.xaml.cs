@@ -103,7 +103,7 @@ public sealed partial class SettingsPage : Page
             new Option("慢 14s", "14"), new Option("很慢 18s", "18"));
         Fill(SearchSitesCombo,
             new Option("4 站", "4"), new Option("8 站", "8"),
-            new Option("12 站", "12"), new Option("24 站", "24"));
+            new Option("24 站", "24"), new Option("全部", "64"));
         Fill(SearchColumnsCombo,
             new Option("3 列", "3"), new Option("4 列", "4"),
             new Option("5 列", "5"), new Option("6 列", "6"));

@@ -20,7 +20,7 @@ Windows 上承载 **x86_64 Android 13 ART guest**（爬虫桥 / TVBox jar 壳解
 | `share/` | 43 个 QEMU 运行时件（PC BIOS 等，x86 直启必需） | — |
 | 其余 110 个 DLL | QEMU 依赖（**图形栈已裁剪**：libGLESv2×3 / libEGL×2 / libvk_swiftshader 共 6 个 DLL 已移除，`-nographic` 无头运行不需要；其余硬依赖经存活探测确认保留） | — |
 | `x86guest/vmlinuz-6.1.0-50-amd64` | Debian 6.1 内核（含 binder_linux.ko，init 负责 insmod） | `653421d9774c0de2` |
-| `x86guest/art_initrd_x64.gz` | **slim2** guest initrd（2026-12-14）：busybox 基座 + Android 13 子集 + ART 13 + ndk_translation + 桥（`gb.dex`/`ui_stub.dex`）+ `artlaunch`。**211.32 MB（221,587,614 字节），解压 518,880,860 字节**。 | `09d461aa4af27aae` |
+| `x86guest/art_initrd_x64.gz` | **slim2 + ui_stub 修复（2026-12-19）**：slim2 基础上把 `/ui_stub.dex` 换成用当前 JavaBridge 源码重建的版本（240 桩类，含 `Intent.setData(Uri)`，修夸父扫码登录在 ART 里的 `NoSuchMethodError`）。**211.38 MB（221,608,484 字节），解压 518,903,376 字节**。 | `1110fa3b50b56eca` |
 
 **slim2 initrd 是怎么来的**：2026-11-29 的瘦身把 initrd 从 416.15 MB 压到 211.3 MB（`docs/PLAN-20261129-art-guest-slimming.md`），
 2026-12-14 再用 `tools/initrd/art_init_20261214.sh` 重打 `/init`（`tools/initrd/repack_art_init.py`；
@@ -39,6 +39,14 @@ init 起的是**后者**。改 `artlaunch` 必须两条一起换（用 `replace_
 
 ⚠️ **slim2 里的 `gb.dex` 仍是 11 月 8 日前的旧版**（294 KB / 253 类）——重建 gb.dex 前先读
 `docs/ART-VM-性能优化.md` 的「发现但未在本轮实施的问题」；不要直接拿当前 `bridge.jar` 重打。
+
+⚠️ **2026-12-19：`/ui_stub.dex` 是手工补过的**。slim2 原包里的那份是 10-11 的旧构建（201 类），
+`android.content.Intent` 没有 `setData(Uri)` → 玩偶「夸父原1」等夸父盘线路的扫码登录线程
+抛 `NoSuchMethodError: setData(Landroid/net/Uri;)` 静默死掉（只弹「登录超时，请重新扫码」，
+host 端 28s 超时）。已用当前 JavaBridge 源码重建（`.zwork/uistub-new/ui_stub.dex`，240 类 /
+202,940 B，`build_gb_dex.build_ui_stub_dex`）并用 `tools/b1-build/inject_dex.py` 注入本 initrd；
+原 slim2 备份在 `.zwork/art_initrd_x64.slim2-pre-uistub-20261219.gz`。`gb.dex` 未动（仍 294,284 B）。
+注意：GitHub `vm-assets-v2` 的 zip 里还是旧 ui_stub，重新拉资产会覆盖这个修复。
 
 ⚠️ **端口约定**：桥监听 `18600`（TCP 行协议），guest 以 `10.0.2.2` 回连宿主控制/媒体口。
 改端口需重新组装 initrd，并同步宿主 `QemuArtGuest` 的对应常量。

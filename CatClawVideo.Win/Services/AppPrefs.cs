@@ -142,7 +142,14 @@ public static class AppPrefs
         d.SubtitleScale = Math.Clamp(d.SubtitleScale <= 0 ? 1.0 : d.SubtitleScale, 0.5, 4.0);
         d.SubtitleFontSize = Math.Clamp(d.SubtitleFontSize <= 0 ? 44 : d.SubtitleFontSize, 20, 120);
         d.HistoryLimit = Math.Clamp(d.HistoryLimit <= 0 ? 100 : d.HistoryLimit, 10, 500);
-        d.SearchMaxSites = Math.Clamp(d.SearchMaxSites <= 0 ? 12 : d.SearchMaxSites, 1, 64);
+        // 2026-12-19：旧的「12 站」上限被证实把订阅后半段的大源全截掉了
+        // （安卓搜 53 条，Windows 只有 5 条：盘她×2 / 哔哩合集都在第 29 位之后）。
+        // 对齐安卓「所有可搜索站点都搜」：旧默认 12 / 未设置都升到 64（= 全部）。
+        if (d.SearchMaxSites <= 0 || d.SearchMaxSites == 12)
+        {
+            d.SearchMaxSites = 64;
+        }
+        d.SearchMaxSites = Math.Clamp(d.SearchMaxSites, 1, 64);
         d.SearchColumns = Math.Clamp(d.SearchColumns <= 0 ? 4 : d.SearchColumns, 2, 8);
         d.DanmakuFontSize = Math.Clamp(d.DanmakuFontSize <= 0 ? 42 : d.DanmakuFontSize, 16, 96);
         d.DanmakuOpacity = Math.Clamp(d.DanmakuOpacity <= 0 ? 0.85 : d.DanmakuOpacity, 0.2, 1.0);
@@ -226,8 +233,8 @@ public sealed class PrefsData
     public double DanmakuArea { get; set; } = 0.5;
 
     // ── 搜索 / 片库 ───────────────────────────────────────────────
-    /// <summary>聚合搜索最多搜多少个站点</summary>
-    public int SearchMaxSites { get; set; } = 12;
+    /// <summary>聚合搜索最多搜多少个站点（64 = 全部；对齐安卓「所有可搜索站点都搜」）</summary>
+    public int SearchMaxSites { get; set; } = 64;
 
     public int SearchColumns { get; set; } = 4;
 

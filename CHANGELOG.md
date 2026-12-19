@@ -21,6 +21,8 @@
 - **修复从旧版覆盖升级后启动崩溃**：旧 .NET MAUI 版（0.3.4 及更早）残留的 `resources.pri` 会被 WinUI 3 抢先加载 → 启动即崩（`Microsoft.UI.Xaml.dll` / `0xC000027B`）。安装器现在会在拷贝新文件前删掉它，并回收 MAUI / OpenTK / Silk / FFmpeg 等旧残留（约 150 MB）。
 - **修复「爱刷」短视源播放失败**：「爱刷」（SsspGuard，线路「刷刷刷」）在 ART guest 里 `playerContent` 返回空串，而 episode URL 本身是每次 302 到一条随机短视频的接口（`av.npcq.cn/api.php?action=next_video` 等）；Android 端壳自己跟跳转能播。Windows 宿主现在在 `playerContent` 为空时跟一次 302，落点是 `.mp4/.m3u8/...` 或 `video/*` 才当直链喂 mpv，普通网页仍按原报错。
 - **搜索提速**：搜索慢在两处——12 个加固壳站点要在 ART 里逐个装载（串行 ≈1.1s/站 ≈14s）；个别卡死源要等到 28s 超时才放手（整轮 33s）。现在片库就绪 / 打开检索页后后台预热可搜索站点（只 load，不发搜索词）；搜索单站超时 28s → 12s（其他调用不变）；超时过的站点冷却 5 分钟、下一轮先跳过。实测首次搜索 33s → 21s（预热就绪后）。
+- **搜索结果对齐安卓（全站搜索）**：`SearchMaxSites` 默认 12 把订阅后半段的大源截掉了——「盘她┃夸父」「盘她┃嘟嘟」「哔哔合集」排在第 29~33 位；同一关键词安卓 53 条、Windows 只有 5 条。现在默认搜**全部**可搜索站点（上限 64），旧设置里的 12 自动迁移为「全部」，设置页新增「全部」档；预热同样预热全部站点。
+- **修复「夸父盘」扫码登录在 ART guest 里静默失败（玩偶「夸父原1」等线路永远超时的根因）**：guest 里的 `/ui_stub.dex` 还是 10 月的旧构建，`android.content.Intent` 桩没有 `setData(Uri)` → 登录流程抛 `NoSuchMethodError: setData(Landroid/net/Uri;)`（art-bridge.log），登录线程直接死掉 → 只弹「登录超时，请重新扫码」，`playerContent` 28s 超时。用当前 JavaBridge 源码重建 ui_stub.dex（201→240 个桩类，含 `Intent.setData/setDataAndType` 等）并注入 slim2 initrd。
 
 ## 0.3.8 — 2026-12-19
 
