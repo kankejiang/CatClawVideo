@@ -214,10 +214,26 @@ impl Player {
         if url.trim().is_empty() {
             return Err("播放地址为空".to_string());
         }
+        // ⚠ mpv 的 http-header-fields 是「逗号分隔的字符串列表」：Cookie / UA 里本身带逗号时
+        // （夸克盘 Cookie 的 `Expires=Sun, 20-Dec-2026 ...`；夸克 UA 的 `(KHTML, like Gecko)`），
+        // 直接 join(",") 会把一条头劈成几条 → 服务端回 HTTP 400 → 画面停在 00:00 黑屏。
+        // 2026-12-20 用 libmpv 实测：未转义 400，`,`→`\,` 转义后正常拿到 duration=2705s。
+        let esc = |s: &str| -> String {
+            let mut out = String::with_capacity(s.len() + 8);
+            for ch in s.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    ',' => out.push_str("\\,"),
+                    '\r' | '\n' => out.push(' '),
+                    _ => out.push(ch),
+                }
+            }
+            out
+        };
         let header_text = headers
             .iter()
             .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
-            .map(|(k, v)| format!("{k}: {v}"))
+            .map(|(k, v)| format!("{}: {}", esc(k), esc(v)))
             .collect::<Vec<_>>()
             .join(",");
         // 先清空再设置，避免上一条流的请求头残留。
