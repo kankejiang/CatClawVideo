@@ -56,6 +56,16 @@ public static class RealCatalogService
         Timeout = TimeSpan.FromSeconds(20),
     };
 
+    /// <summary>短视 302 兜底用：不自动跟跳转，自己看 Location（见 TryResolveShortVideoRedirectAsync）。</summary>
+    private static readonly HttpClient RedirectProbeHttp = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.All,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(10),
+    };
+
     private static readonly string[] FallbackPosters =
     {
         "poster-night.jpg", "poster-spring.jpg", "poster-orbit.jpg", "poster-letter.jpg",
@@ -359,6 +369,13 @@ public static class RealCatalogService
         }
         if (doc.ValueKind != JsonValueKind.Object)
         {
+            // 短视类源（爱刷「刷刷刷」/ SsspGuard）：ART guest 里 playerContent 返回空串，
+            // 但 episode.Url 本身就是「302 → mp4」的接口，宿主跟一次跳到媒体就拿直链。
+            var followed = await TryResolveShortVideoRedirectAsync(episode.Url).ConfigureAwait(false);
+            if (followed.Length > 0)
+            {
+                return DirectMediaInfo(film.Title, followed);
+            }
             return new PlayInfoDto { Title = film.Title, Note = "playerContent 返回空内容" };
         }
         var url = GetString(doc, "url");
@@ -371,6 +388,11 @@ public static class RealCatalogService
 
         if (string.IsNullOrWhiteSpace(url))
         {
+            var followed = await TryResolveShortVideoRedirectAsync(episode.Url).ConfigureAwait(false);
+            if (followed.Length > 0)
+            {
+                return DirectMediaInfo(film.Title, followed);
+            }
             var reason = FirstNonEmpty(GetString(doc, "msg"), "playerContent 没有返回 url");
             return new PlayInfoDto
             {
@@ -998,4 +1020,68 @@ public static class RealCatalogService
             _ => "",
         };
     }
+
+    private const string ShortVideoUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+    /// <summary>
+    /// 短视 / SsspGuard 类源（「爱刷」本站）的兜底：episode.Url 本身是「每次 302 到一条随机短视频」的接口
+    /// （av.npcq.cn/api.php?action=next_video、api.yujn.cn/api/heisis.php?type=video）。
+    /// Android 端壳自己跟跳转能播；ART guest 里 playerContent 返回空串，宿主这里跟一次 302 拿直链。
+    /// 只认落点是媒体（video/*，或 .mp4/.m3u8/.flv/.ts/... 扩展名）的跳转；普通网页一律返回 ""，
+    /// 保持原来的「playerContent 返回空内容」报错，不把网页地址喂给 mpv。
+    /// </summary>
+    private static async Task<string> TryResolveShortVideoRedirectAsync(string episodeUrl)
+    {
+        if (string.IsNullOrWhiteSpace(episodeUrl) ||
+            !Uri.TryCreate(episodeUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return "";
+        }
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.TryAddWithoutValidation("User-Agent", ShortVideoUserAgent);
+            using var resp = await RedirectProbeHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                var mediaType = resp.Content.Headers.ContentType?.MediaType ?? "";
+                if (mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                    mediaType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase))
+                {
+                    return uri.ToString();
+                }
+                return "";
+            }
+            var status = (int)resp.StatusCode;
+            if (status is >= 300 and < 400 && resp.Headers.Location is { } location)
+            {
+                var target = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                var path = target.AbsolutePath.ToLowerInvariant();
+                var isMediaPath = path.EndsWith(".mp4") || path.EndsWith(".m3u8") || path.EndsWith(".flv")
+                                  || path.EndsWith(".ts") || path.EndsWith(".mkv") || path.EndsWith(".webm");
+                if (isMediaPath)
+                {
+                    return target.ToString();
+                }
+            }
+        }
+        catch
+        {
+            // 兜底失败不改变原来的报错路径
+        }
+        return "";
+    }
+
+    private static PlayInfoDto DirectMediaInfo(string title, string url) => new()
+    {
+        Title = title,
+        Url = url,
+        Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["User-Agent"] = ShortVideoUserAgent,
+        },
+        Note = "已跟 302 取直链（playerContent 为空）",
+    };
 }

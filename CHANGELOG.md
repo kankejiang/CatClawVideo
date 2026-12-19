@@ -19,6 +19,7 @@
 - **界面精简**：移除左侧栏顶部的装饰性 logo 与首页等待态重复标题区，调整放映单与主视觉布局，给继续观看牌堆留出完整展示空间。
 - **数据兼容**：新增 `SearchGridView`、`SearchHistory`、`SearchSiteKeys` 三项偏好并落盘，配置备份可一并导出 / 恢复；站点解析新增 `searchable` 字段。
 - **修复从旧版覆盖升级后启动崩溃**：旧 .NET MAUI 版（0.3.4 及更早）残留的 `resources.pri` 会被 WinUI 3 抢先加载 → 启动即崩（`Microsoft.UI.Xaml.dll` / `0xC000027B`）。安装器现在会在拷贝新文件前删掉它，并回收 MAUI / OpenTK / Silk / FFmpeg 等旧残留（约 150 MB）。
+- **修复「爱刷」短视源播放失败**：「爱刷」（SsspGuard，线路「刷刷刷」）在 ART guest 里 `playerContent` 返回空串，而 episode URL 本身是每次 302 到一条随机短视频的接口（`av.npcq.cn/api.php?action=next_video` 等）；Android 端壳自己跟跳转能播。Windows 宿主现在在 `playerContent` 为空时跟一次 302，落点是 `.mp4/.m3u8/...` 或 `video/*` 才当直链喂 mpv，普通网页仍按原报错。
 
 ## 0.3.8 — 2026-12-19
 
