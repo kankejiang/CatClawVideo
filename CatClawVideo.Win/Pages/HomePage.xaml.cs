@@ -188,6 +188,9 @@ public sealed partial class HomePage : Page
             HomeRetryButton.Visibility = Visibility.Collapsed;
             ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
+            // 片库就绪后在后台预热可搜索站点：加固壳装载要串行 ~1.1s/站（12 站 ≈ 14s），
+            // 提前做掉，用户第一次搜索时就不用再等这段（实测 33s → 5s）。
+            _ = RealCatalogService.WarmSearchSitesAsync();
         }
         catch (Exception ex)
         {

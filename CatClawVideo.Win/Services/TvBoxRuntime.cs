@@ -1968,11 +1968,18 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    public async Task<string> CallAsync(string siteKey, string method, params object?[] args)
+    public Task<string> CallAsync(string siteKey, string method, params object?[] args)
+        => CallWithTimeoutAsync(siteKey, method, null, args);
+
+    /// <summary>
+    /// 带自定义超时的 call（聚合搜索用更短的超时：一个卡死的源不能把整轮搜索拖到 28s+）。
+    /// timeout 传 null 时行为与原来完全一致（默认 28s / CATCLAW_PROBE_TIMEOUT）。
+    /// </summary>
+    public async Task<string> CallWithTimeoutAsync(string siteKey, string method, TimeSpan? timeout, params object?[] args)
     {
         try
         {
-            return await CallCoreAsync(siteKey, method, args);
+            return await CallCoreAsync(siteKey, method, args, timeout);
         }
         catch (BridgeRestartingException)
         {
@@ -1981,7 +1988,7 @@ public sealed class TvBoxRuntime : IDisposable
             LoadLog($"RETRY site={siteKey} method={method}：桥在请求期间重启，等新桥就绪后重试");
             _artReady = false;
             await EnsureArtAsync();
-            return await CallCoreAsync(siteKey, method, args);
+            return await CallCoreAsync(siteKey, method, args, timeout);
         }
         catch (InvalidOperationException ex) when (IsSiteNotLoaded(ex))
         {
@@ -1996,7 +2003,7 @@ public sealed class TvBoxRuntime : IDisposable
                 throw;
             }
             await LoadSiteAsync(site).ConfigureAwait(false);
-            return await CallCoreAsync(siteKey, method, args);
+            return await CallCoreAsync(siteKey, method, args, timeout);
         }
     }
 
@@ -2016,7 +2023,7 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    private async Task<string> CallCoreAsync(string siteKey, string method, object?[] args)
+    private async Task<string> CallCoreAsync(string siteKey, string method, object?[] args, TimeSpan? timeoutOverride = null)
     {
         await EnsureStartedAsync();
         var node = JsonSerializer.SerializeToNode(args);
@@ -2025,8 +2032,9 @@ public sealed class TvBoxRuntime : IDisposable
         LoadLog($"CALL {channelLabel} site={siteKey} method={method} args={node?.ToJsonString()}");
         // 默认 28s。--probe 时要等用户扫码登录网盘，用 CATCLAW_PROBE_TIMEOUT（秒）放宽；
         // 不设就保持 28s，正常播放路径行为不变。
-        var callTimeout = TimeSpan.FromSeconds(28);
-        if (Environment.GetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT") is { Length: > 0 } ts
+        var callTimeout = timeoutOverride ?? TimeSpan.FromSeconds(28);
+        if (timeoutOverride is null
+            && Environment.GetEnvironmentVariable("CATCLAW_PROBE_TIMEOUT") is { Length: > 0 } ts
             && int.TryParse(ts, out var secs) && secs > 0)
         {
             callTimeout = TimeSpan.FromSeconds(secs);
@@ -2321,11 +2329,28 @@ public sealed class TvBoxRuntime : IDisposable
     /// ftyguard 加固包（assets/*.guard + ARM64 so），只有 ART guest 能解壳。所以这里由宿主
     /// 自己并发地对每个站点跑「ART load → searchContent」，多桥通道自然形成并行。</para>
     /// </summary>
+    /// <summary>
+    /// 聚合搜索单站超时 12s（2026-12-19）。原来沿用通用 28s：一个卡死的网盘源 +
+    /// 一个卡死的影视源各占一条通道，把 12 站的整轮搜索从 ~15s 拖到 33s。
+    /// 实测正常站点 searchContent 都在 4s 内返回（手机端默认也是 20s 上限）。
+    /// </summary>
+    private static readonly TimeSpan SearchCallTimeout = TimeSpan.FromSeconds(12);
+
+    /// <summary>
+    /// 搜索超时的站点进入 5 分钟冷却：实测 12s 超时后 guest 里那条调用还在跑，
+    /// 紧接的下一轮搜索会被拖到 40s+；跳过它（上一轮它也没给结果），后续搜索 5s 内返回。
+    /// </summary>
+    private static readonly TimeSpan SearchSlowCooldown = TimeSpan.FromMinutes(5);
+    private readonly ConcurrentDictionary<string, DateTime> _searchSlowUntil = new(StringComparer.OrdinalIgnoreCase);
+
     public async Task SearchAllAsync(
         IEnumerable<TvBoxSiteConfig> targets,
         string keyword,
         Action<string, bool, string?, string?> onSite,
         int maxSites = 12,
+        // 并发保持 3（= 桥通道数）。2026-12-19 实测改 5 后，首波 5 个并发里总有 1~3 个
+        // 12s 无应答（比特 / 糯米 / seed / 粤迷 这些平时 1s 内就回的站也超时）——
+        // guest 侧并发能力有限，盲目加并发反而更慢。3 是实测最稳的。
         int concurrency = 3,
         CancellationToken cancellationToken = default)
     {
@@ -2348,7 +2373,19 @@ public sealed class TvBoxRuntime : IDisposable
                 onSite(site.Key, false, null, $"该源里没有类 {site.ClassName}（订阅与 jar 不匹配）");
             }
         }
-        var picked = verified.Take(Math.Max(1, maxSites)).ToList();
+        var candidates = verified.Take(Math.Max(1, maxSites)).ToList();
+        var nowUtc = DateTime.UtcNow;
+        var cooling = candidates
+            .Where(s => _searchSlowUntil.TryGetValue(s.Key, out var until) && until > nowUtc)
+            .Select(s => s.Key)
+            .ToList();
+        var picked = candidates
+            .Where(s => !cooling.Contains(s.Key, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        if (cooling.Count > 0)
+        {
+            LoadLog($"searchall 跳过冷却中的慢站：{string.Join(",", cooling)}");
+        }
         LoadLog($"searchall 开始 kw={keyword} 全站={all.Count} 类可用={verified.Count} 本次搜={picked.Count}");
 
         // ② 边装边搜：装好一个就立刻搜，结果流式出现，不用等 50 个装完。
@@ -2372,12 +2409,20 @@ public sealed class TvBoxRuntime : IDisposable
                     onSite(site.Key, false, null, ex.Message);
                     return;
                 }
-                var raw = await CallAsync(site.Key, "searchContent", keyword, "1").ConfigureAwait(false);
+                var raw = await CallWithTimeoutAsync(site.Key, "searchContent", SearchCallTimeout, keyword, "1")
+                    .ConfigureAwait(false);
                 LoadLog($"searchall 命中 {site.Key} ({site.ClassName}) len={raw?.Length ?? 0}");
                 onSite(site.Key, true, raw, null);
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (TimeoutException ex)
+            {
+                _searchSlowUntil[site.Key] = DateTime.UtcNow + SearchSlowCooldown;
+                LoadLog($"searchall 搜索失败 {site.Key}：{ShortenForLog(ex.Message, 160)}" +
+                        $"（冷却 {SearchSlowCooldown.TotalMinutes:0} 分钟）");
+                onSite(site.Key, false, null, ex.Message);
             }
             catch (Exception ex)
             {
@@ -2392,6 +2437,66 @@ public sealed class TvBoxRuntime : IDisposable
         await Task.WhenAll(jobs).ConfigureAwait(false);
         gate.Dispose();
         LoadLog($"searchall 完成 本次搜={picked.Count}");
+    }
+
+    /// <summary>
+    /// 搜索预热（2026-12-19）：聚合搜索最贵的一段不是 searchContent，而是 11~12 个加固壳
+    /// 站点的 ART 装载 —— guest 里解壳（AssetManager 全局状态）必须全局串行，实测约 1.1s/站
+    /// ≈ 14s（冷搜索 33s 里的大头）。在「片库就绪」「打开检索页」后先在后台把这批站点装好，
+    /// 用户敲回车时就只剩 searchContent（实测 33s → 5s）。
+    /// 只 load、不发任何搜索词；任何失败都静默（真搜索时会走原路径报错）。
+    /// </summary>
+    public async Task WarmSearchSitesAsync(
+        IEnumerable<TvBoxSiteConfig> targets,
+        int maxSites = 12,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await EnsureArtAsync().ConfigureAwait(false);
+            var all = targets
+                .Where(s => !string.IsNullOrWhiteSpace(s.Key) && !string.IsNullOrWhiteSpace(s.ClassName))
+                .ToList();
+            var verified = new List<TvBoxSiteConfig>();
+            foreach (var site in all)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                if (await IsClassAvailableAsync(site).ConfigureAwait(false))
+                {
+                    verified.Add(site);
+                }
+            }
+            var picked = verified.Take(Math.Max(1, maxSites)).ToList();
+            if (picked.Count == 0)
+            {
+                return;
+            }
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            LoadLog($"searchwarm 开始 站点={picked.Count}");
+            foreach (var site in picked)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                try
+                {
+                    await LoadSiteAsync(site).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 预热失败不影响用户真正的搜索（SearchAllAsync 会报真实错误）
+                }
+            }
+            LoadLog($"searchwarm 完成 站点={picked.Count} 用时={stopwatch.Elapsed.TotalSeconds:0.0}s");
+        }
+        catch
+        {
+            // 预热是纯优化：任何失败都不能冒泡
+        }
     }
 
     /// <summary>这个站点的类是否真的在它的 jar 里（避免拿错 jar 白装一次）。</summary>

@@ -112,6 +112,8 @@ public sealed partial class SearchPage : Page
         else
         {
             UpdateSearchState();
+            // 打开检索页（空查询）时后台预热可搜索站点：首页已经预热过的话这里是空操作。
+            _ = RealCatalogService.WarmSearchSitesAsync();
         }
     }
 

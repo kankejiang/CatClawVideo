@@ -518,6 +518,38 @@ public static class RealCatalogService
     }
 
     /// <summary>
+    /// 后台预热「本次搜索会用到的那批站」（站点选择规则与 SearchAllAsync 一致）。
+    /// 由首页加载完成 / 打开检索页时调用；只 load，不发搜索词。见 TvBoxRuntime.WarmSearchSitesAsync。
+    /// </summary>
+    public static async Task WarmSearchSitesAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+            var targets = config.Sites
+                .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3 && s.Searchable)
+                .ToList();
+            var selected = AppPrefs.Current.SearchSiteKeys;
+            if (selected is { Count: > 0 })
+            {
+                var wanted = new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
+                var picked = targets.Where(s => wanted.Contains(s.Key)).ToList();
+                if (picked.Count > 0)
+                {
+                    targets = picked;
+                }
+            }
+            await TvBoxRuntime.Instance
+                .WarmSearchSitesAsync(targets, AppPrefs.Current.SearchMaxSites, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            // 预热是纯优化：失败不影响搜索
+        }
+    }
+
+    /// <summary>
     /// 聚合搜索：对当前订阅里的全部可搜索站点并发搜索，边出结果边回调。
     /// 与 TVBox 一致——搜索是「所有站一起搜」，不是只搜当前站点。
     /// </summary>
