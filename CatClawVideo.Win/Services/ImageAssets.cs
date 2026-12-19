@@ -50,6 +50,11 @@ public sealed class Film
 
     // ── 真实片源字段 ───────────────────────────────────────────
     public string SourceName { get; set; } = "";
+    /// <summary>搜索结果的站点 key / 条目标签 / 展示元数据（对齐安卓 VodItem）。</summary>
+    public string Tag { get; set; } = "";
+    public string CategoryName { get; set; } = "";
+    public string Remarks { get; set; } = "";
+    public double Score { get; set; }
     public string? RealSiteKey { get; set; }
     public string? RealItemId { get; set; }
     public string? PosterPath { get; set; }

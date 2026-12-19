@@ -66,13 +66,6 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0" Width="48" Height="48" CornerRadius="24"
-                            BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
-                            HorizontalAlignment="Center" Margin="0,0,0,28">
-                        <Image Width="26" Height="26" Stretch="Uniform"
-                               Source="ms-appx:///Assets/ic_brand.png" />
-                    </Border>
-
                     <StackPanel Grid.Row="1" Spacing="8" HorizontalAlignment="Center">
                         <Button x:Name="RailHome" Style="{StaticResource RailButtonStyle}" Tag="home"
                                 Click="Rail_Click" ToolTipService.ToolTip="片库">

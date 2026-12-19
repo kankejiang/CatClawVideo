@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.System;
 
@@ -43,6 +44,7 @@ public sealed partial class HomePage : Page
     private double _waitPct;          // 当前显示总进度 0..100（单调不回退）
     private double _waitStageBase;    // 本阶段起点（接上一阶段显示值，避免跳变）
     private double _waitStageCeil;    // 本阶段上限
+    private string _waitDetail = "";  // 当前阶段的真实连接目标（订阅源名 / TCG / WHPX / 端口）
     private DispatcherTimer? _waitTimer;
     private Ellipse[] _waitStepRings = Array.Empty<Ellipse>();
     private FontIcon[] _waitStepChecks = Array.Empty<FontIcon>();
@@ -78,8 +80,33 @@ public sealed partial class HomePage : Page
         PageScroll.ViewChanged += PageScroll_ViewChanged;
     }
 
-    /// <summary>首页「继续观看」卡：最近一条播放历史。</summary>
-    private HistoryItemDto? _continueEntry;
+    // ── 继续观看「水车五牌弧形轮」──────────────────────────────────────────
+    // 最多同时展示 5 张牌，围绕正面呈竖向弧形：上方 1/2 为较新的后层，3 为正面中央，4/5 为更早的下层。
+    // 初始把第 3 条放在最前；滚轮向下 → 更早一条转到正面（整摞向上轮转一格），向上回滚。
+    private const int ContinueMaxItems = 20;
+    private const int ContinueVisible = 5;
+    private const int ContinueFocusSlot = 2; // 第 3 个位置是正面
+    private const double ContinueCardHeight = 80;
+    private const double ContinueArtHeight = 35;
+    private const double ContinueInfoHeight = 43;
+    private const double ContinueCompactHeight = 38;
+    private const double ContinueDeckHeight = 204;
+    // 五个位置（相对正面的偏移 -2,-1,0,+1,+2）在牌堆区里的上边缘与左缩进；3 最靠左、最前。
+    private static readonly double[] ContinueSlotTops = { 0, 30, 62, 136, 166 };
+    private static readonly double[] ContinueSlotLefts = { 44, 22, 0, 22, 44 };
+    private static readonly (uint A, uint B, uint C)[] ContinuePalettes =
+    {
+        (0x8C5A2A, 0x4B2D17, 0x1B120C),
+        (0x783A47, 0x3E2029, 0x180F13),
+        (0x345C68, 0x1C3640, 0x0D1B20),
+        (0x444F82, 0x262F52, 0x12162B),
+        (0x7A432F, 0x41241A, 0x1B100C),
+        (0x34587C, 0x1E344D, 0x0E1824),
+        (0x6C3D62, 0x3A2236, 0x180F18),
+    };
+    private readonly List<HistoryItemDto> _continueItems = new();
+    private int _continueFocusIndex;
+    private long _lastContinueWheelTicks;
 
     private async void HomePage_Loaded(object sender, RoutedEventArgs e)
     {
@@ -152,9 +179,9 @@ public sealed partial class HomePage : Page
         {
             SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
             // 订阅源/Guard 的 homeContent 偶发长时间不返回（尤其下载盘类源）；不能让首页无限卡在加载态。
-            // 正常冷启动约 20–30 秒，这里给 50 秒；超时后退出等待、明确提示并给“重新加载”按钮。
-            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage)
-                .WaitAsync(TimeSpan.FromSeconds(50));
+            // WHPX 冷启动约 20–30 秒；无 WHPX 时自动回退 TCG 软件模拟，冷启动实测约 1 分钟，这里给 180 秒。
+            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage, onDetail: OnHomeDetail)
+                .WaitAsync(TimeSpan.FromSeconds(180));
             await CompleteWaitingStateAsync(result.Films.Count);
             _homeLoadFailed = false;
             _homeNoSource = false;
@@ -175,7 +202,7 @@ public sealed partial class HomePage : Page
             HomeIntro.Text = noSource
                 ? "还没有接入任何订阅源，去「片源」页添加一个。"
                 : timedOut
-                    ? "订阅源首页 50 秒内没有响应，点「重新加载」再试一次，或去「片源」页重新检测。"
+                    ? "订阅源首页 180 秒内没有响应，点「重新加载」再试一次，或去「片源」页重新检测。"
                     : "订阅源暂时连不上，点「重新加载」再试一次，或去「片源」页重新检测。";
             ClearHero();
             ShowFilms();
@@ -203,6 +230,31 @@ public sealed partial class HomePage : Page
         else
         {
             DispatcherQueue.TryEnqueue(() => ApplyWaitStage(stage));
+        }
+    }
+
+    /// <summary>真实加载详情（正在连接哪个订阅源/拉取哪个片库）→ 切回 UI 线程显示。</summary>
+    private void OnHomeDetail(string detail)
+    {
+        if (!_waiting || string.IsNullOrWhiteSpace(detail))
+        {
+            return;
+        }
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            _waitDetail = detail;
+            ApplyWaitLiveText();
+        }
+        else
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_waiting)
+                {
+                    _waitDetail = detail;
+                    ApplyWaitLiveText();
+                }
+            });
         }
     }
 
@@ -244,7 +296,7 @@ public sealed partial class HomePage : Page
         ApplyWaitStage(HomeLoadStage.Config);
         ApplyWaitProgress(0);
         HeroElapsedText.Text = "已等待 0.0 秒";
-        HeroWaitHint.Text = "首次冷启动通常需要 10–20 秒";
+        HeroWaitHint.Text = "首次冷启动 10–90 秒 · TCG 软件模拟较慢";
 
         StartWaitAnimations();
         _waitTimer?.Start();
@@ -297,8 +349,8 @@ public sealed partial class HomePage : Page
         _waitStageBase = Math.Max(_waitPct, WaitStageFrom[idx]);
         _waitStageCeil = WaitStageTo[idx];
 
-        HeroStageText.Text = WaitStageLabels[idx];
-        SideQuoteText.Text = WaitStageLabels[idx];
+        _waitDetail = "";
+        ApplyWaitLiveText();
         SideWaitHint.Text = idx switch
         {
             0 => "读取本地配置…",
@@ -316,6 +368,41 @@ public sealed partial class HomePage : Page
         for (var i = 0; i < _waitStepSeps.Length; i++)
         {
             _waitStepSeps[i].Fill = i < idx ? sepPassed : sepPending;
+        }
+    }
+
+    /// <summary>
+    /// 等待动画的实时文案：连接什么就显示什么。
+    /// 引擎阶段读 TvBoxRuntime 的真实启动进度（探测 WHPX → 启动 WHPX / 回退 TCG → 连接 ART 桥）；
+    /// 连接/片库阶段显示 RealCatalogService 传回的具体订阅源名。
+    /// </summary>
+    private void ApplyWaitLiveText()
+    {
+        if (!_waiting)
+        {
+            return;
+        }
+        var idx = Math.Clamp((int)_waitStage, 0, WaitStageLabels.Length - 1);
+        var text = WaitStageLabels[idx];
+        if (_waitStage == HomeLoadStage.Engine)
+        {
+            var live = TvBoxRuntime.Instance.ArtStartupStatus;
+            if (!string.IsNullOrWhiteSpace(live))
+            {
+                text = live;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(_waitDetail))
+        {
+            text = _waitDetail;
+        }
+        if (!string.Equals(HeroStageText.Text, text, StringComparison.Ordinal))
+        {
+            HeroStageText.Text = text;
+        }
+        if (!string.Equals(SideQuoteText.Text, text, StringComparison.Ordinal))
+        {
+            SideQuoteText.Text = text;
         }
     }
 
@@ -368,9 +455,19 @@ public sealed partial class HomePage : Page
         var frac = 1 - Math.Exp(-stageMs / WaitStageTauMs[idx]);
         var target = _waitStageBase + (_waitStageCeil - _waitStageBase) * frac;
         ApplyWaitProgress(Math.Max(_waitPct, Math.Min(99.4, target)));
+        ApplyWaitLiveText();
 
         HeroElapsedText.Text = $"已等待 {totalMs / 1000.0:0.0} 秒";
-        if (totalMs >= 12000)
+        var engineLive = _waitStage == HomeLoadStage.Engine ? TvBoxRuntime.Instance.ArtStartupStatus : "";
+        if (_waitStage == HomeLoadStage.Engine && !string.IsNullOrWhiteSpace(engineLive))
+        {
+            var isTcg = engineLive.Contains("TCG", StringComparison.OrdinalIgnoreCase);
+            HeroWaitHint.Text = isTcg
+                ? "TCG 软件模拟启动较慢（约 1 分钟），请稍候…"
+                : "正在使用硬件虚拟化启动播放引擎…";
+            SideWaitHint.Text = isTcg ? "TCG 软件模拟 · 首次启动较慢" : "WHPX 硬件虚拟化 · 启动中";
+        }
+        else if (totalMs >= 12000)
         {
             HeroWaitHint.Text = idx >= 2
                 ? "订阅源响应较慢，仍在等待…"
@@ -591,43 +688,566 @@ public sealed partial class HomePage : Page
         }
     }
 
-    /// <summary>读最近一条历史，填「继续观看」卡。核心不可用时保持空态，不弹错。</summary>
+    /// <summary>读最近历史，初始化水车五牌弧形轮（有 3 条以上时默认第 3 条在正面最前）。</summary>
     private async Task LoadContinueAsync()
     {
         try
         {
-            var items = await PlaybackStore.ListAsync(3);
-            _continueEntry = items.FirstOrDefault();
-            if (_continueEntry is null)
+            var items = await PlaybackStore.ListAsync(ContinueMaxItems);
+            _continueItems.Clear();
+            _continueItems.AddRange(items);
+            _continueFocusIndex = 0;
+            _lastContinueWheelTicks = 0;
+            if (_continueItems.Count == 0)
             {
-                ContinueCard.Visibility = Visibility.Collapsed;
-                ContinueEmpty.Visibility = Visibility.Visible;
-                ContinueMore.Text = "";
+                ShowContinueEmpty();
                 return;
             }
-            ContinueTitle.Text = _continueEntry.Title;
-            ContinueSub.Text = $"{_continueEntry.EpisodeName} · {_continueEntry.PositionText}";
-            ContinueProgress.Value = _continueEntry.Duration > 0
-                ? Math.Clamp(_continueEntry.Position / _continueEntry.Duration, 0, 1)
-                : 0;
-            ContinueCard.Visibility = Visibility.Visible;
+            _continueFocusIndex = Math.Min(ContinueFocusSlot, _continueItems.Count - 1);
             ContinueEmpty.Visibility = Visibility.Collapsed;
-            ContinueMore.Text = items.Count > 1 ? $"+{items.Count - 1}" : "";
+            RenderContinueDeck(0);
         }
         catch
         {
-            ContinueCard.Visibility = Visibility.Collapsed;
-            ContinueEmpty.Visibility = Visibility.Visible;
+            _continueItems.Clear();
+            _continueFocusIndex = 0;
+            ShowContinueEmpty();
         }
     }
 
-    private void Continue_Click(object sender, RoutedEventArgs e)
+    private void ShowContinueEmpty()
     {
-        if (_continueEntry is null)
+        ContinueDeck.Children.Clear();
+        ContinueDeck.Visibility = Visibility.Collapsed;
+        ContinueFooter.Visibility = Visibility.Collapsed;
+        ContinueDots.Children.Clear();
+        ContinueCount.Text = "";
+        ContinueEmpty.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>重建 5 个弧形位置：以 focus 为正面中央（第 3 个位置），向上下各排 -1/-2 与 +1/+2 两层。</summary>
+    private void RenderContinueDeck(int direction)
+    {
+        ContinueDeck.Children.Clear();
+        if (_continueItems.Count == 0)
+        {
+            ShowContinueEmpty();
+            return;
+        }
+        _continueFocusIndex = Math.Clamp(_continueFocusIndex, 0, _continueItems.Count - 1);
+        // 先画最远的两端，再画靠近正面的两层，最后画正面；Canvas.ZIndex 同步兜底。
+        foreach (var offset in new[] { -2, 2, -1, 1, 0 })
+        {
+            var index = _continueFocusIndex + offset;
+            if (index < 0 || index >= _continueItems.Count)
+            {
+                continue;
+            }
+            var slot = offset + 2;
+            var abs = Math.Abs(offset);
+            var card = offset == 0
+                ? BuildContinueWheelCard(_continueItems[index], index, isFront: true)
+                : BuildContinueCompactCard(_continueItems[index], index, above: offset < 0);
+            card.Height = offset == 0 ? ContinueCardHeight : ContinueCompactHeight;
+            card.Margin = new Thickness(ContinueSlotLefts[slot], ContinueSlotTops[slot], 0, 0);
+            card.HorizontalAlignment = HorizontalAlignment.Stretch;
+            card.VerticalAlignment = VerticalAlignment.Top;
+            Canvas.SetZIndex(card, offset == 0 ? 5 : (abs == 1 ? 4 : 3));
+            ContinueDeck.Children.Add(card);
+        }
+        ContinueDeck.Height = ContinueDeckHeight;
+        ContinueDeck.Visibility = Visibility.Visible;
+        ContinueFooter.Visibility = Visibility.Visible;
+        ContinueEmpty.Visibility = Visibility.Collapsed;
+        ContinueCount.Text = $"共 {_continueItems.Count} 条";
+        UpdateContinueDeckFooter();
+        if (direction != 0)
+        {
+            AnimateContinueDeck(direction);
+        }
+    }
+
+    private void UpdateContinueDeckFooter()
+    {
+        var total = _continueItems.Count;
+        var focus = Math.Clamp(_continueFocusIndex, 0, Math.Max(0, total - 1));
+        var older = Math.Max(0, total - 1 - focus);
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var dimDot = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x44, 0xF0, 0xE9, 0xDC));
+
+        ContinueFootArrow.Visibility = total > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ContinueFootArrow.Glyph = older > 0 ? "\uE70D" : "\uE70E";
+        ContinueDots.Children.Clear();
+        if (total > 1)
+        {
+            for (var k = 0; k < total; k++)
+            {
+                ContinueDots.Children.Add(new Border
+                {
+                    Width = 3,
+                    Height = 3,
+                    CornerRadius = new CornerRadius(1.5),
+                    Background = k == focus ? accent : dimDot,
+                });
+            }
+        }
+        if (total <= 1)
+        {
+            ContinueHint.Text = $"共 {total} 条 · 已全部显示";
+            ContinueWheelHint.Text = "无需滚动";
+        }
+        else if (older <= 0)
+        {
+            ContinueHint.Text = $"已到最早一条 · 共 {total} 条";
+            ContinueWheelHint.Text = "回滚";
+        }
+        else if (focus == 0)
+        {
+            ContinueHint.Text = $"下方还有 {older} 条 · 滚轮向下转牌";
+            ContinueWheelHint.Text = "滚轮";
+        }
+        else
+        {
+            ContinueHint.Text = $"下方还有 {older} 条 · 继续滚轮";
+            ContinueWheelHint.Text = "滚轮";
+        }
+    }
+
+    /// <summary>鼠标在右侧放映单任意位置滚轮：整圈牌子向上一格（更早一条转到中央正面）；两端放行页面滚动。</summary>
+    private void SidePanel_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_continueItems.Count <= 1)
         {
             return;
         }
-        var entry = _continueEntry;
+        var delta = e.GetCurrentPoint(SidePanel).Properties.MouseWheelDelta;
+        if (delta == 0)
+        {
+            return;
+        }
+        var direction = delta < 0 ? 1 : -1; // 滚轮向下 → 下一张更早的牌从下面转到正面；向上反向
+        var next = Math.Clamp(_continueFocusIndex + direction, 0, _continueItems.Count - 1);
+        if (next == _continueFocusIndex)
+        {
+            return; // 已到顶/底：不拦截，让页面继续滚动
+        }
+        e.Handled = true;
+        var now = Stopwatch.GetTimestamp();
+        if (now - _lastContinueWheelTicks < Stopwatch.Frequency / 12)
+        {
+            return; // 触控板/高回报滚轮防抖
+        }
+        _lastContinueWheelTicks = now;
+        _continueFocusIndex = next;
+        RenderContinueDeck(direction);
+    }
+
+    /// <summary>翻牌入场动画：向更早翻时从下方转上来，回滚时从上方落下来。</summary>
+    private void AnimateContinueDeck(int direction)
+    {
+        var offsetY = direction > 0 ? 16.0 : -16.0;
+        var storyboard = new Storyboard();
+        foreach (var child in ContinueDeck.Children)
+        {
+            if (child is not FrameworkElement element)
+            {
+                continue;
+            }
+            var transform = new TranslateTransform();
+            element.RenderTransform = transform;
+            var animation = new DoubleAnimation
+            {
+                From = offsetY,
+                To = 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(animation, transform);
+            Storyboard.SetTargetProperty(animation, "Y");
+            storyboard.Children.Add(animation);
+        }
+        storyboard.Begin();
+    }
+
+    private static string FormatContinueTime(double seconds)
+    {
+        var total = Math.Max(0, (int)Math.Floor(seconds));
+        var h = total / 3600;
+        var m = (total % 3600) / 60;
+        var s = total % 60;
+        return h > 0 ? $"{h}:{m:00}:{s:00}" : $"{m:00}:{s:00}";
+    }
+
+    private static Windows.UI.Color ContinueRgb(uint rgb) =>
+        Microsoft.UI.ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+
+    /// <summary>
+    /// 弧形轮上的紧凑牌（上方 1/2、下方 4/5）：渐变竖封 + 标题/时间/集名/进度，高 38。
+    /// 上方牌被正面压住底边，所以内容靠上排（留白 1）；下方牌被正面压住顶边，内容靠下排（顶部留白 8）。
+    /// </summary>
+    private Button BuildContinueCompactCard(HistoryItemDto entry, int index, bool above)
+    {
+        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        var paper2 = (Brush)Application.Current.Resources["Paper2Brush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var faint = (Brush)Application.Current.Resources["FaintBrush"];
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var surface = (Brush)Application.Current.Resources["Surface2Brush"];
+        var line = (Brush)Application.Current.Resources["LineBrush"];
+        var lineStrong = (Brush)Application.Current.Resources["LineStrongBrush"];
+        var mono = (FontFamily)Application.Current.Resources["MonoFont"];
+        var serif = (FontFamily)Application.Current.Resources["SerifFont"];
+
+        var pct = entry.Duration > 0 ? Math.Clamp(entry.Position / entry.Duration * 100, 0, 100) : 0;
+        var isFar = Math.Abs(index - _continueFocusIndex) >= 2;
+        var (paletteA, paletteB, paletteC) = ContinuePalettes[index % ContinuePalettes.Length];
+        var coverBrush = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(1, 1),
+        };
+        coverBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteA), Offset = 0 });
+        coverBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteB), Offset = 0.55 });
+        coverBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteC), Offset = 1 });
+
+        var glyphText = string.IsNullOrWhiteSpace(entry.Title)
+            ? "▶"
+            : System.Globalization.StringInfo.GetNextTextElement(entry.Title.Trim());
+        var swatch = new Border
+        {
+            Width = 34,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = coverBrush,
+            CornerRadius = new CornerRadius(8, 0, 0, 8),
+            Child = new TextBlock
+            {
+                Text = glyphText,
+                FontFamily = serif,
+                FontSize = 16,
+                Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(245, 252, 240, 220)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+
+        var titleRow = new Grid { Height = 13 };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new TextBlock
+        {
+            Text = entry.Title,
+            FontSize = 10.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = isFar ? paper2 : paper,
+            Height = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        var time = new TextBlock
+        {
+            Text = $"{FormatContinueTime(entry.Position)} / {FormatContinueTime(entry.Duration)}",
+            FontFamily = mono,
+            FontSize = 7.5,
+            Foreground = faint,
+            Height = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(7, 0, 0, 0),
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        titleRow.Children.Add(title);
+        Grid.SetColumn(time, 1);
+        titleRow.Children.Add(time);
+        var subText = string.IsNullOrWhiteSpace(entry.EpisodeName)
+            ? $"{pct:0}%"
+            : $"{entry.EpisodeName} · {pct:0}%";
+        var sub = new TextBlock
+        {
+            Text = subText,
+            FontFamily = mono,
+            FontSize = 7.5,
+            Height = 10,
+            Foreground = muted,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        var progress = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 1,
+            Value = pct / 100,
+            Height = 2,
+            Foreground = accent,
+            Background = line,
+            Margin = new Thickness(0, 2, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsHitTestVisible = false,
+        };
+        var info = new StackPanel
+        {
+            Margin = new Thickness(42, above ? 1 : 8, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        info.Children.Add(titleRow);
+        info.Children.Add(sub);
+        info.Children.Add(progress);
+        var root = new Grid { Height = ContinueCompactHeight - 2 };
+        root.Children.Add(swatch);
+        root.Children.Add(info);
+
+        var button = new Button
+        {
+            Content = root,
+            Height = ContinueCompactHeight,
+            MinHeight = 0,
+            MinWidth = 0,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            Background = surface,
+            BorderBrush = isFar ? line : lineStrong,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+        };
+        ToolTipService.SetToolTip(button, $"{entry.Title}\n{subText}");
+        AutomationProperties.SetName(button, $"继续播放 {entry.Title}（{entry.PositionText}）");
+        button.Click += (_, _) => ResumeHistory(entry);
+        return button;
+    }
+
+    /// <summary>单张水车卡牌：正面完整（竖版海报顶带 + 信息带）；被压住的层只露完整信息带；点整张卡续播。</summary>
+    private Button BuildContinueWheelCard(HistoryItemDto entry, int index, bool isFront)
+    {
+        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        var paper2 = (Brush)Application.Current.Resources["Paper2Brush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var faint = (Brush)Application.Current.Resources["FaintBrush"];
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var surface = (Brush)Application.Current.Resources["Surface2Brush"];
+        var line = (Brush)Application.Current.Resources["LineBrush"];
+        var lineStrong = (Brush)Application.Current.Resources["LineStrongBrush"];
+        var mono = (FontFamily)Application.Current.Resources["MonoFont"];
+        var serif = (FontFamily)Application.Current.Resources["SerifFont"];
+        var iconFont = (FontFamily)Application.Current.Resources["IconFont"];
+
+        var pct = entry.Duration > 0 ? Math.Clamp(entry.Position / entry.Duration * 100, 0, 100) : 0;
+        var (paletteA, paletteB, paletteC) = ContinuePalettes[index % ContinuePalettes.Length];
+        var artBrush = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(1, 1),
+        };
+        artBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteA), Offset = 0 });
+        artBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteB), Offset = 0.55 });
+        artBrush.GradientStops.Add(new GradientStop { Color = ContinueRgb(paletteC), Offset = 1 });
+
+        // ── 顶部竖版海报带：大字片名首字 + NOW PLAYING + 序号 + 续播胶囊（只有正面完整露出）──
+        var glyphText = string.IsNullOrWhiteSpace(entry.Title)
+            ? "▶"
+            : System.Globalization.StringInfo.GetNextTextElement(entry.Title.Trim());
+        var glyph = new TextBlock
+        {
+            Text = glyphText,
+            FontFamily = serif,
+            FontSize = 23,
+            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(245, 252, 240, 220)),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -3, 0, 0),
+        };
+        var nowLine = new Grid();
+        nowLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        nowLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var nowText = new TextBlock
+        {
+            Text = "NOW PLAYING",
+            FontFamily = mono,
+            FontSize = 7,
+            CharacterSpacing = 110,
+            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(150, 252, 242, 226)),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        var noText = new TextBlock
+        {
+            Text = $"NO. {index + 1:00}",
+            FontFamily = mono,
+            FontSize = 7.5,
+            CharacterSpacing = 80,
+            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(205, 252, 242, 226)),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        nowLine.Children.Add(nowText);
+        Grid.SetColumn(noText, 1);
+        nowLine.Children.Add(noText);
+
+        var ctaContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        ctaContent.Children.Add(new TextBlock
+        {
+            Text = "继续播放",
+            FontFamily = mono,
+            FontSize = 7.5,
+            Foreground = darkInk,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        ctaContent.Children.Add(new FontIcon
+        {
+            Glyph = "\uE768",
+            FontFamily = iconFont,
+            FontSize = 7,
+            Foreground = darkInk,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var cta = new Border
+        {
+            Background = accent,
+            CornerRadius = new CornerRadius(99),
+            Padding = new Thickness(6, 2, 7, 2),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = ctaContent,
+        };
+        var rightArt = new Grid { Margin = new Thickness(8, 0, 0, 0) };
+        rightArt.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rightArt.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rightArt.Children.Add(nowLine);
+        Grid.SetRow(cta, 1);
+        rightArt.Children.Add(cta);
+
+        var artGrid = new Grid { Padding = new Thickness(11, 6, 10, 5) };
+        artGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        artGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        artGrid.Children.Add(glyph);
+        Grid.SetColumn(rightArt, 1);
+        artGrid.Children.Add(rightArt);
+        var art = new Border
+        {
+            Height = ContinueArtHeight,
+            Background = artBrush,
+            CornerRadius = new CornerRadius(9, 9, 0, 0),
+            Child = artGrid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        // ── 信息带（正面完整显示，后面被压住的层从下方完整露出这一带）──
+        var titleRow = new Grid { Height = 17 };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new TextBlock
+        {
+            Text = entry.Title,
+            FontSize = 12.5,
+            FontWeight = isFront ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+            Foreground = isFront ? paper : paper2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Height = 17,
+        };
+        var time = new TextBlock
+        {
+            Text = $"{FormatContinueTime(entry.Position)} / {FormatContinueTime(entry.Duration)}",
+            FontFamily = mono,
+            FontSize = 8,
+            Foreground = isFront ? muted : faint,
+            VerticalAlignment = VerticalAlignment.Center,
+            Height = 17,
+            Margin = new Thickness(8, 0, 0, 0),
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        titleRow.Children.Add(title);
+        Grid.SetColumn(time, 1);
+        titleRow.Children.Add(time);
+        var subText = string.IsNullOrWhiteSpace(entry.EpisodeName)
+            ? $"{pct:0}%"
+            : $"{entry.EpisodeName} · {pct:0}%";
+        var sub = new TextBlock
+        {
+            Text = subText,
+            FontFamily = mono,
+            FontSize = 8.5,
+            Height = 12,
+            Foreground = muted,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            Margin = new Thickness(0, 1, 0, 0),
+        };
+        var progress = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 1,
+            Value = pct / 100,
+            Height = 3,
+            Foreground = accent,
+            Background = line,
+            Margin = new Thickness(0, 4, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsHitTestVisible = false,
+        };
+        var infoStack = new StackPanel();
+        infoStack.Children.Add(titleRow);
+        infoStack.Children.Add(sub);
+        infoStack.Children.Add(progress);
+        var info = new Border
+        {
+            Height = ContinueInfoHeight,
+            Padding = new Thickness(11, 5, 12, 0),
+            CornerRadius = new CornerRadius(0, 0, 9, 9),
+            Child = infoStack,
+        };
+        var root = new StackPanel { Height = ContinueCardHeight - 2 };
+        root.Children.Add(art);
+        root.Children.Add(info);
+
+        var frontBackground = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(1, 1),
+        };
+        frontBackground.GradientStops.Add(new GradientStop
+        {
+            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x3A, 0x2A, 0x18),
+            Offset = 0,
+        });
+        frontBackground.GradientStops.Add(new GradientStop
+        {
+            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x2A, 0x21, 0x19),
+            Offset = 0.5,
+        });
+        frontBackground.GradientStops.Add(new GradientStop
+        {
+            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x1F, 0x19, 0x14),
+            Offset = 1,
+        });
+        // 信息带必须是**不透明**底色，否则被正面压住的下一张牌会把海报带/按钮透出来。
+        info.Background = isFront ? frontBackground : surface;
+        var button = new Button
+        {
+            Content = root,
+            Height = ContinueCardHeight,
+            MinHeight = 0,
+            MinWidth = 0,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            Background = surface,
+            BorderBrush = isFront ? accent : lineStrong,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+        };
+        ToolTipService.SetToolTip(button, $"{entry.Title}\n{subText}");
+        AutomationProperties.SetName(button, $"继续播放 {entry.Title}（{entry.PositionText}）");
+        button.Click += (_, _) => ResumeHistory(entry);
+        return button;
+    }
+
+    private void ResumeHistory(HistoryItemDto entry)
+    {
         var film = new Film
         {
             Id = $"hist-{entry.SourceId}-{entry.ItemId}",

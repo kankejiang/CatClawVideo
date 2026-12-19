@@ -70,11 +70,29 @@ public static class RealCatalogService
         return dir;
     }
 
+    /// <summary>等待动画里显示的站点简称（去掉 ┃ 后的描述/宣传语，避免连接提示过长）。</summary>
+    private static string ShortSiteLabel(TvBoxSiteConfig site)
+    {
+        var raw = (string.IsNullOrWhiteSpace(site.Name) ? site.Key : site.Name).Trim();
+        var cut = raw.IndexOfAny(new[] { '┃', '|', '｜' });
+        if (cut > 0)
+        {
+            raw = raw[..cut].Trim();
+        }
+        if (raw.Length > 16)
+        {
+            raw = raw[..16] + "…";
+        }
+        return string.IsNullOrWhiteSpace(raw) ? site.Key : raw;
+    }
+
     public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null,
-        Dictionary<string, string>? filters = null, int page = 1, Action<HomeLoadStage>? onStage = null)
+        Dictionary<string, string>? filters = null, int page = 1, Action<HomeLoadStage>? onStage = null,
+        Action<string>? onDetail = null)
     {
         // 阶段回调只用于首页「等待片库」进度条；其它调用方不传 onStage 就行。
         onStage?.Invoke(HomeLoadStage.Config);
+        onDetail?.Invoke("正在读取订阅配置");
         // 没有任何可用片源时不要回落到任何内置源：片源页是空的，首页却
         // 刷出一堆条目，用户会以为「删了还内置着」。快照文件丢了的残留记录也不算数。
         var hasUsableSource = !string.IsNullOrWhiteSpace(TvBoxConfigService.CurrentImportPath)
@@ -86,6 +104,7 @@ public static class RealCatalogService
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, siteKey) ??
                    throw new InvalidOperationException("当前片源里没有可用站点");
+        var siteLabel = ShortSiteLabel(site);
 
         var runtime = TvBoxRuntime.Instance;
         Exception? lastError = null;
@@ -99,8 +118,10 @@ public static class RealCatalogService
                 onStage?.Invoke(HomeLoadStage.Engine);
                 await runtime.LoadSiteAsync(candidate);
                 onStage?.Invoke(HomeLoadStage.Connect);
+                onDetail?.Invoke($"正在连接订阅源「{siteLabel}」");
                 var home = await runtime.CallAsync(candidate.Key, "homeContent", true);
                 onStage?.Invoke(HomeLoadStage.Fetch);
+                onDetail?.Invoke($"正在拉取「{siteLabel}」片库列表");
                 var homeDoc = ParseObject(home);
                 var categories = ReadCategories(homeDoc);
                 CategoryRow? chosen = null;
@@ -483,7 +504,9 @@ public static class RealCatalogService
         Action<Film> onResult,
         Action<string, string, string?>? onSiteDone = null,
         CancellationToken cancellationToken = default,
-        Action<SiteSearchReport>? onSiteReport = null)
+        Action<SiteSearchReport>? onSiteReport = null,
+        IReadOnlyCollection<string>? selectedSiteKeys = null,
+        Action<IReadOnlyList<Film>>? onPostersReady = null)
     {
         if (string.IsNullOrWhiteSpace(keyword))
         {
@@ -493,9 +516,19 @@ public static class RealCatalogService
         var runtime = TvBoxRuntime.Instance;
         // 不要按 jar 过滤：现网订阅的站点 jar 大多在顶层 spider 上（site.jar 为空），
         // 真正的 jar 由 TvBoxSiteConfig.EffectiveJar / LoadSiteAsync 回落解析。
+        // 对齐安卓 SearchScreen：只搜索声明可搜索的站点；页面选了指定站点时再在其内过滤。
         var targets = config.Sites
-            .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3)
+            .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3 && s.Searchable)
             .ToList();
+        if (selectedSiteKeys is { Count: > 0 })
+        {
+            var wanted = new HashSet<string>(selectedSiteKeys, StringComparer.OrdinalIgnoreCase);
+            var picked = targets.Where(s => wanted.Contains(s.Key)).ToList();
+            if (picked.Count > 0)
+            {
+                targets = picked;
+            }
+        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
         // 逐站耗时：从开始搜索算起到该站返回（并发下就是这一站自己的往返时间）
@@ -533,6 +566,7 @@ public static class RealCatalogService
                 return;
             }
             var count = 0;
+            var siteFilms = new List<Film>();
             foreach (var item in list.EnumerateArray())
             {
                 var film = MapFilm(site ?? new TvBoxSiteConfig { Key = siteKey, Name = name }, "", item, count);
@@ -544,6 +578,7 @@ public static class RealCatalogService
                         continue;
                     }
                 }
+                siteFilms.Add(film);
                 onResult(film);
             }
             onSiteDone?.Invoke(siteKey, name, null);
@@ -554,6 +589,21 @@ public static class RealCatalogService
                 Count = count,
                 Seconds = stopwatch.Elapsed.TotalSeconds,
             });
+            // 搜索接口只给封面 URL；后台补下载到本机海报缓存，完成后再通知页面换真实封面。
+            if (siteFilms.Count > 0 && onPostersReady is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await DownloadPostersAsync(siteFilms).ConfigureAwait(false);
+                        onPostersReady(siteFilms);
+                    }
+                    catch
+                    {
+                    }
+                });
+            }
         }, maxSites: AppPrefs.Current.SearchMaxSites, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
@@ -652,6 +702,11 @@ public static class RealCatalogService
             Writer = "",
             Cast = GetString(item, "vod_actor"),
             Note = remarks,
+            Remarks = remarks,
+            CategoryName = category,
+            Tag = GetString(item, "vod_tag"),
+            Score = double.TryParse(GetString(item, "vod_score"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsedScore) ? parsedScore : 0,
             PosterFile = action.Length > 0 ? "poster-settings.jpg" : FallbackPosters[index % FallbackPosters.Length],
             BackdropFile = action.Length > 0 ? "poster-settings.jpg" : "hero-night.jpg",
             SourceName = site.CleanName,

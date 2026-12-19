@@ -19,6 +19,8 @@ public sealed class TvBoxSiteConfig
     public int Type { get; init; }
     public string ExtJson { get; init; } = "";
     public string? Jar { get; init; }
+    /// <summary>TVBox `searchable` 标记：默认参与搜索，searchable=0 时不参与（对齐安卓 declaredSearch）。</summary>
+    public bool Searchable { get; init; } = true;
 
     public string ClassName
     {
@@ -618,6 +620,17 @@ public static class TvBoxConfigService
                         : JsonSerializer.Serialize(extNode);
                 }
                 var jar = GetString(site, "jar");
+                var searchable = true;
+                if (site.TryGetProperty("searchable", out var searchableNode))
+                {
+                    searchable = searchableNode.ValueKind switch
+                    {
+                        JsonValueKind.False => false,
+                        JsonValueKind.Number => !searchableNode.TryGetInt32(out var flag) || flag != 0,
+                        JsonValueKind.String => !(searchableNode.GetString() is "0" or "false" or "False" or "FALSE"),
+                        _ => true,
+                    };
+                }
                 // TVBox 的解析顺序：site.jar 优先，没有就用顶层 spider。
                 // 104 个站多数只给了 spider，不能退回到本地写死的 jar。
                 var effectiveJar = string.IsNullOrWhiteSpace(jar) ? globalSpider : jar;
@@ -633,6 +646,7 @@ public static class TvBoxConfigService
                     Type = type,
                     ExtJson = ext,
                     Jar = effectiveJar,
+                    Searchable = searchable,
                 });
             }
         }
@@ -817,6 +831,8 @@ public sealed class TvBoxRuntime : IDisposable
     private StreamWriter? _artOut;
     private volatile bool _artReady;
     private TcpClient? _artClient;
+    /// <summary>启动动画实时显示：当前正在检测/连接什么（WHPX、TCG、ART 桥…）。</summary>
+    private volatile string _artStartupStatus = "";
 
     /// <summary>一条 ART 桥通道（0=主桥，1..=副桥）。每条桥有自己的 stream/pending/写锁。</summary>
     private sealed class BridgeChannel
@@ -1046,6 +1062,9 @@ public sealed class TvBoxRuntime : IDisposable
 
     /// <summary>已连上且可用的 ART 桥通道数（1 = 单桥；诊断页显示）。</summary>
     public int BridgeChannelCount => _channels.Count(c => c.Usable);
+
+    /// <summary>ART 启动/连接的实时阶段文案（首页「等待片库」动画读取）。</summary>
+    public string ArtStartupStatus => _artStartupStatus;
 
     /// <summary>通道占用摘要（诊断用）：ch0=3 条站点，ch1=2 条…</summary>
     /// <summary>
@@ -1535,58 +1554,95 @@ public sealed class TvBoxRuntime : IDisposable
             _artClient = null;
 
             var exe = ResolveArtHostExe();
-            var psi = new ProcessStartInfo
-            {
-                FileName = exe,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-            };
-            var runtimeDir = Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME");
-            if (!string.IsNullOrWhiteSpace(runtimeDir))
-            {
-                psi.Environment["ART_RUNTIME_DIR"] = runtimeDir;
-            }
-            psi.Environment["ART_MEM_MB"] = Environment.GetEnvironmentVariable("CATCLAW_ART_MEM_MB") ?? "8192";
-            // 多桥：同一 VM 内并排 N 条 guest 桥，宿主按站点固定绑定到其中一条。
-            // 聚合搜索 / 多站并发时才不会全部串在一条桥上排队。显式环境变量优先（排障时设 1）。
-            var bridges = Environment.GetEnvironmentVariable("CATCLAW_BRIDGES");
-            psi.Environment["CATCLAW_BRIDGES"] = string.IsNullOrWhiteSpace(bridges) ? "3" : bridges;
+            var isRustHost = string.Equals(Path.GetFileName(exe), "catclaw-art-host.exe",
+                StringComparison.OrdinalIgnoreCase);
+            var accel = "dotnet";
+            var port = 0;
+            var started = false;
 
-            // 发布版：QemuGuest 与 exe 同目录。Rust 宿主的 cwd 不一定是安装目录，
-            // 所以显式给 ART_RUNTIME_DIR（显式 CATCLAW_ART_RUNTIME 优先）。
-            if (string.IsNullOrWhiteSpace(runtimeDir))
+            if (!isRustHost)
             {
-                var bundledGuest = Path.Combine(AppContext.BaseDirectory, "QemuGuest");
-                if (Directory.Exists(bundledGuest))
+                var p = await TryStartArtHostAttemptAsync(exe, isRustHost: false, tcg: false,
+                    startupStatus: "正在连接播放内核（.NET 宿主）…", fallback: false).ConfigureAwait(false);
+                if (p is int dotnetPort)
                 {
-                    psi.Environment["ART_RUNTIME_DIR"] = bundledGuest;
+                    port = dotnetPort;
+                    accel = ".NET";
+                    started = true;
                 }
             }
-            psi.WorkingDirectory = AppContext.BaseDirectory;
-
-            _artHost = Process.Start(psi) ?? throw new InvalidOperationException("ART 桥进程启动失败");
-            _ = Task.Run(() => DrainArtErrorAsync(_artHost));
-
-            // 首行 PORT=<n>；冷启（解 408MB initrd + ART 起 VM）实测 15~25s，给足 4 分钟。
-            var portLine = await _artHost.StandardOutput.ReadLineAsync()
-                .WaitAsync(TimeSpan.FromMinutes(4)).ConfigureAwait(false);
-            if (portLine is null || !portLine.StartsWith("PORT=", StringComparison.Ordinal) ||
-                !int.TryParse(portLine[5..].Trim(), out var port))
+            else
             {
-                throw new InvalidOperationException($"ART 桥没有给出端口（首行：{portLine ?? "(null)"}）");
+                // 有 WHPX 用硬件虚拟化；没有则直接用 TCG 软件模拟。
+                // 探测说可用但宿主仍启动失败（WHPX 功能未装/被占）时，再自动回退一次 TCG。
+                // CATCLAW_ART_ACCEL=whpx|tcg 可强制指定（排障用），默认 auto。
+                var forced = Environment.GetEnvironmentVariable("CATCLAW_ART_ACCEL")?.Trim().ToLowerInvariant();
+                var preferWhpx = forced == "whpx";
+                if (forced != "whpx" && forced != "tcg")
+                {
+                    var whpxPresent = ArtAcceleratorProbe.IsWhpxAvailable();
+                    preferWhpx = whpxPresent;
+                    LoadLog($"ART 加速器探测：WHPX {(whpxPresent ? "可用 → 使用 WHPX" : "不可用 → 自动回退 TCG 软件模拟")}（CATCLAW_ART_ACCEL={forced ?? "auto"}）");
+                }
+                else
+                {
+                    LoadLog($"ART 加速器：由 CATCLAW_ART_ACCEL={forced} 强制指定");
+                }
+
+                if (preferWhpx)
+                {
+                    var wp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: false,
+                        startupStatus: "正在连接 WHPX 硬件虚拟机…", fallback: false).ConfigureAwait(false);
+                    if (wp is int whpxPort)
+                    {
+                        port = whpxPort;
+                        accel = "WHPX";
+                        started = true;
+                    }
+                    else
+                    {
+                        var tp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: true,
+                            startupStatus: "WHPX 启动失败 · 改用 TCG 软件模拟…", fallback: true).ConfigureAwait(false);
+                        if (tp is int tcgPort)
+                        {
+                            port = tcgPort;
+                            accel = "TCG";
+                            started = true;
+                        }
+                    }
+                }
+                else
+                {
+                    var fromProbe = forced != "tcg";
+                    var tp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: true,
+                        startupStatus: fromProbe
+                            ? "未检测到 WHPX · 改用 TCG 软件模拟启动…"
+                            : "正在连接 TCG 软件模拟虚拟机…",
+                        fallback: fromProbe).ConfigureAwait(false);
+                    if (tp is int tcgPort)
+                    {
+                        port = tcgPort;
+                        accel = "TCG";
+                        started = true;
+                    }
+                }
             }
+
+            if (!started)
+            {
+                SetArtStartupStatus("ART 桥启动失败");
+                throw new InvalidOperationException(
+                    "ART 桥没有给出端口（WHPX 不可用且 TCG 回退失败；详见 art-bridge.log）");
+            }
+
+            SetArtStartupStatus($"正在连接 ART 桥（{accel}）…");
 
             // 可选第二行 TUNNELS=proxy=<宿主端口>;goproxy=<宿主端口>；旧版 exe 没有这行。
             _artProxyPort = 0;
             _artGoProxyPort = 0;
             try
             {
-                var tunnelLine = await _artHost.StandardOutput.ReadLineAsync()
+                var tunnelLine = await _artHost!.StandardOutput.ReadLineAsync()
                     .WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
                 if (tunnelLine is not null && tunnelLine.StartsWith("TUNNELS=", StringComparison.Ordinal))
                 {
@@ -1629,7 +1685,7 @@ public sealed class TvBoxRuntime : IDisposable
             var sidePorts = new List<int>();
             try
             {
-                var sideLine = await _artHost.StandardOutput.ReadLineAsync()
+                var sideLine = await _artHost!.StandardOutput.ReadLineAsync()
                     .WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
                 if (sideLine is not null && sideLine.StartsWith("SIDEBRIDGES=", StringComparison.Ordinal))
                 {
@@ -1703,7 +1759,8 @@ public sealed class TvBoxRuntime : IDisposable
             StartChannelHealthMonitor();
             var usableCount = _channels.Count(c => c.Usable);
             LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} " +
-                    $"通道数={_channels.Count}（可用 {usableCount}）");
+                    $"通道数={_channels.Count}（可用 {usableCount}）加速器={accel}");
+            SetArtStartupStatus($"ART 桥已就绪（{accel}）· 端口 {port}");
             if (usableCount == 0)
             {
                 LoadLog("⚠ 所有桥通道 ping 都不通：站点调用会回退主桥并可能超时，" +
@@ -1714,6 +1771,115 @@ public sealed class TvBoxRuntime : IDisposable
         {
             _artGate.Release();
         }
+    }
+
+    private void SetArtStartupStatus(string text)
+    {
+        _artStartupStatus = text;
+    }
+
+    /// <summary>
+    /// 启动一次 ART 宿主并等它给出 PORT= 首行。失败（QEMU 提前退出/超时/首行无效）时
+    /// 回收本次进程并返回 null，让调用方决定是否切换加速器重试。
+    /// </summary>
+    private async Task<int?> TryStartArtHostAttemptAsync(string exe, bool isRustHost, bool tcg,
+        string startupStatus, bool fallback)
+    {
+        SetArtStartupStatus(startupStatus);
+        var mode = !isRustHost ? ".NET" : tcg ? "TCG" : "WHPX";
+        if (isRustHost)
+        {
+            LoadLog(fallback
+                ? $"ART 加速器：{(tcg ? "WHPX 不可用，自动回退 TCG 软件模拟" : "尝试 WHPX 硬件虚拟化")}（--accel {(tcg ? "tcg" : "whpx")}）"
+                : $"ART 加速器：尝试 {mode}（--accel {(tcg ? "tcg" : "whpx")}）");
+        }
+
+        var psi = BuildArtHostStartInfo(exe, isRustHost, tcg);
+        var host = Process.Start(psi) ?? throw new InvalidOperationException("ART 桥进程启动失败");
+        _artHost = host;
+        _ = Task.Run(() => DrainArtErrorAsync(host));
+
+        // 首行 PORT=<n>；WHPX 冷启约 11~25s，TCG 软件模拟约 30~90s，给足 4 分钟。
+        var portLine = await host.StandardOutput.ReadLineAsync()
+            .WaitAsync(TimeSpan.FromMinutes(4)).ConfigureAwait(false);
+        if (portLine is not null && portLine.StartsWith("PORT=", StringComparison.Ordinal) &&
+            int.TryParse(portLine[5..].Trim(), out var port) && port > 0)
+        {
+            return port;
+        }
+
+        LoadLog($"ART 宿主首行异常（加速器={mode}，exit={SafeExitCode(host)}）：{portLine ?? "(null)"}");
+        try
+        {
+            if (!host.HasExited)
+            {
+                host.Kill(entireProcessTree: true);
+                host.WaitForExit(5000);
+            }
+        }
+        catch
+        {
+        }
+        if (ReferenceEquals(_artHost, host))
+        {
+            _artHost = null;
+        }
+        return null;
+    }
+
+    private static ProcessStartInfo BuildArtHostStartInfo(string exe, bool isRustHost, bool tcg)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        var runtimeDir = Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME");
+        if (!string.IsNullOrWhiteSpace(runtimeDir))
+        {
+            psi.Environment["ART_RUNTIME_DIR"] = runtimeDir;
+        }
+        psi.Environment["ART_MEM_MB"] = Environment.GetEnvironmentVariable("CATCLAW_ART_MEM_MB") ?? "8192";
+        // 多桥：同一 VM 内并排 N 条 guest 桥，宿主按站点固定绑定到其中一条。
+        // 聚合搜索 / 多站并发时才不会全部串在一条桥上排队。显式环境变量优先（排障时设 1）。
+        var bridges = Environment.GetEnvironmentVariable("CATCLAW_BRIDGES");
+        psi.Environment["CATCLAW_BRIDGES"] = string.IsNullOrWhiteSpace(bridges) ? "3" : bridges;
+
+        // 发布版：QemuGuest 与 exe 同目录。Rust 宿主的 cwd 不一定是安装目录，
+        // 所以显式给 ART_RUNTIME_DIR（显式 CATCLAW_ART_RUNTIME 优先）。
+        if (string.IsNullOrWhiteSpace(runtimeDir))
+        {
+            var bundledGuest = Path.Combine(AppContext.BaseDirectory, "QemuGuest");
+            if (Directory.Exists(bundledGuest))
+            {
+                psi.Environment["ART_RUNTIME_DIR"] = bundledGuest;
+            }
+        }
+        psi.WorkingDirectory = AppContext.BaseDirectory;
+
+        if (isRustHost)
+        {
+            // Rust 宿主支持 --accel whpx|tcg。WHPX 用默认 8GB/4 vCPU/3 桥；
+            // TCG 纯软件模拟沿用已验证的 3GB/2 vCPU/1 桥，避免 8GB guest 与宿主机抢内存。
+            psi.ArgumentList.Add("--accel");
+            psi.ArgumentList.Add(tcg ? "tcg" : "whpx");
+            if (tcg)
+            {
+                psi.ArgumentList.Add("--mem");
+                psi.ArgumentList.Add("3072");
+                psi.ArgumentList.Add("--smp");
+                psi.ArgumentList.Add("2");
+                psi.ArgumentList.Add("--bridges");
+                psi.ArgumentList.Add("1");
+            }
+        }
+        return psi;
     }
 
     private static async Task DrainArtErrorAsync(Process process)

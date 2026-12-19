@@ -151,6 +151,17 @@ public static class AppPrefs
         d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
         d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
         d.LiveFavorites ??= new List<string>();
+        d.SearchHistory = (d.SearchHistory ?? new List<string>())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
+        d.SearchSiteKeys = (d.SearchSiteKeys ?? new List<string>())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         d.VideoAspect = string.IsNullOrWhiteSpace(d.VideoAspect) ? "fit" : d.VideoAspect.Trim();
         d.DecoderMode = string.IsNullOrWhiteSpace(d.DecoderMode) ? "auto-safe" : d.DecoderMode.Trim();
         return d;
@@ -225,6 +236,15 @@ public sealed class PrefsData
 
     /// <summary>首页是否默认全站聚合搜索（false = 只搜当前站点）</summary>
     public bool SearchAllByDefault { get; set; } = true;
+
+    /// <summary>搜索结果视图：false = 列表，true = 缩略图网格（对齐安卓 search.gridView）。</summary>
+    public bool SearchGridView { get; set; }
+
+    /// <summary>最近搜索历史（去重、最新在前，最多 8 条，对齐安卓 search.history）。</summary>
+    public List<string> SearchHistory { get; set; } = new();
+
+    /// <summary>参与搜索的站点 key；空 = 全部可搜索站点（对齐安卓 search.siteKeys）。</summary>
+    public List<string> SearchSiteKeys { get; set; } = new();
 
     /// <summary>启动时顺手检查一次片源可用性</summary>
     public bool CheckSourceOnStartup { get; set; } = true;
