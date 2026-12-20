@@ -238,7 +238,8 @@ impl Player {
             .join(",");
         // 先清空再设置，避免上一条流的请求头残留。
         let _ = self.set_prop("http-header-fields", &header_text);
-        self.run(&["loadfile", url, "replace"])
+        let url = encode_url_spaces(url);
+        self.run(&["loadfile", &url, "replace"])
     }
 
     /// <summary>
@@ -407,5 +408,36 @@ impl Player {
         std::thread::spawn(move || unsafe {
             (api.terminate_destroy)(h as MpvHandle);
         });
+    }
+}
+
+/// 把 URL 里的裸空格编码成 `%20`。
+///
+/// 「夸父原1」的壳流地址文件名带空格（`…/仙逆/166 4K.mp4`）。原样交给 mpv 的 `loadfile`
+/// 时它不会自己补编码：请求根本发不出去（宿主 Art 代理收不到任何请求 → 00:00 黑屏）。
+/// 同一路径下无空格的「夸父原2」（`E167.mp4`）能正常 206 播放。
+/// 中文等非 ASCII 字符 mpv 会自己百分号编码，这里只补它漏掉的空格。
+fn encode_url_spaces(url: &str) -> String {
+    if url.contains(' ') {
+        url.replace(' ', "%20")
+    } else {
+        url.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_url_spaces;
+
+    #[test]
+    fn encodes_spaces_in_url() {
+        assert_eq!(
+            encode_url_spaces("http://127.0.0.1:19602/proxy/play/夸父盘/仙逆/166 4K.mp4"),
+            "http://127.0.0.1:19602/proxy/play/夸父盘/仙逆/166%204K.mp4"
+        );
+        assert_eq!(
+            encode_url_spaces("https://video-play-h-zb.drive.quark.cn/qv/x/media.m3u8?auth_key=1-2"),
+            "https://video-play-h-zb.drive.quark.cn/qv/x/media.m3u8?auth_key=1-2"
+        );
     }
 }

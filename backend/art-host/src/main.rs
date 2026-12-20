@@ -67,7 +67,9 @@ impl Default for Opts {
             accel: "whpx".into(),
             timeout_secs: 300,
             keep: false,
-            verbose: false,
+            verbose: std::env::var("CATCLAW_ART_VERBOSE")
+                .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
             gpu: false,
             no_dns: false,
             bridges: std::env::var("CATCLAW_BRIDGES")
