@@ -23,6 +23,11 @@
                               Visibility="Collapsed" HorizontalAlignment="Center" />
                 <StackPanel x:Name="PlaybackNoticeActions" Orientation="Horizontal" Spacing="10"
                             HorizontalAlignment="Center">
+                    <Button x:Name="CrossSourceButton" Visibility="Collapsed" Style="{StaticResource GhostButtonStyle}"
+                            Height="34" Padding="14,0" CornerRadius="8" Click="CrossSourceSearch_Click"
+                            AutomationProperties.Name="跨源搜索">
+                        <TextBlock Text="跨源搜索" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                    </Button>
                     <Button x:Name="TestSignalButton" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="14,0"
                             CornerRadius="8" Click="TestSignal_Click">
                         <TextBlock Text="播放测试信号" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />

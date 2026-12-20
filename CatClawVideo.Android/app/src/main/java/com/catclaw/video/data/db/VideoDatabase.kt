@@ -61,6 +61,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
             """.trimIndent()
         )
         db.execSQL("CREATE UNIQUE INDEX idx_fav_key ON favorites(source_key, item_id)")
+        createAliasTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -69,6 +70,32 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
             runCatching { db.execSQL("ALTER TABLE play_history ADD COLUMN route_name TEXT") }
             runCatching { db.execSQL("ALTER TABLE play_history ADD COLUMN episode_name TEXT") }
         }
+        if (oldVersion < 3) {
+            createAliasTable(db)
+        }
+    }
+
+    private fun createAliasTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS source_aliases (
+                origin_source_key TEXT NOT NULL,
+                origin_item_id TEXT NOT NULL,
+                target_source_key TEXT NOT NULL,
+                target_item_id TEXT NOT NULL,
+                target_title TEXT NOT NULL DEFAULT '',
+                target_cover TEXT,
+                target_category TEXT,
+                target_year TEXT,
+                target_remarks TEXT,
+                target_site_name TEXT,
+                target_score REAL NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (origin_source_key, origin_item_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_alias_target ON source_aliases(target_source_key, target_item_id)")
     }
 
     // ── 订阅 ────────────────────────────────────────────────────
@@ -82,6 +109,18 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         writableDatabase.insertWithOnConflict(
             "subscriptions", null, cv, SQLiteDatabase.CONFLICT_REPLACE
         )
+    }
+
+    /** 当前保存的订阅名称（重新使用旧订阅时保留用户改过的名字）。 */
+    fun subscriptionName(url: String): String? =
+        readableDatabase.query(
+            "subscriptions", arrayOf("name"), "url = ?", arrayOf(url), null, null, null
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    /** 只改名称，不重置 added_at（列表顺序保持稳定）。 */
+    fun renameSubscription(url: String, name: String): Int {
+        val cv = ContentValues().apply { put("name", name) }
+        return writableDatabase.update("subscriptions", cv, "url = ?", arrayOf(url))
     }
 
     fun listSubscriptions(): List<Pair<String, String>> =
@@ -182,6 +221,8 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         val positionMs: Long,
         val durationMs: Long,
         val updatedAt: Long,
+        val routeName: String? = null,
+        val year: String? = null,
     )
 
     /**
@@ -199,7 +240,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         val out = mutableListOf<HistoryRow>()
         readableDatabase.query(
             "play_history",
-            arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at"),
+            arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at", "route_name"),
             null, null, null, null, "updated_at DESC", keepMax.coerceAtLeast(1).toString()
         ).use { c ->
             while (c.moveToNext()) {
@@ -213,6 +254,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                         positionMs = c.getLong(5),
                         durationMs = c.getLong(6),
                         updatedAt = c.getLong(7),
+                        routeName = c.getString(8),
                     )
                 )
             }
@@ -228,7 +270,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
     /** 打开详情页时恢复续看位置。 */
     fun findHistory(sourceKey: String, itemId: String): HistoryRow? {        readableDatabase.query(
             "play_history",
-            arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at"),
+            arrayOf("source_key", "item_id", "title", "cover", "episode_name", "position_ms", "duration_ms", "updated_at", "route_name"),
             "source_key = ? AND item_id = ?", arrayOf(sourceKey, itemId),
             null, null, null, "1"
         ).use { c ->
@@ -242,6 +284,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                 positionMs = c.getLong(5),
                 durationMs = c.getLong(6),
                 updatedAt = c.getLong(7),
+                routeName = c.getString(8),
             )
         }
     }
@@ -281,6 +324,93 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         writableDatabase.delete("favorites", "source_key = ? AND item_id = ?", arrayOf(sourceKey, itemId))
     }
 
+    // ── 跨源别名 ────────────────────────────────────────────────
+
+    data class SourceAliasRow(
+        val originSourceKey: String,
+        val originItemId: String,
+        val targetSourceKey: String,
+        val targetItemId: String,
+        val targetTitle: String,
+        val targetCover: String?,
+        val targetCategory: String?,
+        val targetYear: String?,
+        val targetRemarks: String?,
+        val targetSiteName: String?,
+        val targetScore: Double,
+        val updatedAt: Long,
+    ) {
+        fun toVodItem(): VodItem = VodItem(
+            id = targetItemId,
+            sourceKey = targetSourceKey,
+            title = targetTitle,
+            cover = targetCover,
+            category = targetCategory,
+            year = targetYear,
+            remarks = targetRemarks,
+            score = targetScore,
+            siteName = targetSiteName,
+        )
+    }
+
+    /** 收藏/历史仍以 origin 为稳定身份；这条记录把当前订阅里验证过的目标源挂在它下面。 */
+    fun saveAlias(originSourceKey: String, originItemId: String, target: VodItem, targetSiteName: String) {
+        val cv = ContentValues().apply {
+            put("origin_source_key", originSourceKey)
+            put("origin_item_id", originItemId)
+            put("target_source_key", target.sourceKey)
+            put("target_item_id", target.id)
+            put("target_title", target.title)
+            put("target_cover", target.cover)
+            put("target_category", target.category)
+            put("target_year", target.year)
+            put("target_remarks", target.remarks)
+            put("target_site_name", targetSiteName)
+            put("target_score", target.score)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            "source_aliases", null, cv, SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun findAlias(originSourceKey: String, originItemId: String): SourceAliasRow? =
+        readableDatabase.query(
+            "source_aliases",
+            arrayOf(
+                "origin_source_key", "origin_item_id", "target_source_key", "target_item_id",
+                "target_title", "target_cover", "target_category", "target_year",
+                "target_remarks", "target_site_name", "target_score", "updated_at",
+            ),
+            "origin_source_key = ? AND origin_item_id = ?",
+            arrayOf(originSourceKey, originItemId),
+            null, null, null, "1",
+        ).use { c ->
+            if (!c.moveToNext()) return null
+            SourceAliasRow(
+                originSourceKey = c.getString(0),
+                originItemId = c.getString(1),
+                targetSourceKey = c.getString(2),
+                targetItemId = c.getString(3),
+                targetTitle = c.getString(4),
+                targetCover = c.getString(5),
+                targetCategory = c.getString(6),
+                targetYear = c.getString(7),
+                targetRemarks = c.getString(8),
+                targetSiteName = c.getString(9),
+                targetScore = c.getDouble(10),
+                updatedAt = c.getLong(11),
+            )
+        }
+
+    fun removeAlias(originSourceKey: String, originItemId: String) {
+        writableDatabase.delete(
+            "source_aliases",
+            "origin_source_key = ? AND origin_item_id = ?",
+            arrayOf(originSourceKey, originItemId),
+        )
+    }
+
     fun isFavorite(sourceKey: String, itemId: String): Boolean {
         readableDatabase.query(
             "favorites", arrayOf("id"), "source_key = ? AND item_id = ?",
@@ -292,7 +422,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         val out = mutableListOf<HistoryRow>()
         readableDatabase.query(
             "favorites",
-            arrayOf("source_key", "item_id", "title", "cover", "remarks", "created_at"),
+            arrayOf("source_key", "item_id", "title", "cover", "remarks", "created_at", "year"),
             null, null, null, null, "created_at DESC"
         ).use { c ->
             while (c.moveToNext()) {
@@ -306,6 +436,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                         positionMs = 0,
                         durationMs = 0,
                         updatedAt = c.getLong(5),
+                        year = c.getString(6),
                     )
                 )
             }
@@ -315,7 +446,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
 
     companion object {
         private const val NAME = "catclaw_video.db"
-        private const val VERSION = 2
+        private const val VERSION = 3
 
         @Volatile
         private var instance: VideoDatabase? = null

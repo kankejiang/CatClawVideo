@@ -64,6 +64,8 @@ public sealed partial class PlayerPage : Page
     private PlayInfoDto? _info;
     private bool _fullScreen;
     private bool _shutdown;
+    /// <summary>返回详情时播放器已原样交接给小窗（不能在退出收尾里 stop/destroy）。</summary>
+    private bool _handedOffToDetail;
     private int _pickerLineIndex;
     private Window? _fullScreenTopWindow;
     private AppWindow? _watchedAppWindow;
@@ -503,6 +505,7 @@ public sealed partial class PlayerPage : Page
             ? message + "\n可以换一个频道，或换一条线路。"
             : message + "\n可以返回详情换一条线路，或播放下面的测试信号确认放映机。";
         PlaybackNoticeActions.Visibility = Visibility.Visible;
+        CrossSourceButton.Visibility = _request.IsLive ? Visibility.Collapsed : Visibility.Visible;
         PlaybackLoadingRing.IsActive = false;
         PlaybackLoadingRing.Visibility = Visibility.Collapsed;
         PlaybackNotice.Visibility = Visibility.Visible;
@@ -523,6 +526,14 @@ public sealed partial class PlayerPage : Page
         UpdatePlaybackUi();
         CurTime.Text = "—";
         DurTime.Text = "—";
+    }
+
+    private void CrossSourceSearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_request.IsLive) return;
+        AppServices.PendingCrossSourceRequest =
+            $"{_request.Film.RealSiteKey}#{_request.Film.RealItemId}";
+        Back_Click(sender, e);
     }
 
     private void StartTimer()
@@ -2892,6 +2903,7 @@ public sealed partial class PlayerPage : Page
         }
         if (!_request.IsLive)
         {
+            PrepareDetailPreviewHandoff();
             NavigateToFilmDetail();
             return;
         }
@@ -2954,6 +2966,31 @@ public sealed partial class PlayerPage : Page
         }
     }
 
+    /// <summary>
+    /// 返回影片详情前，把同一个 mpv 会话与小窗宿主交给 DetailPage。
+    /// 只隐藏宿主窗口等待新页面按新位置重绑，不暂停、不 seek、不重建；暂停/播放状态原样带走。
+    /// </summary>
+    private void PrepareDetailPreviewHandoff()
+    {
+        if (_handedOffToDetail || _request.IsLive || !_real || !_coreReady || _mpv is null ||
+            _info?.Url is not { Length: > 0 })
+        {
+            return;
+        }
+        _handedOffToDetail = true;
+        _mpv.SetVisible(false);
+        AppServices.PendingDetailPreview = new DetailPreviewHandoff
+        {
+            Request = _request,
+            Mpv = _mpv,
+            Info = _info,
+            Paused = !_playing,
+            Eof = !_playing && _duration > 0 && _position >= _duration - 1.0,
+            Position = _position,
+            Duration = _duration,
+        };
+    }
+
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
@@ -2993,7 +3030,17 @@ public sealed partial class PlayerPage : Page
         }
         // 退出时同步落一次历史（卸载后不能再 await，fire-and-forget）
         _ = SaveHistoryAsync(force: true);
-        StopMpv();
+        if (_handedOffToDetail)
+        {
+            // 所有权已经交给 DetailPage 的小窗：父页不能释放 MpvHost 或停全局 mpv。
+            _mpv = null;
+            _coreReady = false;
+            _real = false;
+        }
+        else
+        {
+            StopMpv();
+        }
     }
 
     private void StopMpv()

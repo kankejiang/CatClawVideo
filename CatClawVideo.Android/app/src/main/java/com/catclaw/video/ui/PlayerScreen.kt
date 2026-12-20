@@ -211,6 +211,7 @@ fun PlayerScreen(
     /** 从详情页打开：返回时优先把内置播放器连同解析结果交回详情内嵌预览。 */
     allowReturnToDetail: Boolean = false,
     onBack: () -> Unit,
+    onCrossSource: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1132,6 +1133,9 @@ fun PlayerScreen(
 
     // 锁屏 / 切到后台立即暂停，避免后台继续出声；回来时只恢复「切走前本来在播」的播放器。
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        // 返回详情页时导航栈里的播放页也会收到 ON_STOP：播放器已经原样交回详情预览，
+        // 这里绝不能再 pause。否则正在播的回来变暂停；暂停态本来就在交接里保留。
+        if (handedOffBack) return@LifecycleEventEffect
         // 画中画仍在前台可见，不应按切后台暂停。
         if (inPip || activity?.isInPictureInPictureMode == true) return@LifecycleEventEffect
         val p = player
@@ -1776,6 +1780,18 @@ fun PlayerScreen(
                             shape = RoundedCornerShape(Radius.md),
                         ) {
                             Text("重试", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (onCrossSource != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onCrossSource,
+                                shape = RoundedCornerShape(Radius.md),
+                            ) {
+                                Text(
+                                    "跨源搜索",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
                         }
                         androidx.compose.material3.OutlinedButton(
                             onClick = { exitPlayer() },

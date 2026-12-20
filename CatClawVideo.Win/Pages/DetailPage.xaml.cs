@@ -63,8 +63,11 @@ public sealed partial class DetailPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        var handoff = AppServices.PendingDetailPreview;
+        AppServices.PendingDetailPreview = null;
         ResetPreviewOnNavigate();
-        _film = CatalogStore.Get(e.Parameter is string id ? id : null) ?? new Film
+        var requestedId = e.Parameter is string id ? id : null;
+        _film = CatalogStore.Get(requestedId) ?? new Film
         {
             Id = "",
             Title = "影片不存在",
@@ -74,16 +77,45 @@ public sealed partial class DetailPage : Page
         };
         _episode = _film.CurrentEpisode;
         _lineIndex = 0;
+        var adoptPreview = handoff is not null &&
+                           string.Equals(handoff.Request.Film.Id, _film.Id, StringComparison.Ordinal);
+        if (adoptPreview)
+        {
+            // 全屏里可能换了集/线路：优先用播放页交回的现场，详情页按同一集恢复。
+            if (handoff!.Request.Episode > 0)
+            {
+                _episode = handoff.Request.Episode;
+                _film.CurrentEpisode = _episode;
+            }
+            _lineIndex = Math.Clamp(handoff.Request.LineIndex, 0, Math.Max(0, _film.PlayLines.Count - 1));
+        }
+        else if (handoff is not null)
+        {
+            // 找不到对应影片时不能把 mpv 留在后台。
+            AppServices.StopAllPlayback();
+        }
+        ResetCrossSourceForNavigation(_film);
+        _favoriteSourceId = _film.RealSiteKey ?? "";
+        _favoriteItemId = _film.RealItemId ?? "";
         if (_film.IsReal)
         {
             _detailLoading = true;
             ShowFilm();
+            if (adoptPreview)
+            {
+                AdoptPreviewHandoff(handoff!);
+            }
             _ = LoadRealDetailAsync();
             _ = SyncFavoriteAsync();
+            StartPendingCrossSourceIfNeeded();
         }
         else
         {
             ShowFilm();
+            if (adoptPreview)
+            {
+                AdoptPreviewHandoff(handoff!);
+            }
         }
     }
 
@@ -101,6 +133,10 @@ public sealed partial class DetailPage : Page
         {
             _detailLoading = false;
             ShowFilm();
+        }
+        if (_film.IsReal && _film.PlayLines.Count == 0)
+        {
+            await HandleCrossSourceDetailUnavailableAsync();
         }
     }
 
@@ -146,6 +182,9 @@ public sealed partial class DetailPage : Page
             : "单片";
         DetailPlayText.Text = _film.Episodes > 0 ? $"小窗播放 · 第 {_episode} 集" : "小窗播放";
         var hasLines = _film.PlayLines.Count > 0;
+        DetailRetryButton.Visibility = _film.IsReal && !_detailLoading && !hasLines
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         LineText.Text = _detailLoading && _film.IsReal
             ? "正在读取订阅源线路…"
             : hasLines
@@ -430,12 +469,26 @@ public sealed partial class DetailPage : Page
         }
         // 先按乐观更新点亮，落盘失败再回滚 —— 收藏是「随手点」的操作，
         // 不能让用户等一次 DLL 调用的往返才有反馈。
+        var wasFavorite = _favorite;
+        var removeSourceId = _favoriteSourceId;
+        var removeItemId = _favoriteItemId;
         var optimistic = !_favorite;
         ApplyFavoriteVisual(optimistic);
         try
         {
-            var favorited = await PlaybackStore.ToggleFavoriteAsync(_film);
+            bool favorited;
+            if (wasFavorite && !string.IsNullOrWhiteSpace(removeSourceId) &&
+                !string.IsNullOrWhiteSpace(removeItemId))
+            {
+                await PlaybackStore.RemoveFavoriteAsync(removeSourceId, removeItemId);
+                favorited = false;
+            }
+            else
+            {
+                favorited = await PlaybackStore.ToggleFavoriteAsync(_film);
+            }
             ApplyFavoriteVisual(favorited);
+            await SyncFavoriteAsync();
             App.MainWindow?.ShowStatus(favorited ? "已加入片单" : "已从片单移除");
         }
         catch (Exception ex)
@@ -467,8 +520,22 @@ public sealed partial class DetailPage : Page
         }
         try
         {
-            var favorited = await PlaybackStore.IsFavoriteAsync(
-                _film.RealSiteKey ?? "", _film.RealItemId ?? "");
+            var currentSource = _film.RealSiteKey ?? "";
+            var currentItem = _film.RealItemId ?? "";
+            var favorited = await PlaybackStore.IsFavoriteAsync(currentSource, currentItem);
+            _favoriteSourceId = currentSource;
+            _favoriteItemId = currentItem;
+            if (!favorited)
+            {
+                var alias = CrossSourceAliasStore.FindByTarget(currentSource, currentItem);
+                if (alias is not null &&
+                    await PlaybackStore.IsFavoriteAsync(alias.OriginSourceId, alias.OriginItemId))
+                {
+                    favorited = true;
+                    _favoriteSourceId = alias.OriginSourceId;
+                    _favoriteItemId = alias.OriginItemId;
+                }
+            }
             ApplyFavoriteVisual(favorited);
         }
         catch

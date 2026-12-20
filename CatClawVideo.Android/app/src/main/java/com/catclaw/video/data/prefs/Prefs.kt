@@ -86,6 +86,13 @@ object Prefs {
     fun setShowPreview(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("detail.showPreview", value).apply()
 
+    /** 收藏/历史在当前源失效时，详情加载失败后自动跨当前订阅的可搜站点找回。默认关闭，避免同名误切。 */
+    fun autoCrossSource(context: Context): Boolean =
+        sp(context).getBoolean("detail.autoCrossSource", false)
+
+    fun setAutoCrossSource(context: Context, value: Boolean) =
+        sp(context).edit().putBoolean("detail.autoCrossSource", value).apply()
+
     /**
      * 直播信息叠加（TVBox LIVE_SHOW_TIME / LIVE_SHOW_NET_SPEED / LIVE_SHOW_RESOLUTION）。
      * 新版直播播放页默认展示时钟 / 网速 / 分辨率（仍可在播放设置或全局设置里关闭；

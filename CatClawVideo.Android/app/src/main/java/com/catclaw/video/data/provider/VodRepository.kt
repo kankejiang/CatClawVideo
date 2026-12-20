@@ -121,6 +121,7 @@ class VodRepository(context: Context) {
         keyword: String,
         limitPerSite: Int = 20,
         concurrency: Int = 5,
+        onSiteDone: (suspend (VodSite, List<VodItem>) -> Unit)? = null,
         onPartial: (suspend (List<VodItem>) -> Unit)? = null,
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val kw = keyword.trim()
@@ -140,6 +141,7 @@ class VodRepository(context: Context) {
                             collected.addAll(part)
                             onPartial?.invoke(part)
                         }
+                        onSiteDone?.invoke(site, part)
                         part
                     }
                 }

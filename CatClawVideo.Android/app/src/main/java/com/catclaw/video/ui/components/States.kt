@@ -110,6 +110,9 @@ fun ErrorState(
     modifier: Modifier = Modifier,
     secondaryText: String? = null,
     onSecondary: (() -> Unit)? = null,
+    primaryText: String = "重试",
+    tertiaryText: String? = null,
+    onTertiary: (() -> Unit)? = null,
 ) {
     val colors = CatClaw.colors
     Column(
@@ -151,9 +154,12 @@ fun ErrorState(
         )
         Spacer(Modifier.height(Space.lg))
         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-            PrimaryButton(text = "重试", onClick = onRetry)
+            PrimaryButton(text = primaryText, onClick = onRetry)
             if (secondaryText != null && onSecondary != null) {
                 SecondaryButton(text = secondaryText, onClick = onSecondary)
+            }
+            if (tertiaryText != null && onTertiary != null) {
+                SecondaryButton(text = tertiaryText, onClick = onTertiary)
             }
         }
     }

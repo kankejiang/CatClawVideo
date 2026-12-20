@@ -136,6 +136,7 @@ fun SettingsScreen(
     var softwareDecode by remember { mutableStateOf(Prefs.softwareDecode(context)) }
     var renderTexture by remember { mutableStateOf(Prefs.renderTexture(context)) }
     var showPreview by remember { mutableStateOf(Prefs.showPreview(context)) }
+    var autoCrossSource by remember { mutableStateOf(Prefs.autoCrossSource(context)) }
     var showRenderDialog by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
@@ -380,6 +381,22 @@ fun SettingsScreen(
                             onClick = {
                                 showPreview = !showPreview
                                 Prefs.setShowPreview(context, showPreview)
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.SwapHoriz,
+                            title = "失效自动跨源找回",
+                            desc = "收藏或历史在当前源失效时，自动搜索当前订阅里的同名影片",
+                            right = {
+                                CatClawSwitch(checked = autoCrossSource) {
+                                    autoCrossSource = it
+                                    Prefs.setAutoCrossSource(context, it)
+                                    snackbar.show(if (it) "已开启自动跨源找回" else "已关闭自动跨源找回")
+                                }
+                            },
+                            onClick = {
+                                autoCrossSource = !autoCrossSource
+                                Prefs.setAutoCrossSource(context, autoCrossSource)
                             },
                         )
                         SettingRow(

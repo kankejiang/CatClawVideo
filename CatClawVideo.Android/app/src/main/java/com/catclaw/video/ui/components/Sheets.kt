@@ -63,7 +63,7 @@ import com.catclaw.video.ui.theme.Space
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CatClawSheet(
+internal fun CatClawSheet(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {

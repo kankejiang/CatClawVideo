@@ -564,6 +564,17 @@ class AppContainer(context: Context) {
      */
     @Volatile
     var pendingDetail: com.catclaw.video.data.model.VodItem? = null
+    /** 播放页失败后要求详情页打开跨源搜索：值为 `sourceKey#itemId`，由详情页消费。 */
+    private val _pendingCrossSourceKey = MutableStateFlow<String?>(null)
+    val pendingCrossSourceKey: StateFlow<String?> = _pendingCrossSourceKey.asStateFlow()
+
+    fun requestCrossSourceRecovery(key: String) {
+        _pendingCrossSourceKey.value = key
+    }
+
+    fun clearCrossSourceRecovery() {
+        _pendingCrossSourceKey.value = null
+    }
 
     /** 订阅顶层 `danmaku` 模板（含 {name}/{episode} 占位符）；空 = 该订阅无弹幕。 */
     @Volatile
@@ -691,6 +702,7 @@ class AppContainer(context: Context) {
                         // 先落库并广播：站点分类可能很慢，保存状态不该跟着等
                         val stored = SubscriptionRef.withLine(ref.url, index)
                         val storedName = displayName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+                            ?: db.subscriptionName(stored)?.takeIf { it.isNotBlank() }
                             ?: sites.firstOrNull()?.subscriptionName?.takeIf { it.isNotBlank() }
                             ?: ref.url
                         db.addSubscription(
@@ -777,6 +789,17 @@ class AppContainer(context: Context) {
         _savedSubscriptions.value = withContext(Dispatchers.IO) {
             runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
         }
+    }
+
+    /** 给已保存的订阅改名（不改地址、不重置顺序，也不打断当前播放）。 */
+    suspend fun renameSubscription(url: String, newName: String): Boolean {
+        val clean = newName.trim().take(60)
+        if (clean.isEmpty()) return false
+        val changed = withContext(Dispatchers.IO) {
+            runCatching { db.renameSubscription(url, clean) }.getOrDefault(0)
+        }
+        if (changed > 0) refreshSavedSubscriptions()
+        return changed > 0
     }
 
     /** 从历史里移除一条订阅（不影响当前已加载的站点）。 */

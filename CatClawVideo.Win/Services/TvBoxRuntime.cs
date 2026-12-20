@@ -417,15 +417,20 @@ public static class TvBoxConfigService
     {
         try
         {
-            var host = new Uri(url).Host;
+            var uri = new Uri(url);
+            var host = uri.Host;
             var idn = new IdnMapping();
             var unicode = idn.GetUnicode(host);
-            var parts = unicode.Split('.', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 2 && parts[0].StartsWith("www", StringComparison.OrdinalIgnoreCase))
+            if (unicode.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
             {
-                return parts[1] + " TV";
+                unicode = unicode[4..];
             }
-            return parts.Length > 0 ? parts[0] + " TV" : "TVBox 订阅";
+            if (string.IsNullOrWhiteSpace(unicode))
+            {
+                return "TVBox 订阅";
+            }
+            // 与安卓自动命名一致用完整主机名（不把 www. 以外的子域截成 "new TV"/"10 TV"）。
+            return unicode.Length <= 60 ? unicode : unicode[..60];
         }
         catch
         {
@@ -490,6 +495,36 @@ public static class TvBoxConfigService
         catch
         {
             // 记不住只影响下次启动的回填，不影响本次导入
+        }
+    }
+
+    /// <summary>只修改已导入订阅的显示名；地址、快照、站点数与顺序保持不变。</summary>
+    public static bool RenameImported(string url, string name)
+    {
+        var clean = name.Trim();
+        if (clean.Length == 0)
+        {
+            return false;
+        }
+        if (clean.Length > 60)
+        {
+            clean = clean[..60];
+        }
+        try
+        {
+            var list = LoadImports().ToList();
+            var index = list.FindIndex(x => string.Equals(x.Url, url, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return false;
+            }
+            list[index] = list[index] with { Name = clean };
+            WriteImports(list);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

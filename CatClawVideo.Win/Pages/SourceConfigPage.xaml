@@ -110,11 +110,11 @@
                                 <Border Padding="8,11" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                     <Grid ColumnSpacing="18">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.2*" />
-                                            <ColumnDefinition Width="1.7*" />
+                                            <ColumnDefinition Width="1.9*" />
+                                            <ColumnDefinition Width="1.5*" />
                                             <ColumnDefinition Width="126" />
                                             <ColumnDefinition Width="60" />
-                                            <ColumnDefinition Width="96" />
+                                            <ColumnDefinition Width="136" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="名称" Style="{StaticResource MonoFaintText}" FontSize="9" CharacterSpacing="140" />
                                         <TextBlock Grid.Column="1" Text="地址" Style="{StaticResource MonoFaintText}" FontSize="9" CharacterSpacing="140" />
@@ -133,11 +133,11 @@
                                             <Border Padding="8,17" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                                 <Grid ColumnSpacing="18">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="1.2*" />
-                                                        <ColumnDefinition Width="1.7*" />
+                                                        <ColumnDefinition Width="1.9*" />
+                                                        <ColumnDefinition Width="1.5*" />
                                                         <ColumnDefinition Width="126" />
                                                         <ColumnDefinition Width="60" />
-                                                        <ColumnDefinition Width="96" />
+                                                        <ColumnDefinition Width="136" />
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                                                         <Border Width="30" Height="30" CornerRadius="3" Background="{StaticResource Surface2Brush}"
@@ -188,6 +188,12 @@
                                                                 AutomationProperties.Name="检测片源"
                                                                 CommandParameter="{Binding}" Click="Check_Click" ToolTipService.ToolTip="检测">
                                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE823;" FontSize="15"
+                                                                      Foreground="{StaticResource FaintBrush}" />
+                                                        </Button>
+                                                        <Button Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
+                                                                AutomationProperties.Name="编辑订阅名称"
+                                                                CommandParameter="{Binding}" Click="Rename_Click" ToolTipService.ToolTip="编辑名称">
+                                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE70F;" FontSize="15"
                                                                       Foreground="{StaticResource FaintBrush}" />
                                                         </Button>
                                                         <Button Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
@@ -308,7 +314,9 @@
                     </Grid>
                     <TextBlock Text="名称" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="120" Margin="0,22,0,7" />
                     <TextBox x:Name="SourceNameBox" Style="{StaticResource FormTextBoxStyle}"
-                             PlaceholderText="例如：客厅 NAS" />
+                             PlaceholderText="订阅名称（可选，留空自动命名）" />
+                    <TextBlock Text="可不填；不填时接入后会按订阅地址自动填写。" FontSize="10.5"
+                               Foreground="{StaticResource FaintBrush}" Margin="0,5,0,0" />
                     <TextBlock Text="地址" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="120" Margin="0,14,0,7" />
                     <TextBox x:Name="SourceAddressBox" Style="{StaticResource FormTextBoxStyle}"
                              PlaceholderText="https://… 或本地 JSON 路径" />
@@ -402,6 +410,35 @@
                         <Button Style="{StaticResource GhostButtonStyle}" Height="40" Click="CloseSite_Click" Content="取消" />
                         <Button x:Name="SwitchSiteButton" Style="{StaticResource PrimaryButtonStyle}" Height="40"
                                 Click="SwitchAndLoad_Click" Content="切换并载入" IsEnabled="False" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="RenameModal" Background="#CC080604" Visibility="Collapsed">
+            <Border Width="470" Background="#FF181410" BorderBrush="{StaticResource LineStrongBrush}"
+                    BorderThickness="1" CornerRadius="14" Padding="26,24,26,22"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel>
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="RENAME / 重命名" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="编辑订阅名称" Style="{StaticResource SerifCardTitle}" FontSize="27" Margin="0,6,0,0" />
+                        </StackPanel>
+                        <Button Style="{StaticResource IconButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Width="30" Height="30" Click="CloseRename_Click">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="14"
+                                      Foreground="{StaticResource MutedBrush}" />
+                        </Button>
+                    </Grid>
+                    <TextBlock Text="名称" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="120" Margin="0,20,0,7" />
+                    <TextBox x:Name="RenameBox" Style="{StaticResource FormTextBoxStyle}"
+                             PlaceholderText="输入新的订阅名称" />
+                    <TextBlock x:Name="RenameError" Text="请输入订阅名称" FontSize="11.5"
+                               Foreground="{StaticResource BadBrush}" Visibility="Collapsed" Margin="0,10,0,0" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,22,0,0">
+                        <Button Style="{StaticResource GhostButtonStyle}" Height="40" Click="CloseRename_Click" Content="取消" />
+                        <Button Style="{StaticResource PrimaryButtonStyle}" Height="40" Click="ConfirmRename_Click" Content="保存" />
                     </StackPanel>
                 </StackPanel>
             </Border>

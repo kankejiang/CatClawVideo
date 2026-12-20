@@ -180,6 +180,18 @@
                                                   HorizontalAlignment="Right" Toggled="Resume_Toggled" />
                                 </Grid>
                             </Border>
+                            <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="失效自动跨源找回" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="收藏或历史在当前源失效时，自动搜索当前订阅里的同名影片（仅验证通过才切换）。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AutoCrossToggle" Style="{StaticResource DefaultToggleStyle}"
+                                                  HorizontalAlignment="Right" Toggled="AutoCross_Toggled" />
+                                </Grid>
+                            </Border>
                             <Border Padding="0,13,0,0">
                                 <Grid>
                                     <StackPanel>

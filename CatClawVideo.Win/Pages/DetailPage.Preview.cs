@@ -38,6 +38,8 @@ public sealed partial class DetailPage
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _crossLeaving = true;
+        CancelCrossSourceSearch(closeOverlay: true);
         var handoff = _previewHandedOff;
         _previewHandedOff = false;
         // 交接给全屏时不能 player.destroy：PlayerPage 会 player.create 接管并销毁旧例，避免双杀/黑屏。
@@ -57,6 +59,66 @@ public sealed partial class DetailPage
         _previewEof = false;
         _previewHasError = false;
         ResetPreviewVisual();
+    }
+
+    /// <summary>
+    /// 接管全屏播放页交回的同一条 mpv 会话：只把 MpvHost 重绑到详情小窗区域。
+    /// 不 stop/create/load，因此返回时正在播就继续播，已暂停就保持暂停并停在同一位置。
+    /// </summary>
+    private void AdoptPreviewHandoff(DetailPreviewHandoff handoff)
+    {
+        _previewMpv?.Dispose();
+        _previewMpv = handoff.Mpv;
+        _previewInfo = handoff.Info;
+        var lineIdx = _film.PlayLines.Count > 0
+            ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
+            : 0;
+        var epIdx = Math.Max(0, _episode - 1);
+        if (_film.PlayLines.Count > 0 && lineIdx < _film.PlayLines.Count &&
+            _film.PlayLines[lineIdx].Episodes.Count > 0)
+        {
+            epIdx = Math.Clamp(epIdx, 0, _film.PlayLines[lineIdx].Episodes.Count - 1);
+        }
+        _previewGeneration++;
+        _previewKey = $"{lineIdx}|{epIdx}";
+        _previewActive = true;
+        _previewCoreReady = true;
+        _previewResolving = false;
+        _previewHasError = false;
+        _previewPaused = handoff.Paused;
+        _previewEof = handoff.Eof;
+        _previewPosition = handoff.Position;
+        _previewDuration = handoff.Duration;
+        _previewLastHistory = DateTime.MinValue;
+        _previewTickBusy = false;
+        _detailLoading = false;
+
+        BackdropImage.Visibility = Visibility.Collapsed;
+        PreviewScrim.Visibility = Visibility.Collapsed;
+        PosterChip.Visibility = Visibility.Collapsed;
+        PreviewBigPlay.Visibility = Visibility.Collapsed;
+        PreviewLoading.Visibility = Visibility.Collapsed;
+        PreviewLoadingRing.IsActive = false;
+        PreviewErrorBox.Visibility = Visibility.Collapsed;
+        PreviewVideoHost.Visibility = Visibility.Visible;
+        PreviewSeekSlider.IsEnabled = true;
+        _previewSuppressSeek = true;
+        PreviewSeekSlider.Maximum = Math.Max(1, _previewDuration);
+        PreviewSeekSlider.Value = Math.Clamp(_previewPosition, 0, Math.Max(1, _previewDuration));
+        _previewSuppressSeek = false;
+        PreviewCurTime.Text = FormatPreviewTime(_previewPosition);
+        PreviewDurTime.Text = FormatPreviewTime(_previewDuration);
+        PreviewPlayIcon.Glyph = _previewPaused ? "\uE768" : "\uE769";
+        UpdatePreviewMetaText();
+        try
+        {
+            PageScroll.ChangeView(null, 0, null, disableAnimation: true);
+        }
+        catch
+        {
+        }
+        _previewMpv.Rebind(PreviewVideoHost);
+        StartPreviewTimer();
     }
 
     /// <summary>ShowFilm 收尾：保持正在播放/解析/错误现场，只在空闲时刷新封面元信息。</summary>

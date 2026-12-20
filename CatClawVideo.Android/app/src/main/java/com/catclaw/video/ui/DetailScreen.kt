@@ -91,9 +91,11 @@ import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.prefs.Prefs
+import com.catclaw.video.data.provider.CrossSourceRules
 import com.catclaw.video.data.provider.PlayUrlSniffer
 import com.catclaw.video.data.provider.WebPlaybackResolver
 import com.catclaw.video.ui.components.CatClawScreen
+import com.catclaw.video.ui.components.CatClawChip
 import com.catclaw.video.ui.components.CatClawTopBar
 import com.catclaw.video.ui.components.CoverImage
 import com.catclaw.video.ui.components.EmptyState
@@ -130,6 +132,25 @@ fun DetailScreen(
     item: VodItem,
     onBack: () -> Unit,
     onPlay: (VodItem, VodPlaySource, VodEpisode, Int, Long) -> Unit,
+) {
+    CrossSourceDetailHost(
+        container = container,
+        originalItem = item,
+        onBack = onBack,
+        onPlay = onPlay,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DetailContentScreen(
+    container: AppContainer,
+    item: VodItem,
+    onBack: () -> Unit,
+    onPlay: (VodItem, VodPlaySource, VodEpisode, Int, Long) -> Unit,
+    favoriteItem: VodItem = item,
+    onRecover: (() -> Unit)? = null,
+    onDetailFailed: ((VodItem, String) -> Unit)? = null,
 ) {
     val colors = CatClaw.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -200,6 +221,7 @@ fun DetailScreen(
             container.discardPlayerReturn(item)
             message = "找不到该条目所属的站点，可能是订阅已更换"
             loading = false
+            onDetailFailed?.invoke(item, message.orEmpty())
             return
         }
         val key = "${item.sourceKey}#${item.id}"
@@ -227,13 +249,27 @@ fun DetailScreen(
         resumeEpisodeIndex = -1
         val lastEpisodeName = history?.episodeName
         if (!lastEpisodeName.isNullOrBlank()) {
-            val sourceIdx = loaded.indexOfFirst { src ->
+            val sourceIdx = history.routeName?.let { wanted ->
+                loaded.indexOfFirst { src ->
+                    CrossSourceRules.normalizedTitle(src.name) ==
+                        CrossSourceRules.normalizedTitle(wanted) &&
+                        src.episodes.any { CrossSourceRules.episodeMatch(
+                            CrossSourceRules.normalizedTitle(lastEpisodeName),
+                            it.name,
+                        ) > 0 }
+                }.takeIf { it >= 0 }
+            } ?: loaded.indexOfFirst { src ->
                 src.episodes.any { it.name == lastEpisodeName }
             }
             if (sourceIdx >= 0) {
                 selectedSourceIndex = sourceIdx
                 resumeEpisodeIndex = loaded[sourceIdx].episodes
-                    .indexOfFirst { it.name == lastEpisodeName }
+                    .indexOfFirst {
+                        it.name == lastEpisodeName || CrossSourceRules.episodeMatch(
+                            CrossSourceRules.normalizedTitle(lastEpisodeName),
+                            it.name,
+                        ) > 0
+                    }
             }
         }
         val returnedEpisode = returned?.let {
@@ -254,11 +290,12 @@ fun DetailScreen(
         }
         if (loaded.isEmpty() && message == null) message = "该站点没有返回可播放线路"
         loading = false
+        message?.let { onDetailFailed?.invoke(item, it) }
     }
 
     LaunchedEffect(item.sourceKey, item.id) {
         favorite = withContext(Dispatchers.IO) {
-            runCatching { container.db.isFavorite(item.sourceKey, item.id) }.getOrDefault(false)
+            runCatching { container.db.isFavorite(favoriteItem.sourceKey, favoriteItem.id) }.getOrDefault(false)
         }
         load()
     }
@@ -267,9 +304,9 @@ fun DetailScreen(
         scope.launch {
             withContext(Dispatchers.IO) {
                 if (favorite) {
-                    container.db.removeFavorite(item.sourceKey, item.id)
+                    container.db.removeFavorite(favoriteItem.sourceKey, favoriteItem.id)
                 } else {
-                    container.db.addFavorite(item)
+                    container.db.addFavorite(favoriteItem)
                 }
             }
             favorite = !favorite
@@ -282,6 +319,15 @@ fun DetailScreen(
                 title = item.title,
                 subtitle = item.siteName ?: "DETAIL",
                 onBack = onBack,
+                actions = {
+                    if (onRecover != null) {
+                        CatClawChip(
+                            text = "跨源搜索",
+                            selected = false,
+                            onClick = onRecover,
+                        )
+                    }
+                },
             )
         },
     ) {
@@ -296,17 +342,26 @@ fun DetailScreen(
             message != null -> ErrorState(
                 title = "详情加载失败",
                 message = message.orEmpty(),
-                onRetry = { scope.launch { load() } },
-                secondaryText = "返回",
-                onSecondary = onBack,
+                primaryText = if (onRecover != null) "跨源搜索此片" else "重试",
+                onRetry = {
+                    if (onRecover != null) onRecover() else scope.launch { load() }
+                },
+                secondaryText = if (onRecover != null) "重试" else "返回",
+                onSecondary = {
+                    if (onRecover != null) scope.launch { load() } else onBack()
+                },
+                tertiaryText = if (onRecover != null) "返回" else null,
+                onTertiary = if (onRecover != null) onBack else null,
             )
 
             currentSource == null || episodes.isEmpty() -> EmptyState(
                 icon = Icons.Outlined.Info,
                 title = "没有可播放线路",
-                description = "该站点返回了空剧集，换一个片源或稍后重试",
-                actionText = "重试",
-                onAction = { scope.launch { load() } },
+                description = if (onRecover != null) "该站点返回了空剧集，可跨源搜索同名影片" else "该站点返回了空剧集，换一个片源或稍后重试",
+                actionText = if (onRecover != null) "跨源搜索此片" else "重试",
+                onAction = {
+                    if (onRecover != null) onRecover() else scope.launch { load() }
+                },
             )
 
             else -> {
@@ -348,6 +403,7 @@ fun DetailScreen(
                         autoNextSignal = autoNextSignal,
                         onAutoNextEpisode = { playSelected(it, autoNext = true) },
                         onFullscreen = onFullscreen,
+                        onRecover = onRecover,
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -372,6 +428,7 @@ fun DetailScreen(
                                         wide = wide,
                                         autoNextSignal = autoNextSignal,
                                         onFullscreen = onFullscreen,
+                                        onRecover = onRecover,
                                         onEnded = {
                                             // 自动连播：交给父层判断有没有下一集
                                             if (selectedEpisodeIndex + 1 < episodes.size) {
@@ -495,6 +552,7 @@ private fun DetailLandscape(
     autoNextSignal: Int,
     onAutoNextEpisode: (Int) -> Unit,
     onFullscreen: (Int, Long) -> Unit,
+    onRecover: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -522,6 +580,7 @@ private fun DetailLandscape(
                     wide = false,
                     autoNextSignal = autoNextSignal,
                     onFullscreen = onFullscreen,
+                    onRecover = onRecover,
                     onEnded = {
                         if (selectedEpisodeIndex + 1 < episodes.size) {
                             onAutoNextEpisode(selectedEpisodeIndex + 1)
@@ -884,6 +943,7 @@ private fun DetailPlayer(
     /** 自动连播计数：变化说明本次起播是上一集播完自动切的，控制条保持隐藏。 */
     autoNextSignal: Int,
     onFullscreen: (Int, Long) -> Unit,
+    onRecover: (() -> Unit)? = null,
     /** 当前集播完时的回调（父层决定是否有下一集；是否连播由 Prefs.autoNext 控制）。 */
     onEnded: () -> Unit,
 ) {
@@ -1232,6 +1292,19 @@ private fun DetailPlayer(
                         .clickable { retrySignal++ }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
+                if (onRecover != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "换源搜索",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.brand,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .focusRing(RoundedCornerShape(6.dp), scaleOnFocus = false)
+                            .clickable(onClick = onRecover)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
 
             player == null || !playing -> RoundIconButton(

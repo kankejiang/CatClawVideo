@@ -16,6 +16,12 @@ public static class AppServices
     /// <summary>UI 空壳的播放请求；TVBox 接入后由真实播放地址替换演示媒体。</summary>
     public static PlayerRequest? PendingPlayer { get; set; }
 
+    /// <summary>全屏播放页 → 详情小窗的播放器交接；只由 DetailPage 接管，接管后立即清掉。</summary>
+    public static DetailPreviewHandoff? PendingDetailPreview { get; set; }
+
+    /// <summary>播放页失败后，进入详情页时直接打开跨源找回；值为请求来源 `sourceId#itemId`。</summary>
+    public static string? PendingCrossSourceRequest { get; set; }
+
     /// <summary>
     /// 停止当前唯一的全局 mpv 播放器并释放所有宿主窗口。
     /// 由主窗口在导航到非 PlayerPage（首页/详情/搜索/片源/直播等）时兜底调用：
@@ -23,6 +29,7 @@ public static class AppServices
     /// </summary>
     public static void StopAllPlayback()
     {
+        PendingDetailPreview = null;
         try
         {
             if (_core is not null)

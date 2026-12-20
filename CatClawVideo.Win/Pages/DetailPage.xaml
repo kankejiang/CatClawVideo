@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="{StaticResource BgBrush}">
 
+    <Grid>
     <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled" ViewChanged="PageScroll_ViewChanged">
         <StackPanel Margin="38,0,38,56">
@@ -15,9 +16,28 @@
                         <TextBlock Text="返回" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
                     </StackPanel>
                 </Button>
-                <TextBlock x:Name="DetailCrumb" Text="片库 / —" HorizontalAlignment="Right"
-                           Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="100"
-                           VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="DetailRetryButton" Visibility="Collapsed" Style="{StaticResource GhostButtonStyle}"
+                            Height="32" Padding="10,0" Click="DetailRetry_Click" AutomationProperties.Name="重试加载详情"
+                            ToolTipService.ToolTip="重新加载当前条目的详情线路">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="13"
+                                      Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="重试" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="CrossSourceButton" Style="{StaticResource GhostButtonStyle}" Height="32" Padding="10,0"
+                            Click="CrossSource_Click" AutomationProperties.Name="跨源搜索" ToolTipService.ToolTip="在当前订阅的可搜站点重新找这部片">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE721;" FontSize="13"
+                                      Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="跨源搜索" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="DetailCrumb" Text="片库 / —"
+                               Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="100"
+                               VerticalAlignment="Center" />
+                </StackPanel>
             </Grid>
 
             <!-- 首屏：左小窗播放窗口；右竖排分页选集；影片详情/线路放到底部全宽区域 -->
@@ -442,4 +462,46 @@
             </Border>
         </StackPanel>
     </ScrollViewer>
+    <Grid x:Name="CrossSourceOverlay" Visibility="Collapsed" Background="#D9080604">
+        <Border Width="620" MaxHeight="680" Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" CornerRadius="12"
+                Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Grid RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0">
+                    <StackPanel>
+                        <TextBlock Text="CROSS-SOURCE / 跨源找回" Style="{StaticResource EyebrowText}" />
+                        <TextBlock x:Name="CrossSourceTitle" Text="跨源找回" Style="{StaticResource SerifCardTitle}"
+                                   FontSize="25" Margin="0,5,0,0" />
+                    </StackPanel>
+                    <Button Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Height="32" Padding="10,0" Click="CrossSourceClose_Click" Content="关闭" />
+                </Grid>
+                <StackPanel Grid.Row="1" Spacing="6">
+                    <TextBlock x:Name="CrossSourceStatus" Text="正在搜索当前订阅的可搜站点…"
+                               Style="{StaticResource BodyMutedText}" FontSize="11.5" TextWrapping="Wrap" />
+                    <ProgressBar x:Name="CrossSourceProgress" Height="3" IsIndeterminate="True" Foreground="{StaticResource AccentBrush}" />
+                    <TextBlock x:Name="CrossSourceMessage" Text="" FontSize="11" Foreground="{StaticResource Paper2Brush}"
+                               TextWrapping="Wrap" Visibility="Collapsed" />
+                </StackPanel>
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" MaxHeight="430" MinHeight="150">
+                    <StackPanel x:Name="CrossSourceResults" Spacing="7" />
+                </ScrollViewer>
+                <Grid Grid.Row="3">
+                    <TextBlock Text="选中后会先验证候选详情；只切换验证通过的源，并尽量恢复原线路、集数与进度。"
+                               Style="{StaticResource BodyMutedText}" FontSize="10" TextWrapping="Wrap"
+                               Margin="0,0,112,0" VerticalAlignment="Center" />
+                    <Button x:Name="CrossSourceRetryButton" Style="{StaticResource GhostButtonStyle}"
+                            HorizontalAlignment="Right" Height="32" Padding="10,0" Click="CrossSourceRetry_Click"
+                            Content="重新搜索" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+    </Grid>
 </Page>

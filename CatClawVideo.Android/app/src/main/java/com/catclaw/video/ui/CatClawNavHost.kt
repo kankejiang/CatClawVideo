@@ -260,6 +260,18 @@ fun CatClawNavHost() {
                             container.pendingPlay = null
                             rootNav.popBackStack()
                         },
+                        onCrossSource = {
+                            container.requestCrossSourceRecovery("${pending.item.sourceKey}#${pending.item.id}")
+                            container.pendingPlay = null
+                            if (rootNav.previousBackStackEntry?.destination?.route?.startsWith("${Routes.DETAIL}/") == true) {
+                                rootNav.popBackStack()
+                            } else {
+                                container.pendingDetail = pending.item
+                                rootNav.navigate(Routes.detail(pending.item.sourceKey, pending.item.id)) {
+                                    popUpTo(Routes.PLAYER) { inclusive = true }
+                                }
+                            }
+                        },
                     )
                 }
             }

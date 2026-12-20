@@ -66,9 +66,12 @@ public class TvBoxSubscriptionManager : ISubscriptionManager
             + (contentType.Length > 0 ? $"（{contentType}）" : "");
 
         // 图片响应：饭太硬等防直连源把 base64 配置隐写在图片尾部（JPEG FFD9 之后），
-        // 先尝试提取隐写配置，失败再抛明确异常
+        // 先尝试提取隐写配置，失败再抛明确异常。
+        // 但「王二小放牛娃」这类源会把**明文 JSON 配置**直接挂在 image/jpeg 的 .jpg
+        // 地址上（响应体实际以 `{"spider":...}` 开头）。判断依据必须是真实字节魔数，
+        // 不能只看 Content-Type，否则会把明文配置误送进隐写提取而报「图片中无配置」。
         string text;
-        if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || IsBinary(bytes))
+        if (IsBinary(bytes))
         {
             var steganography = TryExtractConfigFromImage(bytes);
             if (steganography is null)

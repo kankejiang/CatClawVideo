@@ -23,11 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,12 +98,21 @@ fun SourceConfigScreen(
     val error by container.error.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf("") }
+    /** 表单里当前自动填写的名字属于哪条订阅；换地址/换源时清掉，避免把旧名字带给新订阅。 */
+    var autoFilledNameUrl by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var pendingLineUrl by remember { mutableStateOf<String?>(null) }
+    var pendingName by remember { mutableStateOf<String?>(null) }
+    var pendingAutoFillName by remember { mutableStateOf(false) }
     var pendingLines by remember { mutableStateOf<List<TvBoxConfigParser.SubscriptionLine>>(emptyList()) }
     var showLinePicker by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
+    var renameTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
+    var renameBusy by remember { mutableStateOf(false) }
     var showPushDialog by remember { mutableStateOf(false) }
 
     val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
@@ -113,8 +124,13 @@ fun SourceConfigScreen(
     }
     val usableCount = sites.count { it.playable }
 
-    suspend fun doLoad(rawUrl: String, lineIndex: Int) {
-        val result = container.loadSubscription(rawUrl, lineIndex)
+    suspend fun doLoad(
+        rawUrl: String,
+        lineIndex: Int,
+        preferredName: String?,
+        autoFillName: Boolean,
+    ) {
+        val result = container.loadSubscription(rawUrl, lineIndex, displayName = preferredName)
         message = result.fold(
             onSuccess = { list ->
                 "已解析 ${list.size} 个站点（可用 ${list.count { it.playable }} 个）"
@@ -122,12 +138,24 @@ fun SourceConfigScreen(
             onFailure = { it.message ?: "解析失败" },
         )
         if (result.isSuccess) {
-            input = container.activeSubscriptionUrl.value ?: rawUrl
+            val storedUrl = container.activeSubscriptionUrl.value ?: rawUrl
+            input = storedUrl
+            if (autoFillName && preferredName == null) {
+                nameInput = container.savedSubscriptions.value
+                    .firstOrNull { it.url == storedUrl }
+                    ?.name
+                    .orEmpty()
+                autoFilledNameUrl = storedUrl
+            }
         }
     }
 
     /** 先探测多仓：多仓必须让用户选线，单仓直接加载。 */
-    suspend fun startLoad(rawUrl: String) {
+    suspend fun startLoad(
+        rawUrl: String,
+        preferredName: String? = null,
+        autoFillName: Boolean = false,
+    ) {
         message = null
         container.clearError()
         val hasLineMarker = rawUrl.contains("#line=", ignoreCase = true)
@@ -135,9 +163,11 @@ fun SourceConfigScreen(
         if (lines.isNotEmpty() && !hasLineMarker) {
             pendingLineUrl = rawUrl
             pendingLines = lines
+            pendingName = preferredName
+            pendingAutoFillName = autoFillName
             showLinePicker = true
         } else {
-            doLoad(rawUrl, -1)
+            doLoad(rawUrl, -1, preferredName, autoFillName)
         }
     }
 
@@ -152,6 +182,10 @@ fun SourceConfigScreen(
     LaunchedEffect(activeSubscriptionUrl) {
         val active = activeSubscriptionUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (loading) container.loading.first { !it }
+        if (autoFilledNameUrl != null && autoFilledNameUrl != active) {
+            nameInput = ""
+            autoFilledNameUrl = null
+        }
         input = active
     }
 
@@ -189,8 +223,26 @@ fun SourceConfigScreen(
                             )
                             Spacer(Modifier.height(Space.md))
                             CatClawTextField(
+                                value = nameInput,
+                                onValueChange = {
+                                    nameInput = it.take(60)
+                                    autoFilledNameUrl = null
+                                },
+                                placeholder = "订阅名称（可选）",
+                                leadingIcon = Icons.Default.Edit,
+                                enabled = !loading,
+                                helperText = "留空时按订阅地址自动命名",
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                            CatClawTextField(
                                 value = input,
-                                onValueChange = { input = it },
+                                onValueChange = {
+                                    if (autoFilledNameUrl != null && it.trim() != autoFilledNameUrl) {
+                                        nameInput = ""
+                                        autoFilledNameUrl = null
+                                    }
+                                    input = it
+                                },
                                 placeholder = "https://example.com/tvbox.json",
                                 leadingIcon = Icons.Default.Settings,
                                 enabled = !loading,
@@ -202,14 +254,26 @@ fun SourceConfigScreen(
                                     text = "加载订阅",
                                     onClick = {
                                         val url = input.trim()
-                                        if (url.isNotEmpty()) scope.launch { startLoad(url) }
+                                        if (url.isNotEmpty()) {
+                                            scope.launch {
+                                                startLoad(
+                                                    url,
+                                                    preferredName = nameInput.trim().takeIf { it.isNotEmpty() },
+                                                    autoFillName = true,
+                                                )
+                                            }
+                                        }
                                     },
                                     loading = loading,
                                     enabled = input.isNotBlank(),
                                 )
                                 if (input.isNotEmpty()) {
                                     Spacer(Modifier.width(Space.sm))
-                                    GhostButton(text = "清空", onClick = { input = "" })
+                                    GhostButton(text = "清空", onClick = {
+                                        input = ""
+                                        nameInput = ""
+                                        autoFilledNameUrl = null
+                                    })
                                 }
                             }
                             Spacer(Modifier.height(Space.md))
@@ -242,6 +306,11 @@ fun SourceConfigScreen(
                                 row = row,
                                 current = row.url == activeSubscriptionUrl,
                                 onUse = { scope.launch { startLoad(row.url) } },
+                                onEdit = {
+                                    renameTarget = row
+                                    renameInput = row.name
+                                    renameError = null
+                                },
                                 onDelete = { deleteTarget = row },
                             )
                         }
@@ -316,11 +385,81 @@ fun SourceConfigScreen(
                     showLinePicker = false
                     val url = pendingLineUrl
                     pendingLineUrl = null
-                    if (url != null) scope.launch { doLoad(url, index) }
+                    val name = pendingName
+                    val autoFill = pendingAutoFillName
+                    pendingName = null
+                    pendingAutoFillName = false
+                    if (url != null) scope.launch { doLoad(url, index, name, autoFill) }
                 },
                 onDismiss = {
                     showLinePicker = false
                     pendingLineUrl = null
+                    pendingName = null
+                    pendingAutoFillName = false
+                },
+            )
+        }
+
+        renameTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { if (!renameBusy) renameTarget = null },
+                shape = RoundedCornerShape(Radius.lg),
+                containerColor = CatClaw.colors.surface,
+                titleContentColor = CatClaw.colors.textPrimary,
+                textContentColor = CatClaw.colors.textSecondary,
+                title = {
+                    Text(text = "编辑订阅名称", style = MaterialTheme.typography.titleMedium)
+                },
+                text = {
+                    Column {
+                        CatClawTextField(
+                            value = renameInput,
+                            onValueChange = {
+                                renameInput = it.take(60)
+                                renameError = null
+                            },
+                            placeholder = "订阅名称",
+                            leadingIcon = Icons.Default.Edit,
+                            enabled = !renameBusy,
+                            isError = renameError != null,
+                            errorText = renameError,
+                        )
+                    }
+                },
+                confirmButton = {
+                    PrimaryButton(
+                        text = "保存",
+                        onClick = {
+                            val newName = renameInput.trim()
+                            if (newName.isEmpty()) {
+                                renameError = "请输入订阅名称"
+                            } else {
+                                scope.launch {
+                                    renameBusy = true
+                                    val ok = container.renameSubscription(target.url, newName)
+                                    renameBusy = false
+                                    if (ok) {
+                                        if (autoFilledNameUrl == target.url) {
+                                            nameInput = newName.take(60)
+                                        }
+                                        renameTarget = null
+                                        snackbar.show("订阅名称已更新")
+                                    } else {
+                                        renameError = "保存失败，请重试"
+                                    }
+                                }
+                            }
+                        },
+                        enabled = renameInput.isNotBlank() && !renameBusy,
+                        loading = renameBusy,
+                    )
+                },
+                dismissButton = {
+                    GhostButton(
+                        text = "取消",
+                        onClick = { if (!renameBusy) renameTarget = null },
+                        enabled = !renameBusy,
+                    )
                 },
             )
         }
@@ -472,6 +611,7 @@ private fun SavedSubscriptionRow(
     row: VideoDatabase.SubscriptionRow,
     current: Boolean,
     onUse: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val colors = CatClaw.colors
@@ -517,6 +657,14 @@ private fun SavedSubscriptionRow(
             )
         } else {
             CatClawChip(text = "使用", selected = false, onClick = onUse)
+        }
+        IconButton(onClick = onEdit) {
+            Icon(
+                Icons.Default.Edit,
+                contentDescription = "编辑名称",
+                tint = colors.textTertiary,
+                modifier = Modifier.size(17.dp),
+            )
         }
         IconButton(onClick = onDelete) {
             Icon(

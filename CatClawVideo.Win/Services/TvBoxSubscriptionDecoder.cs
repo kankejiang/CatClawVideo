@@ -32,7 +32,10 @@ public static class TvBoxSubscriptionDecoder
         var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
         var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? uri.ToString();
 
-        var text = IsImage(bytes, contentType)
+        // 不能只看 Content-Type：王二小放牛娃等源把**明文 JSON 配置**挂在
+        // image/jpeg 的 .jpg 地址上（302 到 OSS 图片名，但响应体以 `{"spider":...}` 开头）。
+        // 只有真实字节魔数是 JPEG/PNG/BMP 时才走图片尾部隐写，否则按 UTF-8 文本解析。
+        var text = IsImage(bytes)
             ? TryExtractFromImage(bytes) ?? throw new InvalidOperationException(
                 $"订阅返回的是图片/二进制，且图片尾部没有可识别的配置。最终地址：{finalUrl}（{contentType}）")
             : Encoding.UTF8.GetString(bytes);
@@ -64,12 +67,8 @@ public static class TvBoxSubscriptionDecoder
         return builder.Uri;
     }
 
-    private static bool IsImage(byte[] bytes, string contentType)
+    private static bool IsImage(byte[] bytes)
     {
-        if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
         if (bytes.Length < 4)
         {
             return false;

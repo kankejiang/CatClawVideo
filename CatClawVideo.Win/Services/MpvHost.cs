@@ -156,6 +156,30 @@ public sealed class MpvHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// 把同一个 mpv 宿主窗口改绑到新的 XAML 占位区域（全屏播放页 → 详情小窗交接）。
+    /// 只重算 HWND 位置与显隐，不碰 mpv 播放状态，所以返回时正在播/已暂停原样延续。
+    /// </summary>
+    public void Rebind(FrameworkElement area)
+    {
+        if (_area is not null)
+        {
+            _area.LayoutUpdated -= Area_LayoutUpdated;
+            _area.SizeChanged -= Area_SizeChanged;
+        }
+        _area = area;
+        area.LayoutUpdated += Area_LayoutUpdated;
+        area.SizeChanged += Area_SizeChanged;
+        _last = default;
+        if (_hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+        _visible = true;
+        ShowWindow(_hwnd, 5); // SW_SHOW
+        UpdateBounds();
+    }
+
     public void Dispose()
     {
         lock (ActiveGate)

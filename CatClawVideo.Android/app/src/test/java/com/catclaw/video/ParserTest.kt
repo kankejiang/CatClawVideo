@@ -33,6 +33,16 @@ class ParserTest {
     }
 
     @Test
+    fun `json bytes marked as image content type are decoded as text`() {
+        // 王二小放牛娃等源：HTTP 响应头是 image/jpeg、URL 以 .jpg 结尾，
+        // 但真实字节是明文 TVBox JSON。不能按 Content-Type 误送进图片隐写通道。
+        val json = """{"spider":"http://x/spider.jpg;md5;abc","sites":[{"key":"a","name":"A"}]}"""
+        assertEquals(json, SubscriptionDecoder.decodeResponseText(json.toByteArray()))
+        val realJpegWithoutStego = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00, 0x00)
+        assertNull(SubscriptionDecoder.decodeResponseText(realJpegWithoutStego))
+    }
+
+    @Test
     fun `image steganography extracts base64 config after IEND`() {
         // 构造：假 PNG（含 IEND + 4 字节 CRC）+ base64 配置
         val config = """{"sites":[{"key":"a","name":"A","type":1,"api":"http://x"}]}"""

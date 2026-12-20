@@ -50,17 +50,15 @@ object SubscriptionDecoder {
             if (resp.contentType.isNotEmpty()) "（${resp.contentType}）" else ""
 
         // 通道 2：图片隐写
-        val text: String = if (resp.contentType.startsWith("image/", ignoreCase = true) || isBinary(resp.bytes)) {
-            val stego = tryExtractFromImage(resp.bytes)
-                ?: return Result.Fail(
-                    "该订阅地址返回的是图片/二进制内容，且未在图片中找到隐藏配置。$landed\n" +
-                        "请使用明文 TVBox json 或 MacCMS 直连地址。"
-                )
-            stego
-        } else {
-            // 通道 1：明文直读
-            String(resp.bytes, Charsets.UTF_8)
-        }
+        // 注意：不能只看 Content-Type。部分源（王二小放牛娃等）把**明文 JSON 配置**
+        // 直接挂在 image/jpeg 的 .jpg 地址上（302 到 OSS 图片名，但响应体实际是
+        // `{"spider":...}`）。应按真实字节判断：只有魔数确实是 JPEG/PNG/BMP 才走
+        // 图片尾部隐写；否则一律按 UTF-8 文本走明文 JSON / 官方解密通道。
+        val text: String = decodeResponseText(resp.bytes)
+            ?: return Result.Fail(
+                "该订阅地址返回的是图片/二进制内容，且未在图片中找到隐藏配置。$landed\n" +
+                    "请使用明文 TVBox json 或 MacCMS 直连地址。"
+            )
 
         // 不少配置站会在 JSON 前加 `// box.json` 之类的注释头（clun.top 就是），
         // 直接以 `{` 判定会把合法配置误判成密文/网页。
@@ -79,6 +77,18 @@ object SubscriptionDecoder {
         }
         return Result.Ok(cleaned, resp.finalUrl)
     }
+
+    /**
+     * 按**真实字节**决定走图片隐写还是文本通道（Content-Type 不可信）。
+     *
+     * <p>王二小放牛娃等源把明文 TVBox JSON 直接放在 `image/jpeg` 的 `.jpg` 地址上：
+     * 302 目标是 OSS 图片名、响应头也写 image，但第一个字节就是 `{`。此时必须当文本交给
+     * JSON / 官方解密通道；只有 JPEG/PNG/BMP 魔数才尝试图片尾部隐写。</p>
+     *
+     * @return 可继续解析的 UTF-8 文本；真图片里没有配置时返回 null。
+     */
+    internal fun decodeResponseText(bytes: ByteArray): String? =
+        if (isBinary(bytes)) tryExtractFromImage(bytes) else String(bytes, Charsets.UTF_8)
 
     /**
      * 去掉 JSON 里的 `//` 行注释与块注释（斜杠星号起、星号斜杠止）。

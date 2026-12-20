@@ -151,6 +151,7 @@ fun LibraryScreen(
                     sourceKey = row.sourceKey,
                     title = row.title,
                     cover = row.cover,
+                    year = row.year,
                 )
             )
         }

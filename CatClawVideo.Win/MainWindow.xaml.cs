@@ -230,10 +230,12 @@ public sealed partial class MainWindow : Window
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
     {
         var pageType = e.SourcePageType;
-        if (pageType != typeof(PlayerPage))
+        if (pageType != typeof(PlayerPage) && pageType != typeof(DetailPage))
         {
             // 兜底清理：离开播放器/预览页（Home、Detail、搜索、片源、直播等）时停掉全局唯一 mpv 并释放宿主窗口。
             // 之前返回首页后详情预览或播放器页面卸载不彻底时，音频会继续在后台播；这里统一收口，确保任何非播放页都无声。
+            // DetailPage 自己在 OnNavigatedTo/OnNavigatedFrom 管交接与释放：全屏返回时播放器要原样交给小窗，
+            // 不能在这里先 stop/destroy（否则返回必定暂停/黑屏，重新加载会打断播放）。
             AppServices.StopAllPlayback();
         }
         // 首次启动向导：整窗独占，不显示导航栏/标题栏。

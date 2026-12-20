@@ -204,6 +204,9 @@ public sealed class PrefsData
     /// <summary>首帧超时 / 解析失败时自动换下一条线路</summary>
     public bool AutoSwitchLine { get; set; } = true;
 
+    /// <summary>收藏/历史在当前源失效时，自动跨当前订阅的可搜站点找回同名影片。默认关，避免同名误切。</summary>
+    public bool AutoCrossSourceRecover { get; set; }
+
     /// <summary>进入播放时从上次位置续播</summary>
     public bool ResumePlayback { get; set; } = true;
 

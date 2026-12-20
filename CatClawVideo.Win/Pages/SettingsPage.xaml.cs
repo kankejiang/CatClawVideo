@@ -131,6 +131,7 @@ public sealed partial class SettingsPage : Page
         StartupCheckToggle.IsOn = prefs.CheckSourceOnStartup;
         AutoNextToggle.IsOn = prefs.AutoNext;
         AutoSwitchToggle.IsOn = prefs.AutoSwitchLine;
+        AutoCrossToggle.IsOn = prefs.AutoCrossSourceRecover;
         ResumeToggle.IsOn = prefs.ResumePlayback;
         SearchAllToggle.IsOn = prefs.SearchAllByDefault;
         DanmakuToggle.IsOn = prefs.DanmakuEnabled;
@@ -225,6 +226,12 @@ public sealed partial class SettingsPage : Page
     {
         AppPrefs.Current.ResumePlayback = ResumeToggle.IsOn;
         Persist("记忆播放位置");
+    }
+
+    private void AutoCross_Toggled(object sender, RoutedEventArgs e)
+    {
+        AppPrefs.Current.AutoCrossSourceRecover = AutoCrossToggle.IsOn;
+        Persist("失效自动跨源找回");
     }
 
     private void SubtitleSize_Changed(object sender, SelectionChangedEventArgs e)

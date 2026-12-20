@@ -15,6 +15,7 @@ public sealed partial class SourceConfigPage : Page
     private SiteChoice? _selectedSite;
     private bool _siteFiltering;
     private SourceConfigRow? _pendingDelete;
+    private SourceConfigRow? _pendingRename;
     private SourceConfigRow? _activeSourceRow;
     private string _selectedType = "auto";
 
@@ -368,6 +369,7 @@ public sealed partial class SourceConfigPage : Page
         if (name.Length == 0)
         {
             name = TvBoxConfigService.SuggestName(address);
+            SourceNameBox.Text = name;
         }
         var mark = _selectedType switch
         {
@@ -462,6 +464,63 @@ public sealed partial class SourceConfigPage : Page
     }
 
     private static string Short(string message) => message.Length > 28 ? message[..28] + "…" : message;
+
+    private void Rename_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.CommandParameter is not SourceConfigRow row)
+        {
+            return;
+        }
+        _pendingRename = row;
+        RenameBox.Text = row.Name;
+        RenameError.Visibility = Visibility.Collapsed;
+        RenameModal.Visibility = Visibility.Visible;
+        RenameBox.Focus(FocusState.Programmatic);
+        RenameBox.SelectAll();
+    }
+
+    private void CloseRename_Click(object sender, RoutedEventArgs e)
+    {
+        RenameModal.Visibility = Visibility.Collapsed;
+        _pendingRename = null;
+    }
+
+    private void ConfirmRename_Click(object sender, RoutedEventArgs e)
+    {
+        var pending = _pendingRename;
+        if (pending is null)
+        {
+            return;
+        }
+        var name = RenameBox.Text.Trim();
+        if (name.Length == 0)
+        {
+            RenameError.Text = "请输入订阅名称";
+            RenameError.Visibility = Visibility.Visible;
+            return;
+        }
+        if (name.Length > 60)
+        {
+            name = name[..60];
+        }
+        var target = _sources.FirstOrDefault(x =>
+            string.Equals(x.Address, pending.Address, StringComparison.OrdinalIgnoreCase));
+        if (target is null || !TvBoxConfigService.RenameImported(target.Address, name))
+        {
+            RenameError.Text = "保存失败，请重试";
+            RenameError.Visibility = Visibility.Visible;
+            return;
+        }
+        var index = _sources.IndexOf(target);
+        if (index >= 0)
+        {
+            _sources[index] = target.WithStatus(target.StatusLabel, target.IsHealthy, name: name);
+        }
+        _pendingRename = null;
+        RenameModal.Visibility = Visibility.Collapsed;
+        RefreshUi();
+        App.MainWindow?.ShowStatus("订阅名称已更新");
+    }
 
     private void Delete_Click(object sender, RoutedEventArgs e)
     {
@@ -653,11 +712,11 @@ public sealed class SourceConfigRow
 
     public SourceConfigRow WithStatus(string label, bool healthy, bool pending = false,
         int? count = null, string? countUnit = null, bool? canSwitchSite = null, string? cachePath = null,
-        string? kind = null, bool? isActive = null)
+        string? kind = null, bool? isActive = null, string? name = null)
     {
         var copy = new SourceConfigRow
         {
-            Name = Name,
+            Name = name ?? Name,
             Mark = Mark,
             KindText = kind ?? KindText,
             Address = Address,
