@@ -438,15 +438,19 @@ public final class Art {
             if (line == null) return;
             // 收集请求头：壳的流中转要透传 Range（视频拖动靠 206/Content-Range）
             java.util.Map<String, String> reqHeaders = new java.util.HashMap<>();
+            java.util.List<String> rawHeaders = new java.util.ArrayList<>();
             for (String h = rd.readLine(); h != null && h.length() > 0; h = rd.readLine()) {
+                rawHeaders.add(h);
                 int c2 = h.indexOf(':');
                 if (c2 > 0) reqHeaders.put(h.substring(0, c2).trim().toLowerCase(), h.substring(c2 + 1).trim());
             }
             out = c.getOutputStream();
             String path = line.split(" ")[1];
             // 壳的本地流中转（/proxy/play/<盘>/<文件>，guest 内 6678）：路径式路由，壳拿 Cookie
-            // 中转夸克直链。宿主播放器的请求经 ProxyTunnelPort hostfwd 到这，原样透传给壳服务。
-            if (path.startsWith("/proxy/play/")) { streamPassThrough(out, line, path, reqHeaders); return; }
+            // 中转夸克直链。宿主播放器的请求经 ProxyTunnelPort hostfwd 到这，**原样**透传给壳服务
+            // （2026-12-20 起透明转发：不再重建请求头，播放器发什么壳就看到什么 —— 对齐 TVBox
+            //  里 ExoPlayer 直连 6678 的形态）。
+            if (path.startsWith("/proxy/play/")) { streamPassThrough(out, line, path, reqHeaders, rawHeaders); return; }
             java.util.Map<String, String> q = query(line);
             // 非 /proxy 的（探活、壳发来的 /shutdown）给合法应答即可：壳的 adjustPort 就是在找
             // 「能正常应答的服务」，答不对它把端口记成 -1，播放地址就变成 127.0.0.1:-1。
@@ -573,7 +577,7 @@ public final class Art {
      * ② 上次应答过的缓存端口 ③ 都不应答就把 66xx 段所有在听的口并行扫一遍（实测 8 口 0.4s）。</p>
      */
     private static void streamPassThrough(java.io.OutputStream o, String reqLine, String path,
-            java.util.Map<String, String> reqHeaders) {
+            java.util.Map<String, String> reqHeaders, java.util.List<String> rawHeaders) {
         StreamHit hit = null;
         try {
             int gp = GUEST_STREAM_PORT;
@@ -588,9 +592,9 @@ public final class Art {
             }
             String range = reqHeaders.get("range");
 
-            hit = openStream(gp, reqLine, clean, range);
-            if (hit == null && sStreamPort > 0 && sStreamPort != gp) hit = openStream(sStreamPort, reqLine, clean, range);
-            if (hit == null) hit = sweepStreams(reqLine, clean, range, gp);
+            hit = openStream(gp, reqLine, clean, range, null, rawHeaders);
+            if (hit == null && sStreamPort > 0 && sStreamPort != gp) hit = openStream(sStreamPort, reqLine, clean, range, null, rawHeaders);
+            if (hit == null) hit = sweepStreams(reqLine, clean, range, gp, rawHeaders);
             if (hit == null) {
                 writeText(o, 502, "guest 里没有壳流服务应答这个播放路径（gp=" + gp + "，66xx 全段扫描无响应）");
                 System.err.println("[art] 流透传无人应答 " + reqLine + " gp=" + gp);
@@ -634,7 +638,8 @@ public final class Art {
     }
 
     /** 把 66xx 段所有在听的端口并行问一遍「这个播放路径你认不认」，谁先回 HTTP 头用谁。 */
-    private static StreamHit sweepStreams(String reqLine, String clean, String range, int gp) {
+    private static StreamHit sweepStreams(String reqLine, String clean, String range, int gp,
+            java.util.List<String> rawHeaders) {
         final java.util.List<Integer> ports = streamPorts();
         ports.remove(Integer.valueOf(gp));
         ports.remove(Integer.valueOf(sStreamPort));
@@ -646,7 +651,7 @@ public final class Art {
         for (final int port : ports) {
             Thread t = new Thread(new Runnable() {
                 public void run() {
-                    StreamHit h = openStream(port, reqLine, clean, range, opened);
+                    StreamHit h = openStream(port, reqLine, clean, range, opened, rawHeaders);
                     if (h != null) q.offer(h);
                 }
             });
@@ -670,30 +675,41 @@ public final class Art {
         return hit;
     }
 
-    private static StreamHit openStream(int port, String reqLine, String clean, String range) {
-        return openStream(port, reqLine, clean, range, null);
-    }
-
     /** 向一个候选端口发真实播放请求并读响应头；头都不回（0B / 超时 / 非 HTTP）就算它不该这个会话。 */
     private static StreamHit openStream(int port, String reqLine, String clean, String range,
-                                        java.util.List<java.net.Socket> track) {
+                                        java.util.List<java.net.Socket> track,
+                                        java.util.List<String> rawHeaders) {
         java.net.Socket s = null;
         try {
             s = new java.net.Socket();
             s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 1500);
             s.setSoTimeout(STREAM_PROBE_MS);
             if (track != null) track.add(s);
+            // 2026-12-20 透明转发：原样带播放器（mpv）自己的请求头（UA / Accept / …），只重写
+            // Host、Connection，并强制 Accept-Encoding: identity（桥不解压）。以前这里重建请求、
+            // 把 UA 硬写成 Dalvik —— 那是为了绕开壳 handler 的 UA NPE，但请求已不是播放器发的那个；
+            // 现在与 TVBox 里 ExoPlayer 直连 6678 的形态一致。
             StringBuilder rq = new StringBuilder();
-            rq.append(reqLine.startsWith("HEAD") ? "HEAD " : "GET ").append(clean).append(" HTTP/1.1\r\n")
-              .append("Host: 127.0.0.1:").append(port).append("\r\n")
-              // ⚠ User-Agent 不能省：壳的流 handler 会读 UA 做分支，缺它就在
-              //   `String.contains(...)` 上 NPE（实测 13ms 就挂断、一个字节都不回），
-              //   表现成「端口在听但没人应答」。旧实现走 HttpURLConnection 时它自带
-              //   `User-Agent: Java/17`，所以从没暴露过这个依赖。
-              .append("User-Agent: Dalvik/2.1.0 (Linux; U; Android 13; x86_64 Build/TQ2A.230505.002)\r\n")
-              .append("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+            rq.append(reqLine.startsWith("HEAD") ? "HEAD " : "GET ").append(clean).append(" HTTP/1.1\r\n");
+            boolean hasUa = false;
+            if (rawHeaders != null) {
+                for (String h : rawHeaders) {
+                    String lo = h.toLowerCase();
+                    if (lo.startsWith("host:") || lo.startsWith("connection:")
+                            || lo.startsWith("accept-encoding:") || lo.startsWith("range:")) continue;
+                    if (lo.startsWith("user-agent:")) hasUa = true;
+                    rq.append(h).append("\r\n");
+                }
+            }
+            rq.append("Host: 127.0.0.1:").append(port).append("\r\n");
+            if (!hasUa) {
+                // ⚠ UA 不能省：壳的流 handler 会读 UA 做分支，缺它就在 String.contains(...) 上 NPE
+                //   （实测 13ms 就挂断、一个字节都不回），表现成「端口在听但没人应答」。
+                rq.append("User-Agent: Dalvik/2.1.0 (Linux; U; Android 13; x86_64 Build/TQ2A.230505.002)\r\n");
+            }
+            rq.append("Accept-Encoding: identity\r\n");
             if (range != null) rq.append("Range: ").append(range).append("\r\n");
-            rq.append("\r\n");
+            rq.append("Connection: close\r\n\r\n");
             java.io.OutputStream os = s.getOutputStream();
             os.write(rq.toString().getBytes("UTF-8"));
             os.flush();
@@ -839,10 +855,13 @@ public final class Art {
         // jar 源的 loader 挂「桩优先」parent：爬虫代码的 android.* 解析到 ui_stub.dex 桩
         // （≈ JRE 桥语义，Dialog/Toast 桩才能把 UI 事件发出来）；boot 覆盖是已证死路，只能换命名空间。
         ClassLoader sys = stubFirst();
-        // librarySearchPath 同样必须用 ndk 认的形状：DexClassLoader 构造时 ART 据此建
-        // classloader namespace，而 namespace 是否 bridged 决定了壳 so 走不走 ndk。
+        // ⚠ 2026-12-20：librarySearchPath 必须和现网 gb.dex（能正常装壳的那版）一样传 "lib"。
+        // 传 nativeLibDir() 的绝对路径 /data/app/catclaw.guest/lib/arm64 时，ART 建的
+        // classloader namespace 不是 bridged → 壳的 DexNative.<clinit> 里 System.load(arm64 so)
+        // 被 dlopen 拒（EM_AARCH64 instead of EM_X86_64）→ guard 装不上。
+        // 旧 gb.dex 反汇编确认：new DexClassLoader(jarPath, cache, "lib", sys)。
         dalvik.system.DexClassLoader loader =
-                new dalvik.system.DexClassLoader(jarPath, cache, nativeLibDir().getAbsolutePath(), sys);
+                new dalvik.system.DexClassLoader(jarPath, cache, "lib", sys);
         System.err.println("[art] DexClassLoader " + f.getName() + " 就绪"
                 + (sys != Art.class.getClassLoader() ? "（parent=桩优先链）" : ""));
         Class<?> cls = loader.loadClass("com.github.catvod.spider." + className);
@@ -1098,10 +1117,10 @@ public final class Art {
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
             ai.packageName = getPackageName();
             ai.dataDir = files.getAbsolutePath();
-            // ndk 只认 /data/app/<pkg>/lib/arm64 这一个形状（artlaunch 运行时审计实测，
-            // 详见 nativeLibDir() 的完整实测记录）。旧值 /data/catclaw/art/lib 判为
-            // not-bridged → 壳的 arm64 so 走宿主 bionic dlopen → EM_AARCH64。
-            ai.nativeLibraryDir = nativeLibDir().getAbsolutePath();
+            // ⚠ 2026-12-20：回退成现网 gb.dex（能正常装壳那版）的取值：<data>/art/lib。
+            // 改成 /data/app/catclaw.guest/lib/arm64 后，壳的 DexNative.<clinit> System.load(arm64)
+            // 被 dlopen 拒（EM_AARCH64 instead of EM_X86_64）→ guard 装不上（重建 gb.dex 实测）。
+            ai.nativeLibraryDir = lib.getAbsolutePath();
             ai.sourceDir = cache.getAbsolutePath();
             // ABI 面必须补齐（2026-10-01）：插件装载原生库时会读 primaryCpuAbi / secondaryCpuAbi
             // （不设就是 null），加上 Process.is64Bit() 曾恒 false —— 两处一起把它推去挑
@@ -1177,3 +1196,4 @@ public final class Art {
         }
     }
 }
+
