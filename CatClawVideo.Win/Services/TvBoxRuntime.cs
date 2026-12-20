@@ -869,6 +869,12 @@ public sealed class TvBoxRuntime : IDisposable
     /// <summary>启动动画实时显示：当前正在检测/连接什么（WHPX、TCG、ART 桥…）。</summary>
     private volatile string _artStartupStatus = "";
 
+    // 2026-12-20：guest 卡死自愈。实测「原线播放中换片 → detailContent 28s 超时 → 之后所有调用都超时」，
+    // 只能杀 app。这里：ART 调用连续超时 → 先 ping 确认是不是真卡死 → 是就自动重启 ART guest。
+    private int _artTimeoutStreak;
+    private DateTime _lastArtTimeoutAt = DateTime.MinValue;
+    private int _artRecovering;
+
     /// <summary>一条 ART 桥通道（0=主桥，1..=副桥）。每条桥有自己的 stream/pending/写锁。</summary>
     private sealed class BridgeChannel
     {
@@ -1814,6 +1820,91 @@ public sealed class TvBoxRuntime : IDisposable
     }
 
     /// <summary>
+    /// 一次 ART 桥调用超时（2026-12-20 加）。90s 内连续 2 次 → 怀疑 guest 卡死 → 后台确认并重启自愈。
+    /// 实测挂死：原线播放中点相关推荐 → detailContent 28s 无响应 → 之后连点什么都超时（只能杀 app）。
+    /// </summary>
+    private void NoteArtCallTimeout()
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (now - _lastArtTimeoutAt > TimeSpan.FromSeconds(90)) _artTimeoutStreak = 0;
+            _lastArtTimeoutAt = now;
+            _artTimeoutStreak++;
+            LoadLog($"ART 桥调用超时（90s 内第 {_artTimeoutStreak} 次）");
+            if (_artTimeoutStreak >= 2 && Interlocked.CompareExchange(ref _artRecovering, 1, 0) == 0)
+            {
+                _ = Task.Run(RecoverWedgedArtAsync);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>ping 任意一条通道：还能回 pong → guest 活着（只是某个站点慢），不能重启。</summary>
+    private async Task<bool> ProbeArtAliveAsync()
+    {
+        List<BridgeChannel> chs;
+        lock (_channelBindingLock)
+        {
+            chs = _channels.ToList();
+        }
+        foreach (var ch in chs)
+        {
+            if (!ch.Ready) continue;
+            try
+            {
+                var payload = new JsonObject { ["op"] = "ping" };
+                var r = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                if (r.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return false;
+    }
+
+    /// <summary>guest 卡死自愈：确认 ping 不通 → 杀 ART host → EnsureArtAsync 重新起 guest（会清 _loaded/_writtenJars）。</summary>
+    private async Task RecoverWedgedArtAsync()
+    {
+        try
+        {
+            var alive = await ProbeArtAliveAsync().ConfigureAwait(false);
+            if (alive)
+            {
+                LoadLog("ART 桥仍能应答 ping → 不是 guest 卡死（只是某个站点慢），不重启");
+                _artTimeoutStreak = 0;
+                return;
+            }
+            LoadLog("ART 桥连续超时且 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
+            _artReady = false;
+            try
+            {
+                if (_artHost is { HasExited: false }) _artHost.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+            }
+            await EnsureArtAsync().ConfigureAwait(false);
+            _artTimeoutStreak = 0;
+            LoadLog("ART guest 自愈完成（已重启；站点下次调用会重新装载）");
+        }
+        catch (Exception ex)
+        {
+            LoadLog("ART guest 自愈失败: " + ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _artRecovering, 0);
+        }
+    }
+
+    /// <summary>
     /// 启动一次 ART 宿主并等它给出 PORT= 首行。失败（QEMU 提前退出/超时/首行无效）时
     /// 回收本次进程并返回 null，让调用方决定是否切换加速器重试。
     /// </summary>
@@ -2316,6 +2407,7 @@ public sealed class TvBoxRuntime : IDisposable
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
             }
+            if (useArt) NoteArtCallTimeout();
             throw new TimeoutException($"TVBox 桥响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task;
@@ -2353,6 +2445,7 @@ public sealed class TvBoxRuntime : IDisposable
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
             }
+            NoteArtCallTimeout();
             throw new TimeoutException($"通道 ch{channel.Index} 响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task.ConfigureAwait(false);
