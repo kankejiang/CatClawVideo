@@ -1333,7 +1333,7 @@ public sealed class TvBoxRuntime : IDisposable
     /// 壳站点装载到 ART guest：写文件（writefile 白名单 /data/cache/sharedb/）→ load。
     /// guest 里是真 ART，壳的 DexNative 会从 assets 抽 ARM64 so，经 binfmt 就地执行解壳。
     /// </summary>
-    private async Task LoadGuardSiteOnArtAsync(TvBoxSiteConfig site, string jar)
+    private async Task LoadGuardSiteOnArtAsync(TvBoxSiteConfig site, string jar, bool force = false)
     {
         await EnsureArtAsync().ConfigureAwait(false);
 
@@ -1350,7 +1350,7 @@ public sealed class TvBoxRuntime : IDisposable
         await _guardLoadGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await LoadGuardSiteOnArtCoreAsync(site, jar).ConfigureAwait(false);
+            await LoadGuardSiteOnArtCoreAsync(site, jar, force).ConfigureAwait(false);
         }
         finally
         {
@@ -1361,7 +1361,7 @@ public sealed class TvBoxRuntime : IDisposable
     /// <summary>壳站点装载必须串行（见 <see cref="LoadGuardSiteOnArtAsync"/> 的说明）。</summary>
     private readonly SemaphoreSlim _guardLoadGate = new(1, 1);
 
-    private async Task LoadGuardSiteOnArtCoreAsync(TvBoxSiteConfig site, string jar)
+    private async Task LoadGuardSiteOnArtCoreAsync(TvBoxSiteConfig site, string jar, bool force = false)
     {        // ⚠ writefile 与 load 必须落在**同一条**通道：每条桥是独立 guest，
         // /data/cache 不共享。之前 writefile 走默认通道（主桥）、load 走 PickChannel
         // 选中的副桥，副桥里根本没有那个 jar → 写入方与读取方不是同一个 guest，
@@ -1415,7 +1415,7 @@ public sealed class TvBoxRuntime : IDisposable
             LoadLog($"WRITEJAR-SKIP(outer) site={site.Key} {hash}");
         }
 
-        var response = await RequestOnPinnedChannelAsync(new JsonObject
+        var loadReq = new JsonObject
         {
             ["op"] = "load",
             ["site"] = site.Key.ToLowerInvariant(),
@@ -1423,7 +1423,11 @@ public sealed class TvBoxRuntime : IDisposable
             ["ext"] = site.ExtJson,
             ["jars"] = new JsonArray(JsonValue.Create(guestPath)),
             ["rawJar"] = guestPath,
-        }, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true).ConfigureAwait(false);
+        };
+        // force=true：Server.loadFull 会 SPIDERS.remove + SITE_LOCKS.remove → 换新锁/新实例，
+        // 用于从「卡死的调用永久占住站点锁」里自愈（2026-12-20）。
+        if (force) loadReq["force"] = true;
+        var response = await RequestOnPinnedChannelAsync(loadReq, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true).ConfigureAwait(false);
 
         if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
         {
@@ -1820,21 +1824,33 @@ public sealed class TvBoxRuntime : IDisposable
     }
 
     /// <summary>
-    /// 一次 ART 桥调用超时（2026-12-20 加）。90s 内连续 2 次 → 怀疑 guest 卡死 → 后台确认并重启自愈。
-    /// 实测挂死：原线播放中点相关推荐 → detailContent 28s 无响应 → 之后连点什么都超时（只能杀 app）。
+    /// 一次 ART 桥调用超时（2026-12-20 加）。
+    /// 实测挂死：原线播放中点相关推荐 → detailContent 28s 无响应 → 之后所有 玩偶 调用都回
+    /// 「站点 玩偶 上一次调用仍未结束」（那条卡死的调用**永久占着站点锁**）。
+    /// 自愈：超时后 ping 一下 —— 活着 → force 重装载该站点（换新锁/新实例）；ping 不通 → 重启 guest。
     /// </summary>
-    private void NoteArtCallTimeout()
+    private void NoteArtCallTimeout(JsonObject? payload, TimeSpan timeout)
     {
         try
         {
+            // 短超时（搜索 12s 之类）是「站点慢」的常态，不触发自愈
+            if (timeout < TimeSpan.FromSeconds(20)) return;
+            string site = "";
+            try
+            {
+                if (payload is not null && payload.TryGetPropertyValue("site", out var sv)) site = sv?.GetValue<string>() ?? "";
+            }
+            catch
+            {
+            }
             var now = DateTime.UtcNow;
             if (now - _lastArtTimeoutAt > TimeSpan.FromSeconds(90)) _artTimeoutStreak = 0;
             _lastArtTimeoutAt = now;
             _artTimeoutStreak++;
-            LoadLog($"ART 桥调用超时（90s 内第 {_artTimeoutStreak} 次）");
-            if (_artTimeoutStreak >= 2 && Interlocked.CompareExchange(ref _artRecovering, 1, 0) == 0)
+            LoadLog($"ART 桥调用超时（90s 内第 {_artTimeoutStreak} 次，site={site}，{timeout.TotalSeconds:0}s）→ 触发自愈");
+            if (Interlocked.CompareExchange(ref _artRecovering, 1, 0) == 0)
             {
-                _ = Task.Run(RecoverWedgedArtAsync);
+                _ = Task.Run(() => RecoverAfterTimeoutAsync(site));
             }
         }
         catch
@@ -1869,19 +1885,27 @@ public sealed class TvBoxRuntime : IDisposable
         return false;
     }
 
-    /// <summary>guest 卡死自愈：确认 ping 不通 → 杀 ART host → EnsureArtAsync 重新起 guest（会清 _loaded/_writtenJars）。</summary>
-    private async Task RecoverWedgedArtAsync()
+    /// <summary>超时后的自愈分诊：guest 活着 → force 重装载该站点（换锁）；ping 不通 → 重启 guest。</summary>
+    private async Task RecoverAfterTimeoutAsync(string site)
     {
         try
         {
             var alive = await ProbeArtAliveAsync().ConfigureAwait(false);
             if (alive)
             {
-                LoadLog("ART 桥仍能应答 ping → 不是 guest 卡死（只是某个站点慢），不重启");
+                if (!string.IsNullOrEmpty(site))
+                {
+                    LoadLog($"ART 桥仍能应答 ping（guest 活着）→ 判定 site={site} 的卡死调用占住了站点锁 → force 重装载该站点");
+                    await ForceReloadSiteAsync(site).ConfigureAwait(false);
+                }
+                else
+                {
+                    LoadLog("ART 桥仍能应答 ping → 不是 guest 卡死（只是某个调用慢），不重启");
+                }
                 _artTimeoutStreak = 0;
                 return;
             }
-            LoadLog("ART 桥连续超时且 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
+            LoadLog("ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
             _artReady = false;
             try
             {
@@ -1896,11 +1920,55 @@ public sealed class TvBoxRuntime : IDisposable
         }
         catch (Exception ex)
         {
-            LoadLog("ART guest 自愈失败: " + ex.Message);
+            LoadLog("ART 自愈失败: " + ex.Message);
         }
         finally
         {
             Interlocked.Exchange(ref _artRecovering, 0);
+        }
+    }
+
+    /// <summary>
+    /// 2026-12-20：某站点的一条调用卡死（超时）会永久占住该站点的 ReentrantLock → 之后所有调用
+    /// 都回「站点 玩偶 上一次调用仍未结束」。用 guest 的 load(force=true) 换掉 SPIDERS + SITE_LOCKS
+    /// （Server.loadFull 里的 force 分支：SITE_LOCKS.remove → 新锁），新调用用新锁 → 站点当场复活
+    /// （那条卡死的旧线程只握旧对象，不再挡路）。
+    /// </summary>
+    private async Task ForceReloadSiteAsync(string siteKey)
+    {
+        try
+        {
+            var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+            var site = config.Sites.FirstOrDefault(s =>
+                string.Equals(s.Key, siteKey, StringComparison.OrdinalIgnoreCase));
+            if (site == null)
+            {
+                LoadLog($"force 重装载：配置里找不到站点 {siteKey}");
+                return;
+            }
+            var jarSpec = site.Jar;
+            if (string.IsNullOrWhiteSpace(jarSpec)) jarSpec = TvBoxConfigService.CurrentSpider;
+            if (string.IsNullOrWhiteSpace(jarSpec))
+            {
+                LoadLog($"force 重装载：{siteKey} 没有 jar 规格，跳过");
+                return;
+            }
+            var jar = await TvBoxJarCache.PrepareAsync(jarSpec).ConfigureAwait(false);
+            if (TvBoxJarCache.LooksLikeNativeGuard(jar))
+            {
+                var rawJar = TvBoxJarCache.RawPathOf(jarSpec) ?? jar;
+                if (TvBoxJarCache.HasDex(rawJar))
+                {
+                    await LoadGuardSiteOnArtAsync(site, rawJar, force: true).ConfigureAwait(false);
+                    LoadLog($"force 重装载完成 site={siteKey}（已换新锁/新实例）");
+                    return;
+                }
+            }
+            LoadLog($"force 重装载：{siteKey} 不是可 force 的 ART 壳站点，跳过");
+        }
+        catch (Exception ex)
+        {
+            LoadLog("force 重装载失败: " + ex.Message);
         }
     }
 
@@ -2407,7 +2475,7 @@ public sealed class TvBoxRuntime : IDisposable
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
             }
-            if (useArt) NoteArtCallTimeout();
+            if (useArt) NoteArtCallTimeout(payload, timeout);
             throw new TimeoutException($"TVBox 桥响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task;
@@ -2445,7 +2513,7 @@ public sealed class TvBoxRuntime : IDisposable
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
             }
-            NoteArtCallTimeout();
+            NoteArtCallTimeout(payload, timeout);
             throw new TimeoutException($"通道 ch{channel.Index} 响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task.ConfigureAwait(false);
