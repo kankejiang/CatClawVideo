@@ -188,9 +188,9 @@ public sealed partial class HomePage : Page
             HomeRetryButton.Visibility = Visibility.Collapsed;
             ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
-            // 片库就绪后在后台预热可搜索站点：加固壳装载要串行 ~1.1s/站（12 站 ≈ 14s），
-            // 提前做掉，用户第一次搜索时就不用再等这段（实测 33s → 5s）。
-            _ = RealCatalogService.WarmSearchSitesAsync();
+            // ⚠ 不在启动时预热全站：29 站串行 load ≈ 5 分钟，期间 guest 被占满 ——
+            //   playerContent 11~21s、壳流中转（19602）卡死/拒连 → 点什么都是 00:00 黑屏
+            //   （2026-12-20 实测）。预热只在「打开检索页」时做（SearchPage），并会在开始播放时被 CancelWarm 取消。
         }
         catch (Exception ex)
         {

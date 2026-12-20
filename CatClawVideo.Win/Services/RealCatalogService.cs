@@ -320,6 +320,8 @@ public static class RealCatalogService
 
     public static async Task<PlayInfoDto> ResolvePlayAsync(Film film, int lineIndex, int episodeIndex)
     {
+        // 用户开始播放：立刻停掉后台全站预热，别让 29 站 load 把 guest 占满（播放会被拖成黑屏）。
+        CancelWarm();
         if (!film.IsReal)
         {
             return new PlayInfoDto { Title = film.Title, Note = "演示片源没有真实播放地址" };
@@ -521,10 +523,38 @@ public static class RealCatalogService
     /// 后台预热「本次搜索会用到的那批站」（站点选择规则与 SearchAllAsync 一致）。
     /// 由首页加载完成 / 打开检索页时调用；只 load，不发搜索词。见 TvBoxRuntime.WarmSearchSitesAsync。
     /// </summary>
+    private static CancellationTokenSource? _warmCts;
+    private static readonly object WarmGate = new();
+
+    /// <summary>
+    /// 开始播放时调用：停掉后台「预热全站」。29 站串行 load 会把 guest 占满
+    /// （实测预热期间点播放：playerContent 21s、壳流中转卡住/502）→ 播放被拖成 00:00 黑屏。
+    /// </summary>
+    public static void CancelWarm()
+    {
+        lock (WarmGate)
+        {
+            try
+            {
+                _warmCts?.Cancel();
+            }
+            catch
+            {
+            }
+        }
+    }
+
     public static async Task WarmSearchSitesAsync(CancellationToken cancellationToken = default)
     {
         try
         {
+            CancellationTokenSource cts;
+            lock (WarmGate)
+            {
+                cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                _warmCts = cts;
+            }
+            var token = cts.Token;
             var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
             var targets = config.Sites
                 .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3 && s.Searchable)
@@ -540,7 +570,7 @@ public static class RealCatalogService
                 }
             }
             await TvBoxRuntime.Instance
-                .WarmSearchSitesAsync(targets, AppPrefs.Current.SearchMaxSites, cancellationToken)
+                .WarmSearchSitesAsync(targets, AppPrefs.Current.SearchMaxSites, token)
                 .ConfigureAwait(false);
         }
         catch
