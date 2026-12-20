@@ -91,10 +91,12 @@ import com.catclaw.video.ui.components.CatClawConfirmDialog
 import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.CatClawTopBar
 import com.catclaw.video.ui.components.DanmakuSettingsDialog
+import com.catclaw.video.ui.components.AppUpdateDialog
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.PrimaryButton
 import com.catclaw.video.ui.components.PushDialog
 import com.catclaw.video.ui.components.focusRing
+import com.catclaw.video.ui.components.rememberAppUpdateCenter
 import com.catclaw.video.ui.theme.AccentPresets
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
@@ -125,6 +127,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
+    val appUpdate = rememberAppUpdateCenter()
     val sites by container.sites.collectAsStateWithLifecycle()
 
     var autoSwitch by remember { mutableStateOf(Prefs.autoSwitch(context)) }
@@ -660,9 +663,9 @@ fun SettingsScreen(
                         SettingRow(
                             icon = Icons.Default.Replay,
                             title = "检查更新",
-                            desc = "当前已是最新版本",
-                            right = { SettingValue("v${BuildConfig.VERSION_NAME}") },
-                            onClick = { snackbar.show("当前已是最新版本 v${BuildConfig.VERSION_NAME}") },
+                            desc = appUpdate.rowDescription,
+                            right = { SettingValue(appUpdate.rowValue) },
+                            onClick = { appUpdate.onRowClick() },
                         )
                         SettingRow(
                             icon = Icons.Default.Info,
@@ -720,6 +723,8 @@ fun SettingsScreen(
             },
         )
     }
+
+    AppUpdateDialog(appUpdate)
 
     if (showPushDialog) {
         PushDialog(container = container, onDismiss = { showPushDialog = false })

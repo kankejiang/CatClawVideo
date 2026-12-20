@@ -220,6 +220,7 @@ internal fun LivePreviewVideo(preview: LiveStagePreview, modifier: Modifier = Mo
             factory = { ctx ->
                 (LayoutInflater.from(ctx).inflate(R.layout.view_player_texture, null, false) as PlayerView).apply {
                     useController = false
+                    keepScreenOn = true
                     player = preview.player
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     isFocusable = false

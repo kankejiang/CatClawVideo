@@ -3,6 +3,7 @@ package com.catclaw.video
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +30,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 播放器应用：应用窗口处于前台/可见期间常亮，不跟随系统休眠超时息屏。
+        // 详情内嵌预览、首次解析缓冲、暂停查看画面都算在内；窗口不可见时该标记不生效，系统照常息屏。
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         // 恢复上次选择的主题色（设置页可改）
         ThemeState.init(this)

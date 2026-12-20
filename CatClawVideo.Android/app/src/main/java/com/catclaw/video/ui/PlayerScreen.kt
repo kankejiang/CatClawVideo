@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SubtitlesOff
@@ -119,6 +121,7 @@ import com.catclaw.video.MainActivity
 import com.catclaw.video.R
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.app.MediaInfo
+import com.catclaw.video.app.PlayerHandoff
 import com.catclaw.video.data.danmaku.DanmakuApi
 import com.catclaw.video.data.danmaku.DanmakuSource
 import com.catclaw.video.data.device.DeviceProfile
@@ -129,6 +132,7 @@ import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.data.player.AudioTrackMemory
+import com.catclaw.video.data.player.PlaybackRules
 import com.catclaw.video.data.player.SubtitleDelay
 import com.catclaw.video.data.player.ThirdPartyPlayer
 import com.catclaw.video.data.prefs.Prefs
@@ -204,6 +208,8 @@ fun PlayerScreen(
     initialPositionMs: Long = 0L,
     /** 手机推送的直链：非空时跳过站点解析，直接起播。 */
     directUrl: String? = null,
+    /** 从详情页打开：返回时优先把内置播放器连同解析结果交回详情内嵌预览。 */
+    allowReturnToDetail: Boolean = false,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -375,6 +381,14 @@ fun PlayerScreen(
     var lastTapAt by remember { mutableLongStateOf(0L) }
     var lastTapX by remember { mutableFloatStateOf(0f) }
     var pendingTapJob by remember { mutableStateOf<Job?>(null) }
+    /** 切后台前本来在播（含缓冲）才置 true；回到前台消费一次，主动暂停不恢复。 */
+    var resumeOnReturn by remember { mutableStateOf(false) }
+    /** 防止连续按返回触发两次退出 / 两次交接。 */
+    var exitStarted by remember { mutableStateOf(false) }
+    /** 播放器已交给返回后的详情预览：销毁时不能 release，否则预览画面会立刻中断。 */
+    var handedOffBack by remember { mutableStateOf(false) }
+    /** 当前挂在 player 上的监听器：交接 / 重建前摘掉，避免旧页面继续收播放回调。 */
+    var activePlayerListener by remember { mutableStateOf<Player.Listener?>(null) }
 
     // 遥控器 / 键盘：焦点落在播放器根节点时，方向键直接控制播放
     val rootFocus = remember { FocusRequester() }
@@ -575,6 +589,9 @@ fun PlayerScreen(
     val currentSource = sourceList.getOrNull(sourceIndex)
     val episode: VodEpisode? = currentSource?.episodes?.getOrNull(episodeIndex)
         ?: currentSource?.episodes?.firstOrNull()
+    val episodeCount = currentSource?.episodes?.size ?: 0
+    val previousEpisodeIndex = PlaybackRules.stepEpisode(episodeIndex, episodeCount, -1)
+    val nextEpisodeIndex = PlaybackRules.stepEpisode(episodeIndex, episodeCount, 1)
 
     // 远程控制页 /media：把当前播放状态同步给容器
     LaunchedEffect(
@@ -663,6 +680,66 @@ fun PlayerScreen(
         }
     }
 
+    /** 手动上一集 / 下一集：先落旧集进度，再换同线路相邻集；到边界时按钮已禁用。 */
+    fun switchEpisode(delta: Int) {
+        val episodes = sourceList.getOrNull(sourceIndex)?.episodes.orEmpty()
+        val target = PlaybackRules.stepEpisode(episodeIndex, episodes.size, delta) ?: return
+        saveProgress()
+        pendingSeekMs = 0L
+        episodeIndex = target
+        showControls()
+        val targetName = episodes.getOrNull(target)?.name?.trim().orEmpty()
+        hudText = buildString {
+            append(if (delta < 0) "上一集" else "下一集")
+            if (targetName.isNotEmpty()) append(" · ").append(targetName)
+        }
+    }
+
+    /**
+     * 退出全屏：若是在详情页打开、预览已开启且内置播放器正持有可延续的画面
+     * （播放/暂停/缓冲中，未结束未出错），就把同一个 ExoPlayer + 解析结果原样交回；
+     * 详情内嵌预览直接接管，不再解析、不再 seek、不再重建。其余情况按原逻辑释放退出。
+     */
+    fun exitPlayer() {
+        if (exitStarted) return
+        exitStarted = true
+        val p = player
+        val req = playRequest
+        val handBack = p != null &&
+            req != null &&
+            PlaybackRules.shouldHandBackPlayer(
+                allowReturnToDetail = allowReturnToDetail,
+                previewEnabled = Prefs.showPreview(context),
+                internalPlayer = playerType == ThirdPartyPlayer.INTERNAL,
+                resolving = resolving,
+                error = error,
+                playbackState = p.playbackState,
+            )
+        if (handBack) {
+            saveProgress()
+            val position = p.currentPosition.coerceAtLeast(0L)
+            // 一个 ExoPlayer 只有一块 Surface：先解绑旧 PlayerView，交回后由详情预览重新接上。
+            playerView?.player = null
+            activePlayerListener?.let { listener -> runCatching { p.removeListener(listener) } }
+            activePlayerListener = null
+            container.offerPlayerReturn(
+                PlayerHandoff(
+                    player = p,
+                    request = req,
+                    sourceKey = item.sourceKey,
+                    itemId = item.id,
+                    sourceIndex = sourceIndex,
+                    episodeIndex = episodeIndex,
+                    positionMs = position,
+                    playing = p.playWhenReady,
+                    resizeMode = ResizeModes[resizeIndex],
+                )
+            )
+            handedOffBack = true
+        }
+        onBack()
+    }
+
     /**
      * 切换播放器（TVBox 播放器按钮）：内置 Exo 与 MX / Reex / Kodi / VLC 之间切换。
      * 外部播放器由 [ThirdPartyPlayer] 拉起，切换时先保存进度并释放内置播放器。
@@ -737,9 +814,9 @@ fun PlayerScreen(
         if (!controlsVisible) runCatching { rootFocus.requestFocus() }
     }
 
-    // 遥控器返回：控制层开着时先收起，再按一次才退出播放页
-    BackHandler(enabled = controlsVisible && !inPip) {
-        controlsVisible = false
+    // 遥控器返回：控制层开着时先收起；再按一次退出，并优先把当前播放器交回详情预览。
+    BackHandler(enabled = !inPip) {
+        if (controlsVisible) controlsVisible = false else exitPlayer()
     }
 
     fun nextUntried(from: Int): Int? =
@@ -860,6 +937,10 @@ fun PlayerScreen(
     // 建/重建 player（换集、换线、换外挂字幕、换播放器、换解码方式都会走这里）
     LaunchedEffect(playRequest, externalSubtitleUri, playerType, softwareDecode) {
         val req = playRequest ?: return@LaunchedEffect
+        player?.let { old ->
+            activePlayerListener?.let { listener -> runCatching { old.removeListener(listener) } }
+        }
+        activePlayerListener = null
         // 详情页交接过来的播放器：只在这里消费一次
         var adopted = adoptedPlayer
         val adoptedWantPlay = adoptedPlayWhenReady
@@ -933,7 +1014,7 @@ fun PlayerScreen(
         // 音轨记忆只恢复一次；换集 / 换线由新的 LaunchedEffect 重新开始
         var audioRestored = false
 
-        p.addListener(object : Player.Listener {
+        val playerListener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
             }
@@ -995,7 +1076,9 @@ fun PlayerScreen(
                     }
                 }
             }
-        })
+        }
+        p.addListener(playerListener)
+        activePlayerListener = playerListener
 
         if (adopted != null) {
             // 接管来的播放器已经在跑，监听器首帧未必派发全部状态：
@@ -1036,14 +1119,36 @@ fun PlayerScreen(
             // 还没被接管就退出了（首帧前返回）：必须放掉，否则播放器留在后台继续出声
             adoptedPlayer?.release()
             adoptedPlayer = null
-            player?.release()
+            if (!handedOffBack) {
+                activePlayerListener?.let { listener ->
+                    player?.let { old -> runCatching { old.removeListener(listener) } }
+                }
+                player?.release()
+            }
+            activePlayerListener = null
             player = null
         }
     }
 
-    // 锁屏 / 切到后台立即暂停，避免锁屏后继续出声
+    // 锁屏 / 切到后台立即暂停，避免后台继续出声；回来时只恢复「切走前本来在播」的播放器。
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        player?.pause()
+        // 画中画仍在前台可见，不应按切后台暂停。
+        if (inPip || activity?.isInPictureInPictureMode == true) return@LifecycleEventEffect
+        val p = player
+        resumeOnReturn = p != null &&
+            PlaybackRules.shouldResumeOnReturn(p.playWhenReady, p.playbackState)
+        p?.pause()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        val shouldResume = resumeOnReturn
+        resumeOnReturn = false
+        if (!shouldResume) return@LifecycleEventEffect
+        val p = player ?: return@LifecycleEventEffect
+        if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
+            return@LifecycleEventEffect
+        }
+        p.play()
+        hudText = "已恢复播放"
     }
 
     Box(
@@ -1325,7 +1430,7 @@ fun PlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = { exitPlayer() },
                         modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
                     ) {
                         Icon(
@@ -1521,6 +1626,20 @@ fun PlayerScreen(
                             tint = Color.White,
                         )
                     }
+                    if (episodeCount > 1) {
+                        ControlChip(
+                            icon = Icons.Default.SkipPrevious,
+                            text = "上一集",
+                            enabled = previousEpisodeIndex != null,
+                            onClick = { switchEpisode(-1) },
+                        )
+                        ControlChip(
+                            icon = Icons.Default.SkipNext,
+                            text = "下一集",
+                            enabled = nextEpisodeIndex != null,
+                            onClick = { switchEpisode(1) },
+                        )
+                    }
                     ControlChip(
                         icon = Icons.Default.Speed,
                         text = formatSpeed(playbackSpeed),
@@ -1659,7 +1778,7 @@ fun PlayerScreen(
                             Text("重试", style = MaterialTheme.typography.labelLarge)
                         }
                         androidx.compose.material3.OutlinedButton(
-                            onClick = onBack,
+                            onClick = { exitPlayer() },
                             shape = RoundedCornerShape(Radius.md),
                         ) {
                             Text(
@@ -2141,34 +2260,41 @@ private fun ControlChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     text: String,
     highlighted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val contentAlpha = if (enabled) 1f else 0.32f
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(Radius.pill))
             .background(Color.Black.copy(alpha = 0.42f))
             .border(
                 1.dp,
-                if (highlighted) CatClaw.colors.brand.copy(alpha = 0.8f)
+                if (highlighted && enabled) CatClaw.colors.brand.copy(alpha = 0.8f)
                 else Color.White.copy(alpha = 0.18f),
                 RoundedCornerShape(Radius.pill),
             )
-            .focusRing(RoundedCornerShape(Radius.pill))
-            .clickable(onClick = onClick)
+            .then(
+                if (enabled) {
+                    Modifier.focusRing(RoundedCornerShape(Radius.pill)).clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             icon,
             contentDescription = null,
-            tint = if (highlighted) CatClaw.colors.brand else Color.White,
+            tint = if (highlighted && enabled) CatClaw.colors.brand else Color.White.copy(alpha = contentAlpha),
             modifier = Modifier.size(14.dp),
         )
         Spacer(Modifier.width(5.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
+            color = Color.White.copy(alpha = contentAlpha),
         )
     }
 }

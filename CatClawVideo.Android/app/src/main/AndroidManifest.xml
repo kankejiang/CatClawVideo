@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 检查更新：下载完 APK 后交给系统安装器覆盖安装（系统仍会校验签名并由用户确认） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 本地视频：媒体库扫描（Android 13+ 用 READ_MEDIA_VIDEO，旧版本用读存储） -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />

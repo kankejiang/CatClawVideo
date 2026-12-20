@@ -216,6 +216,7 @@ fun CatClawNavHost() {
                             source = source,
                             episodeIndex = episodeIndex,
                             startPositionMs = startPositionMs,
+                            fromDetail = true,
                         )
                         rootNav.navigate(Routes.player(episodeIndex))
                     },
@@ -254,6 +255,7 @@ fun CatClawNavHost() {
                         initialEpisodeIndex = pending.episodeIndex,
                         initialPositionMs = pending.startPositionMs,
                         directUrl = pending.directUrl,
+                        allowReturnToDetail = pending.fromDetail,
                         onBack = {
                             container.pendingPlay = null
                             rootNav.popBackStack()
@@ -446,6 +448,8 @@ data class PendingPlay(
     val startPositionMs: Long = 0L,
     /** 手机推送的直链：非空时跳过站点解析直接起播。 */
     val directUrl: String? = null,
+    /** 从详情页发起：全屏按返回时要优先把当前播放器交还详情内嵌预览。 */
+    val fromDetail: Boolean = false,
 )
 
 /** 直播播放参数。 */

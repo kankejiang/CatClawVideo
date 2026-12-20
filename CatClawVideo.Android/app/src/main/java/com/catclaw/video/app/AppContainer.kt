@@ -102,12 +102,12 @@ data class LiveApiRequest(
 )
 
 /**
- * 详情页内嵌播放器 → 全屏播放页的「播放器交接」。
+ * 详情页内嵌预览 ↔ 全屏播放页的双向「播放器交接」。
  *
- * <p>点全屏只是换一套控制层，**不该重新解析线路、重新起播**：以前做法是详情页释放播放器、
- * 全屏页再跑一遍 `playerContent` 解析 + 建新播放器 + seek，中间黑屏重新缓冲，看起来就是
- * 「又从头放了一遍」。这里把已经准备好的 ExoPlayer 连同解析结果直接交给全屏页，
- * 同一条流不重开，声音和画面保持连续。</p>
+ * <p>点全屏只是换一套控制层，**不该重新解析线路、重新起播**；从全屏按返回同理，
+ * 应把正在播的同一个 ExoPlayer 交回详情内嵌预览，而不是释放后重新解析、建播放器、seek。
+ * 交接携带已解析的请求、线路/集下标、播放位置与意图、画面比例；任一项对不上就回退重建，
+ * 匹配时同一条流不重开，声音和画面保持连续。</p>
  */
 data class PlayerHandoff(
     val player: ExoPlayer,
@@ -126,12 +126,17 @@ data class PlayerHandoff(
      * <p>缓冲中但用户没暂停时也是 true —— 全屏页据此决定要不要自动续播。</p>
      */
     val playing: Boolean,
+    /** 画面比例是 PlayerView 级状态（不跟着 ExoPlayer 走），反向交接给内嵌预览时也要带上。 */
+    val resizeMode: Int = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
     /** 交接时间戳：超时没被消费就丢弃，避免播放器泄漏。 */
     val createdAtMs: Long = SystemClock.elapsedRealtime(),
 )
 
 /** 交接有效期：导航到播放页是一瞬间的事，超过这个时间说明没被消费。 */
 private const val PLAYER_HANDOFF_TTL_MS = 10_000L
+
+/** 全屏返回详情时详情页可能从骨架屏恢复（命中详情缓存通常一帧），给足接管窗口。 */
+private const val PLAYER_RETURN_TTL_MS = 30_000L
 
 /** 当前播放信息，对应 TVBox `RemoteServer /media` 的返回字段。 */
 data class MediaInfo(
@@ -431,6 +436,18 @@ class AppContainer(context: Context) {
     @Volatile
     private var playerHandoff: PlayerHandoff? = null
 
+    /** 全屏播放页 → 详情页内嵌预览的反向交接；与正向交接分开存，避免详情重建时互相覆盖。 */
+    @Volatile
+    private var playerReturnHandoff: PlayerHandoff? = null
+
+    private fun clearPlayerReturn(except: ExoPlayer? = null) {
+        val stale = playerReturnHandoff ?: return
+        playerReturnHandoff = null
+        if (stale.player !== except) {
+            runCatching { stale.player.release() }
+        }
+    }
+
     /** 详情页把「正在播的播放器 + 解析结果」交给全屏页。未消费的旧交接在这里释放。 */
     fun offerPlayerHandoff(handoff: PlayerHandoff) {
         val stale = playerHandoff
@@ -438,6 +455,8 @@ class AppContainer(context: Context) {
         if (stale != null && stale.player !== handoff.player) {
             runCatching { stale.player.release() }
         }
+        // 反向交接若还挂着同一个播放器（上次没被消费），正向交接会接管它，丢掉旧凭据即可。
+        clearPlayerReturn(handoff.player)
     }
 
     /**
@@ -462,6 +481,63 @@ class AppContainer(context: Context) {
         if (matches) return handoff
         runCatching { handoff.player.release() }
         return null
+    }
+
+    /**
+     * 全屏播放页按返回时，把当前正在播的播放器连同解析结果交回详情页内嵌预览。
+     * 旧的反向交接不能泄漏：换了一个播放器时先释放上一个。
+     */
+    fun offerPlayerReturn(handoff: PlayerHandoff) {
+        val stale = playerReturnHandoff
+        playerReturnHandoff = handoff
+        if (stale != null && stale.player !== handoff.player) {
+            runCatching { stale.player.release() }
+        }
+        // 正向交接只可能属于这个播放器的来路；若仍残留同播放器凭据，消费掉即可。
+        val forward = playerHandoff
+        if (forward != null && forward.player === handoff.player) {
+            playerHandoff = null
+        }
+    }
+
+    /** 只查看、不消费：详情页恢复选中集时先对齐 UI，真正把 ExoPlayer 绑到预览由内嵌播放器消费。 */
+    fun peekPlayerReturn(item: com.catclaw.video.data.model.VodItem): PlayerHandoff? {
+        val handoff = playerReturnHandoff ?: return null
+        val fresh = SystemClock.elapsedRealtime() - handoff.createdAtMs < PLAYER_RETURN_TTL_MS
+        val matches = fresh && handoff.sourceKey == item.sourceKey && handoff.itemId == item.id
+        if (matches) return handoff
+        playerReturnHandoff = null
+        runCatching { handoff.player.release() }
+        return null
+    }
+
+    /**
+     * 内嵌预览消费全屏交回的播放器：条目、线路、剧集必须一致且交接仍新鲜。
+     * 对不上就释放并回退常规解析，宁可重建也不要绑错视频。
+     */
+    fun consumePlayerReturn(
+        item: com.catclaw.video.data.model.VodItem,
+        sourceIndex: Int,
+        episodeIndex: Int,
+    ): PlayerHandoff? {
+        val handoff = playerReturnHandoff ?: return null
+        playerReturnHandoff = null
+        val fresh = SystemClock.elapsedRealtime() - handoff.createdAtMs < PLAYER_RETURN_TTL_MS
+        val matches = fresh &&
+            handoff.sourceKey == item.sourceKey &&
+            handoff.itemId == item.id &&
+            handoff.sourceIndex == sourceIndex &&
+            handoff.episodeIndex == episodeIndex
+        if (matches) return handoff
+        runCatching { handoff.player.release() }
+        return null
+    }
+
+    /** 回退路径明确无法展示内嵌预览时，归还的播放器必须释放，避免无界面仍在后台出声。 */
+    fun discardPlayerReturn(item: com.catclaw.video.data.model.VodItem? = null) {
+        val pending = playerReturnHandoff ?: return
+        if (item != null && (pending.sourceKey != item.sourceKey || pending.itemId != item.id)) return
+        clearPlayerReturn()
     }
 
     /** 直播播放参数（频道名 + 播放地址）。 */

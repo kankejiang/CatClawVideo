@@ -84,6 +84,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.player.PlaybackRules
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodEpisode
@@ -143,14 +144,16 @@ fun DetailScreen(
     var sources by remember { mutableStateOf<List<VodPlaySource>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
-    var selectedSourceIndex by remember { mutableIntStateOf(0) }
+    /** 全屏返回时先恢复当时的线路/集，避免详情页从默认第 0 集重新开始。 */
+    val pendingReturn = remember(item.sourceKey, item.id) { container.peekPlayerReturn(item) }
+    var selectedSourceIndex by remember { mutableIntStateOf(pendingReturn?.sourceIndex ?: 0) }
     var favorite by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf<VideoDatabase.HistoryRow?>(null) }
     var resumeEpisodeIndex by remember { mutableIntStateOf(-1) }
     /** 剧情简介：详情接口的 `vod_content`，清洗成纯文本后展示。 */
     var intro by remember { mutableStateOf<String?>(null) }
     /** 详情页内嵌播放器当前选中的集。 */
-    var selectedEpisodeIndex by remember { mutableIntStateOf(0) }
+    var selectedEpisodeIndex by remember { mutableIntStateOf(pendingReturn?.episodeIndex ?: 0) }
     /** 每次点播放/换集自增，驱动内嵌播放器起播。 */
     var playSignal by remember { mutableIntStateOf(0) }
     /** 自动连播切集计数：让内嵌播放器知道这次起播是自动的（不要弹出控制条）。 */
@@ -158,6 +161,19 @@ fun DetailScreen(
 
     val currentSource = sources.getOrNull(selectedSourceIndex)
     val episodes = currentSource?.episodes.orEmpty()
+
+    // 详情页若被导航保留在组合中，回前台时也要把选中项对齐到全屏里切到的线路/集。
+    // 新组合（常规返回路径）则由 load() 读取同一份交接来恢复。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val returned = container.peekPlayerReturn(item) ?: return@LifecycleEventEffect
+        if (!Prefs.showPreview(context)) return@LifecycleEventEffect
+        val loaded = sources
+        if (loaded.getOrNull(returned.sourceIndex)?.episodes?.getOrNull(returned.episodeIndex) == null) {
+            return@LifecycleEventEffect
+        }
+        if (selectedSourceIndex != returned.sourceIndex) selectedSourceIndex = returned.sourceIndex
+        if (selectedEpisodeIndex != returned.episodeIndex) selectedEpisodeIndex = returned.episodeIndex
+    }
 
     /**
      * 选集/播放：开预览时起内嵌播放器，关预览（TVBox SHOW_PREVIEW=false）时直接进全屏。
@@ -181,6 +197,7 @@ fun DetailScreen(
         message = null
         val site = container.sites.value.firstOrNull { it.key == item.sourceKey }
         if (site == null) {
+            container.discardPlayerReturn(item)
             message = "找不到该条目所属的站点，可能是订阅已更换"
             loading = false
             return
@@ -198,6 +215,11 @@ fun DetailScreen(
         }
         val loaded = detail.sources
         sources = loaded
+        var returned = container.peekPlayerReturn(item)
+        if (returned != null && !Prefs.showPreview(context)) {
+            container.discardPlayerReturn(item)
+            returned = null
+        }
         // 简介优先用详情接口的；列表/历史里带过就直接兜底
         intro = detail.content ?: item.content
         val history = container.resumeFor(item)
@@ -214,8 +236,23 @@ fun DetailScreen(
                     .indexOfFirst { it.name == lastEpisodeName }
             }
         }
+        val returnedEpisode = returned?.let {
+            loaded.getOrNull(it.sourceIndex)?.episodes?.getOrNull(it.episodeIndex)
+        }
+        if (returned != null && returnedEpisode != null) {
+            // 全屏交回的当前集优先于历史记录；只有历史恰好也指向同一集时才保留其续播位置。
+            if (selectedSourceIndex != returned.sourceIndex ||
+                resumeEpisodeIndex != returned.episodeIndex
+            ) {
+                resumeEpisodeIndex = -1
+            }
+            selectedSourceIndex = returned.sourceIndex
+            selectedEpisodeIndex = returned.episodeIndex
+        } else {
+            if (returned != null) container.discardPlayerReturn(item)
+            selectedEpisodeIndex = if (resumeEpisodeIndex >= 0) resumeEpisodeIndex else 0
+        }
         if (loaded.isEmpty() && message == null) message = "该站点没有返回可播放线路"
-        selectedEpisodeIndex = if (resumeEpisodeIndex >= 0) resumeEpisodeIndex else 0
         loading = false
     }
 
@@ -852,30 +889,48 @@ private fun DetailPlayer(
 ) {
     val colors = CatClaw.colors
     val context = LocalContext.current
-    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    val episode = source.episodes.getOrNull(episodeIndex)
+    val targetKey = "${source.name}#$episodeIndex"
+    /**
+     * 全屏播放页按返回时交回的「同一个 ExoPlayer + 解析结果」。
+     * 命中就直接挂在预览的 PlayerView 上继续播/保持暂停，不解析、不 seek、不重建。
+     */
+    val initialHandoff = remember {
+        container.consumePlayerReturn(item, sourceIndex, episodeIndex)
+    }
+    var player by remember { mutableStateOf<ExoPlayer?>(initialHandoff?.player) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
-    var preparedKey by remember { mutableStateOf<String?>(null) }
+    var preparedKey by remember { mutableStateOf(if (initialHandoff != null) targetKey else null) }
     /** 已解析好的播放请求：点全屏时连同播放器一起交给播放页，避免二次解析。 */
-    var preparedReq by remember { mutableStateOf<PlayRequest?>(null) }
+    var preparedReq by remember { mutableStateOf<PlayRequest?>(initialHandoff?.request) }
     /** 内嵌播放器的监听器：交接时摘掉，免得详情页还在收全屏页的事件。 */
     var previewListener by remember { mutableStateOf<Player.Listener?>(null) }
     /** 播放器已交给全屏页：销毁时不能再 release，否则全屏画面会直接断掉。 */
     var handedOff by remember { mutableStateOf(false) }
+    /** 切后台前本来在播（含缓冲）才在回来时恢复；主动暂停 / 播完不恢复。 */
+    var resumeOnReturn by remember { mutableStateOf(false) }
     var resolving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var playing by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(initialHandoff?.playing ?: false) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(initialHandoff?.positionMs ?: 0L) }
+    var durationMs by remember {
+        mutableLongStateOf(initialHandoff?.player?.duration?.coerceAtLeast(0L) ?: 0L)
+    }
     var startSignal by remember { mutableIntStateOf(0) }
     var retrySignal by remember { mutableIntStateOf(0) }
     /** 上次看到的自动连播计数：用来区分「用户点的起播」和「播完自动切的」。 */
     var lastAutoSignal by remember { mutableIntStateOf(autoNextSignal) }
     /** 视频宽高比（w/h）；null = 还没拿到画面尺寸。竖屏视频用它撑大预览窗口。 */
-    var videoAspect by remember { mutableStateOf<Float?>(null) }
-
-    val episode = source.episodes.getOrNull(episodeIndex)
-    val targetKey = "${source.name}#$episodeIndex"
+    var videoAspect by remember {
+        val size = initialHandoff?.player?.videoSize
+        mutableStateOf(
+            size?.takeIf { it.width > 0 && it.height > 0 }
+                ?.let { it.width.toFloat() / it.height }
+        )
+    }
+    /** 首轮组合若已接管全屏交回的播放器，这条效果只补状态/监听，不替用户 play 或 pause。 */
+    var adoptedJustNow by remember { mutableStateOf(initialHandoff != null) }
     val subtitleScale = remember { Prefs.subtitleScale(context) }
     val subtitlePosition = remember { Prefs.subtitlePosition(context) }
     val subtitleStyle = remember { Prefs.subtitleStyle(context) }
@@ -890,12 +945,79 @@ private fun DetailPlayer(
         }
     }
 
-    // 锁屏 / 切后台暂停，和全屏播放器一致
+    // 锁屏 / 切后台暂停，和全屏播放器一致；回来时恢复切走前正在播的预览（已交给全屏页的播放器归播放页管）
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (handedOff) return@LifecycleEventEffect
+        val p = player
+        resumeOnReturn = p != null &&
+            PlaybackRules.shouldResumeOnReturn(p.playWhenReady, p.playbackState)
         player?.pause()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (handedOff) {
+            resumeOnReturn = false
+            return@LifecycleEventEffect
+        }
+        val shouldResume = resumeOnReturn
+        resumeOnReturn = false
+        if (!shouldResume) return@LifecycleEventEffect
+        val p = player ?: return@LifecycleEventEffect
+        if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
+            return@LifecycleEventEffect
+        }
+        p.play()
+    }
+
+    fun bindPreviewListener(target: ExoPlayer) {
+        previewListener?.let { old -> runCatching { target.removeListener(old) } }
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoAspect = videoSize.width.toFloat() / videoSize.height
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    durationMs = target.duration.coerceAtLeast(0)
+                }
+                // 内嵌预览也要自动连播（以前只有全屏 PlayerScreen 处理 ENDED）
+                if (playbackState == Player.STATE_ENDED && Prefs.autoNext(context)) {
+                    onEnded()
+                }
+            }
+
+            override fun onPlayerError(e: PlaybackException) {
+                error = "播放失败：${e.errorCodeName}"
+                playing = false
+            }
+        }
+        target.addListener(listener)
+        previewListener = listener
+        // 接管来的播放器可能已经处于播放/暂停/缓冲态，监听器不会补发本轮状态，显式对齐。
+        playing = target.isPlaying
+        positionMs = target.currentPosition.coerceAtLeast(0L)
+        durationMs = target.duration.coerceAtLeast(0L)
+        target.videoSize.takeIf { it.width > 0 && it.height > 0 }?.let {
+            videoAspect = it.width.toFloat() / it.height
+        }
     }
 
     LaunchedEffect(targetKey, playSignal, startSignal, retrySignal) {
+        if (adoptedJustNow) {
+            adoptedJustNow = false
+            val adopted = player
+            if (adopted != null && preparedKey == targetKey) {
+                bindPreviewListener(adopted)
+                // 全屏交回时可能正暂停在某个位置：保留它的 playWhenReady，不替用户起播。
+                // 父层残留的旧 playSignal 也不能让它跳过/覆盖这个状态。
+                return@LaunchedEffect
+            }
+        }
         if (playSignal == 0 && startSignal == 0 && retrySignal == 0) return@LaunchedEffect
         // 自动连播切过来的这一集：起播时不要弹出控制条（像主流播放器那样直接看画面）
         val autoStarted = autoNextSignal != lastAutoSignal
@@ -927,34 +1049,7 @@ private fun DetailPlayer(
             val p = buildDetailPlayer(req)
             p.playWhenReady = true
             if (startPositionMs > 3_000) p.seekTo(startPositionMs)
-            val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    playing = isPlaying
-                }
-
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (videoSize.width > 0 && videoSize.height > 0) {
-                        videoAspect = videoSize.width.toFloat() / videoSize.height
-                    }
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) {
-                        durationMs = p.duration.coerceAtLeast(0)
-                    }
-                    // 内嵌预览也要自动连播（以前只有全屏 PlayerScreen 处理 ENDED）
-                    if (playbackState == Player.STATE_ENDED && Prefs.autoNext(context)) {
-                        onEnded()
-                    }
-                }
-
-                override fun onPlayerError(e: PlaybackException) {
-                    error = "播放失败：${e.errorCodeName}"
-                    playing = false
-                }
-            }
-            p.addListener(listener)
-            previewListener = listener
+            bindPreviewListener(p)
             player = p
             playerView?.player = p
             preparedKey = targetKey
@@ -1051,13 +1146,17 @@ private fun DetailPlayer(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        // 预览播放期间保持屏幕常亮（外层应用窗口同样带 KEEP_SCREEN_ON）。
+                        keepScreenOn = true
                         setBackgroundColor(android.graphics.Color.BLACK)
+                        initialHandoff?.let { resizeMode = it.resizeMode }
                         applySubtitleStyle(this, subtitleScale, subtitlePosition, subtitleStyle)
                     }
                 },
                 update = { view ->
                     applySubtitleStyle(view, subtitleScale, subtitlePosition, subtitleStyle)
                     playerView = view
+                    initialHandoff?.let { view.resizeMode = it.resizeMode }
                     // 已交接给全屏页：退场动画期间不许再抢回 Surface，否则全屏会黑屏
                     if (!handedOff) view.player = player
                 },
