@@ -172,6 +172,17 @@ public sealed partial class PlayerPage : Page
 
         if (_info?.Url is { Length: > 0 } url)
         {
+            // 「夸父原」这类原画线给的是 guest 壳流中转地址（127.0.0.1:19602/proxy/play/…）。
+            // ART guest 里的壳流服务目前不应答（宿主回 502）→ 只能黑屏，直接换到直链线。
+            if (RealCatalogService.IsLocalStreamRelay(url))
+            {
+                if (await SwitchToNextLineAsync("原画线（壳流中转）无应答"))
+                {
+                    return;
+                }
+                ShowEmpty("原画线走 guest 壳流中转，当前虚拟机里没有应答（502）；请换「夸父智」这类直链线。");
+                return;
+            }
             // 详情页小窗交接：沿用已解析的 info，并从小窗当前位置无缝续起（不再重打 playerContent）。
             var start = _request.StartPosition > 0.5 ? _request.StartPosition : await ResolveResumePositionAsync();
             await StartRealAsync(url, _info, start);
@@ -1444,6 +1455,11 @@ public sealed partial class PlayerPage : Page
             {
                 var info = await RealCatalogService.ResolvePlayAsync(film, next, episodeIndex);
                 if (info.Url is not { Length: > 0 })
+                {
+                    continue;
+                }
+                // 原画线的壳流中转地址在 ART guest 里无应答（502），别把它当「换线成功」。
+                if (RealCatalogService.IsLocalStreamRelay(info.Url))
                 {
                     continue;
                 }
