@@ -311,50 +311,6 @@ public sealed partial class DetailPage
             return;
         }
 
-        // 「夸父原」这类原画线给的是壳的本地流中转地址（127.0.0.1:19602/proxy/play/…）。
-        // ART guest 里的壳流服务目前不应答这个路径（宿主回 502），mpv 只能 00:00 黑屏。
-        // 这里直接跳到后面的直链线（夸父智1/2/3…），并同步线路 / 选集 UI。
-        if (RealCatalogService.IsLocalStreamRelay(info.Url) && AppPrefs.Current.AutoSwitchLine)
-        {
-            for (var attempt = 1; attempt <= 3 && attempt < _film.PlayLines.Count; attempt++)
-            {
-                var next = (lineIdx + attempt) % _film.PlayLines.Count;
-                var nextLine = _film.PlayLines[next];
-                if (nextLine.Episodes.Count == 0)
-                {
-                    continue;
-                }
-                var nextEp = Math.Clamp(epIdx, 0, nextLine.Episodes.Count - 1);
-                PlayInfoDto? alt = null;
-                try
-                {
-                    alt = await RealCatalogService.ResolvePlayAsync(_film, next, nextEp);
-                }
-                catch
-                {
-                    // 这条也不行，继续下一条
-                }
-                if (gen != _previewGeneration)
-                {
-                    return;
-                }
-                if (string.IsNullOrWhiteSpace(alt?.Url) || RealCatalogService.IsLocalStreamRelay(alt!.Url))
-                {
-                    continue;
-                }
-                info = alt;
-                lineIdx = next;
-                epIdx = nextEp;
-                _lineIndex = next;
-                _episode = nextEp + 1;
-                _film.CurrentEpisode = _episode;
-                _previewKey = $"{lineIdx}|{epIdx}";
-                ShowFilm();
-                App.MainWindow?.ShowStatus($"原画线无应答，已自动换线：{nextLine.Name}");
-                break;
-            }
-        }
-
         var start = await ResolvePreviewStartAsync(lineIdx, epIdx);
         if (gen != _previewGeneration)
         {

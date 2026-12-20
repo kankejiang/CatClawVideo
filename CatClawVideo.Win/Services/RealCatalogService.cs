@@ -318,20 +318,6 @@ public static class RealCatalogService
         film.PlayNote = lines.Count == 0 ? "订阅源没有可播放线路" : null;
     }
 
-    /// <summary>
-    /// 是否是「壳流中转」地址：guard 壳在 guest 里的本地流服务（原端口 6678，宿主改写到 19602 隧道），
-    /// 路径形如 <c>http://127.0.0.1:19602/proxy/play/夸父盘/…</c>。
-    /// <para>这类地址要靠 guest 里的壳流服务应答；ART guest 里目前 66xx 全段无应答（宿主回 502），
-    /// mpv 只会 00:00 黑屏。调用方可据此自动换到直链线（「夸父智1/2/3」这类走夸克 CDN 的线）。</para>
-    /// </summary>
-    public static bool IsLocalStreamRelay(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-        if (!url.Contains("/proxy/play/", StringComparison.OrdinalIgnoreCase)) return false;
-        return url.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase)
-               || url.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase);
-    }
-
     public static async Task<PlayInfoDto> ResolvePlayAsync(Film film, int lineIndex, int episodeIndex)
     {
         if (!film.IsReal)
