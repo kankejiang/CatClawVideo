@@ -13,4 +13,6 @@ if defined VCToolsInstallDir (
 cd /d "%~dp0..\backend"
 echo [build-rust] cargo build --release
 cargo.exe build --release
-echo [build-rust] exit=%ERRORLEVEL%
+set "RUST_EXIT=%ERRORLEVEL%"
+echo [build-rust] exit=%RUST_EXIT%
+exit /B %RUST_EXIT%
