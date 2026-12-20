@@ -1,4 +1,4 @@
-﻿# 更新日志
+# 更新日志
 
 ## 未发布 — 2026-12-20
 
@@ -7,7 +7,7 @@
 - 撤销上一版「原画线自动换直链线」的兜底（治标，且会绕过已可播的原画线）。
 - **修复「刚启动时点什么都播不了」**：启动后的全站预热（29 站串行 load，约 5 分钟）会把 ART guest 占满 —— 预热期间点播放，`playerContent` 要 11~21s、壳流中转（19602）卡死/拒连 → 00:00 黑屏。现在**启动时不再预热全站**（只在打开检索页时预热），并且开始播放（`ResolvePlayAsync`）会立刻取消后台预热（`CancelWarm`）。
 - `catclaw-art-host` 支持 `CATCLAW_ART_VERBOSE=1` 打开全部 guest 串口日志（排障用，默认关）。
-- **guest 卡死自愈**：ART 桥调用 90s 内连续超时 2 次 → 先 ping 确认（还能回 pong = 只是站点慢，不重启）→ ping 不通判定 guest 卡死 → 自动杀 ART host 并重新拉起 guest（`NoteArtCallTimeout` / `RecoverWedgedArtAsync`）。以前「原线播放中换片 → detailContent 28s 超时 → 之后全部超时」只能杀 app。
+- **guest 卡死自愈**：ART 长调用超时（≥20s）→ 先 ping 各通道：还能回 pong（guest 活着）→ 判定是那条卡死的调用永久占着站点锁（`SITE_LOCKS`，之后所有调用都回「站点 X 上一次调用仍未结束」）→ `ForceReloadSiteAsync` 让 guest `load(force=true)` 换新锁/新实例，站点当场复活；ping 不通 → 判定 guest 卡死 → 自动杀 ART host 并重新拉起 guest。搜索类短超时（12s）不触发自愈。（`NoteArtCallTimeout` / `RecoverAfterTimeoutAsync`；20:59、21:38、22:38 三次挂死现场已定位为站点锁被卡死调用占住）
 
 ## 0.4.8 — 2026-12-20
 
