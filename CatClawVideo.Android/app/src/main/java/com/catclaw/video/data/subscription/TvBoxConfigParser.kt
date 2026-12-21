@@ -295,6 +295,13 @@ object TvBoxConfigParser {
         if (!siteArr.isJsonArray) return emptyList()
 
         val out = mutableListOf<VodSite>()
+        // TVBox 配置里常见两类「脏数据」：
+        //   1. 同一条 site 被复制粘贴两遍（clun.top 的「百度」「豪华」）；
+        //   2. 不同站点共用一个 key（各客户端多按下标取，不校验 key）。
+        // 首页/搜索缓存、历史记录与 Compose LazyColumn 都要求 key 唯一。完全相同的
+        // 重复项只保留第一条；key 冲突但内容不同的站点保留，并追加稳定的 #2/#3 后缀。
+        val seenIdentities = HashSet<String>()
+        val usedKeys = HashSet<String>()
         for (el in siteArr.asJsonArray) {
             if (!el.isJsonObject) continue
             val s = el.asJsonObject
@@ -303,6 +310,10 @@ object TvBoxConfigParser {
             val api = s.str("api")
             val type = s.intOrNull("type") ?: -1
             if (key.isEmpty() || name.isEmpty()) continue
+            // 只有 key/name、既没有 type 也没有 api 的条目是分享站的分组标记
+            // （clun.top 的「--- 1 ---」…「--- 8 ---」），不是片源；忽略它们，
+            // 不把分组标题混进站点列表标成「不可用」，也不污染可用数量。
+            if (type < 0 && api.isBlank()) continue
 
             // ext 可能是字符串（URL/密文），也可能是内嵌对象/数组（如小雅 Alist 的全局配置）
             val ext: String? = s.get("ext")?.takeIf { !it.isJsonNull }?.let {
@@ -345,16 +356,26 @@ object TvBoxConfigParser {
             // TVBox 的约定是「默认都参与搜索，站点可用 searchable=0 关掉」，
             // 这里保持一致；脚本源无论如何都不参与。
             val searchable = if (!supported) false else readFlag(s, "searchable") ?: true
+            val fixedApi = fixRelative(api, baseUrl) ?: api
+            val fixedExt = fixRelative(ext, baseUrl)
+            val fixedJar = fixRelative(jar, baseUrl)
+            val identity = listOf(
+                key, name, type.toString(), fixedApi, fixedExt.orEmpty(), fixedJar.orEmpty(),
+                timeout?.toString().orEmpty(), playerType.toString(), searchable.toString(),
+                supported.toString(),
+            ).joinToString("\u0000")
+            if (!seenIdentities.add(identity)) continue
+            val uniqueKey = uniqueSiteKey(key, usedKeys)
 
             out.add(
                 VodSite(
-                    key = key,
+                    key = uniqueKey,
                     name = name,
-                    api = fixRelative(api, baseUrl) ?: api,
+                    api = fixedApi,
                     type = type,
-                    ext = fixRelative(ext, baseUrl),
+                    ext = fixedExt,
                     subscriptionName = subscriptionName,
-                    jar = fixRelative(jar, baseUrl),
+                    jar = fixedJar,
                     spiderKind = spiderKind,
                     timeoutSeconds = timeout,
                     declaredSearch = searchable,
@@ -364,6 +385,21 @@ object TvBoxConfigParser {
             )
         }
         return out
+    }
+
+    /**
+     * 保留首条的原始 key（旧版本选中状态/历史可继续命中），仅对内容不同的冲突项追加
+     * `#2`、`#3`…。后缀本身也查重，因此 ["a", "a", "a#2"] 会变成 ["a", "a#2", "a#2#2"]，
+     * 不会再次撞 key；结果只取决于配置顺序，重复导入保持稳定。
+     */
+    private fun uniqueSiteKey(base: String, used: MutableSet<String>): String {
+        if (used.add(base)) return base
+        var suffix = 2
+        while (true) {
+            val candidate = "$base#$suffix"
+            if (used.add(candidate)) return candidate
+            suffix++
+        }
     }
 
     /**

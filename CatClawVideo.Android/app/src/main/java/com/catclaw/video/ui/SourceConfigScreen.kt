@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
@@ -333,7 +334,9 @@ fun SourceConfigScreen(
                             }
                         }
 
-                        items(filtered, key = { it.key }) { site ->
+                        // 同 SitePickerSheet：业务 key 去重之外，UI 行 key 也带下标兜底，
+                        // 避免任何外部配置的重复 key 在滚动进入视口时让 Compose 崩溃。
+                        itemsIndexed(filtered, key = { index, site -> "$index:${site.key}" }) { _, site ->
                             SiteRow(
                                 site = site,
                                 selected = site.key == currentSite?.key,

@@ -149,7 +149,9 @@ fun SitePickerSheet(
                     contentPadding = PaddingValues(bottom = Space.xl),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(filtered, key = { it.key }) { site ->
+                    // 下标参与 key：即使上游数据（旧缓存/自定义订阅）仍有重复 key，
+                    // 滚动到第二条时也不会触发 Compose「Key was already used」闪退。
+                    listItemsIndexed(filtered, key = { index, site -> "$index:${site.key}" }) { _, site ->
                         SitePickerRow(
                             site = site,
                             selected = site.key == currentKey,
