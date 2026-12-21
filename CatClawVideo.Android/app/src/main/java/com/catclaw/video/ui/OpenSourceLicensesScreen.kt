@@ -104,6 +104,13 @@ object ThirdPartyNotices {
             url = "https://github.com/HarlonWang/quickjs-android",
             usage = "JavaScript 脚本源运行时",
         ),
+        ThirdPartyComponent(
+            name = "Node.js Mobile",
+            version = "24.20.0",
+            license = "MIT",
+            url = "https://github.com/FongMi/nodejs-mobile",
+            usage = "猫源 Node.js 爬虫运行时（arm64-v8a）",
+        ),
     )
 
     const val MODIFICATION_NOTE: String =

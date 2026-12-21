@@ -97,3 +97,16 @@
 - **spider jar**：由用户配置的订阅在运行时下载（如 `fty.jar`，含 Guard 加固壳）。
   发行物内不含任何 spider jar。
 - **本项目不内置任何片源**，所有源均由用户自行配置。
+
+---
+
+## 6. Node.js / Node.js Mobile（猫源运行时）
+
+| 项 | 内容 |
+|---|---|
+| 文件 | Android：`app/src/main/jniLibs/arm64-v8a/libnode.so`、`libc++_shared.so`；Windows：`CatClawVideo.Win/Tools/node/node.exe` |
+| 版本 | Node.js Mobile 24.20.0（Android arm64）；Node.js 24.22.3（Windows x64） |
+| 许可 | MIT（版权声明见 Android `assets/licenses/NodeJS-LICENSE.txt` 与 Windows `Tools/node/NodeJS-LICENSE.txt`） |
+| 上游 | <https://github.com/FongMi/nodejs-mobile>、<https://nodejs.org/> |
+| 用途 | 执行用户自行导入的猫源 CommonJS bundle（入口 `index.js.md5`）；不内置任何猫源内容 |
+| 自研桥接 | `catclawnode_bridge.cpp` / `libcatclawnode.so` 仅转发 `node::Start` 参数，属于本项目代码 |

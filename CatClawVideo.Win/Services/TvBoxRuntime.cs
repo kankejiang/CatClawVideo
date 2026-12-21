@@ -253,14 +253,26 @@ public static class TvBoxConfigService
     public static async Task<TvBoxConfigDoc> LoadFromUrlAsync(string url, string? displayName = null,
         bool activate = false)
     {
-        var payload = await TvBoxSubscriptionDecoder.FetchAsync(url);
-        var doc = Parse(payload.Text, "remote:" + payload.FinalUrl);
+        string decodedText;
+        string finalUrl;
+        if (NodeCatRuntime.IsConfigUrl(url))
+        {
+            decodedText = await NodeCatRuntime.LoadConfigJsonAsync(url);
+            finalUrl = url.Trim();
+        }
+        else
+        {
+            var payload = await TvBoxSubscriptionDecoder.FetchAsync(url);
+            decodedText = payload.Text;
+            finalUrl = payload.FinalUrl;
+        }
+        var doc = Parse(decodedText, "remote:" + finalUrl);
         if (doc.Sites.Count == 0)
         {
             throw new InvalidOperationException("订阅里没有站点（sites 为空）");
         }
 
-        var cache = CacheSnapshot(url, doc, payload.Text);
+        var cache = CacheSnapshot(url, doc, decodedText);
         SaveImported(new ImportedSource(
             string.IsNullOrWhiteSpace(displayName) ? SuggestName(url) : displayName.Trim(),
             url.Trim(), cache, doc.Sites.Count, DateTimeOffset.Now));
@@ -1223,6 +1235,8 @@ public sealed class TvBoxRuntime : IDisposable
 
     public async Task LoadSiteAsync(TvBoxSiteConfig site, string? jarPath = null)
     {
+        // 猫源 /spider/... 站点由独立 Node 进程执行，不经过 JavaBridge/ART。
+        if (NodeCatRuntime.IsNodeSite(site)) return;
         await EnsureStartedAsync();
         // 同一通道上的 load 必须串行：guest 里 loadFull 是 synchronized(LOCK)，
         // 但宿主并发发多条会让 jar 上传与 AssetManager.setSourceJar 交错，实测 NPE。
@@ -2171,6 +2185,14 @@ public sealed class TvBoxRuntime : IDisposable
     /// </summary>
     public async Task<string> CallWithTimeoutAsync(string siteKey, string method, TimeSpan? timeout, params object?[] args)
     {
+        var nodeConfig = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+        var nodeSite = TvBoxConfigService.FindSite(nodeConfig, siteKey);
+        if (nodeSite is not null && NodeCatRuntime.IsNodeSite(nodeSite))
+        {
+            var nodeTimeout = timeout ?? TimeSpan.FromSeconds(28);
+            using var nodeCts = new CancellationTokenSource(nodeTimeout);
+            return await NodeCatRuntime.InvokeAsync(nodeSite, method, args, nodeCts.Token).ConfigureAwait(false);
+        }
         try
         {
             return await CallCoreAsync(siteKey, method, args, timeout);

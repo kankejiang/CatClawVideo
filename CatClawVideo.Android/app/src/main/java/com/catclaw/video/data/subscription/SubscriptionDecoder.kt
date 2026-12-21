@@ -14,8 +14,9 @@ import java.net.URLEncoder
  *    前置条件是 UA = `okhttp/4.x`，否则防直连源会 302 到 HTML 导航页。
  * 2. **图片尾部隐写**：响应 `Content-Type` 为 image 类型，真实 base64 配置附加在图片
  *    结束标记（PNG `IEND`+CRC / JPEG 尾部 `FFD9`）之后。
- * 3. **官方解密接口**：拿到的东西不以 `{`/`[` 开头（如「2423」前缀密文），
- *    回退 `jiemi.php?url=<订阅地址>` 取明文。
+ * 3. **本地 AES 信封**：`$#key#$ + AES-CBC 密文 + iv` 整体转成 hex 的文本
+ *    （sun.json / 9877 系，均衡保持 `okhttp/4.x` UA）。
+ * 4. **官方解密接口**：其余不以 `{`/`[` 开头的文本，回退 `jiemi.php?url=<订阅地址>` 取明文。
  *
  * <p>三通道全失败才抛带**实际落地地址**的异常——用户报「无法解析」时，
  * 光说「返回的是图片」没法定位，得知道站点已被 302 到哪。</p>
@@ -64,9 +65,10 @@ object SubscriptionDecoder {
         // 直接以 `{` 判定会把合法配置误判成密文/网页。
         val cleaned = stripJsonComments(text)
 
-        // 通道 3：非 JSON 开头 → 官方解密接口
+        // 通道 3：先解本地 AES hex 信封，再回退官方解密接口
         val probe = cleaned.trimStart()
         if (!probe.startsWith("{") && !probe.startsWith("[")) {
+            decodeHexEnvelope(probe)?.let { return Result.Ok(stripJsonComments(it), resp.finalUrl) }
             val decrypted = tryOfficialDecrypt(url)
                 ?: return Result.Fail(
                     "该订阅返回的既不是 JSON 配置，也不是能通过官方通道解密的密文" +
@@ -76,6 +78,51 @@ object SubscriptionDecoder {
             return Result.Ok(stripJsonComments(decrypted), resp.finalUrl)
         }
         return Result.Ok(cleaned, resp.finalUrl)
+    }
+
+    /**
+     * 解 `$#key#$ + AES/CBC/PKCS5 密文 + iv` 整体 hex 编码的订阅（sun.json）。
+     * 例：`2423313233343536373839303132332324...31323334353637383930313233`。
+     * key / iv 右侧补 `0` 到 16 字节；任一步不合法或解出不是 JSON 时返回 null。
+     */
+    internal fun decodeHexEnvelope(raw: String): String? {
+        val hex = raw.trim()
+        if (hex.length < 34 + 26 + 32 || hex.length % 2 != 0 || !hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return null
+        }
+        return try {
+            val headerEnd = hex.indexOf("2324")
+            if (headerEnd < 0) return null
+            val headerHex = hex.substring(0, headerEnd + 4)
+            val header = String(hexToBytes(headerHex), Charsets.UTF_8)
+            if (!header.startsWith("\$#") || !header.endsWith("#\$") || header.length <= 4) return null
+            val keyText = header.substring(2, header.length - 2)
+            val ivText = String(hexToBytes(hex.substring(hex.length - 26)), Charsets.UTF_8)
+            val cipherHex = hex.substring(headerEnd + 4, hex.length - 26)
+            if (cipherHex.isEmpty() || cipherHex.length % 32 != 0) return null
+            val cipherBytes = hexToBytes(cipherHex)
+            val key = keyText.padEnd(16, '0').toByteArray(Charsets.UTF_8)
+            val iv = ivText.padEnd(16, '0').toByteArray(Charsets.UTF_8)
+            if (key.size != 16 || iv.size != 16) return null
+            val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                javax.crypto.Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(key, "AES"),
+                javax.crypto.spec.IvParameterSpec(iv),
+            )
+            val plain = String(cipher.doFinal(cipherBytes), Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+            if (plain.startsWith("{") || plain.startsWith("[")) plain else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            out[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
     }
 
     /**

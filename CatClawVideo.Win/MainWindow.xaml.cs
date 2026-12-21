@@ -55,6 +55,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        RailVersionText.Text = "V " + ConfigBackupService.AppVersion;
         _railItems = new()
         {
             ["home"] = (RailHome, RailHomeIcon, RailHomeText),

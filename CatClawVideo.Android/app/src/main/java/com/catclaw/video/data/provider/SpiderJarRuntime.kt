@@ -77,6 +77,8 @@ class SpiderJarRuntime(private val context: Context) {
         com.catclaw.video.data.model.SpiderKind.PYTHON ->
             site.api.endsWith(".py", ignoreCase = true) ||
                 site.api.contains(".py?", ignoreCase = true)
+        com.catclaw.video.data.model.SpiderKind.NODE ->
+            com.catclaw.video.data.provider.NodeCatRuntime.isNodeSite(site)
         else -> false
     }
 
@@ -354,6 +356,12 @@ class SpiderJarRuntime(private val context: Context) {
     }
 
     private fun createSpider(site: VodSite): Spider {
+        // 猫源 Node.js bundle：宿主内嵌 Node 运行时提供 /spider/... HTTP JSON 路由
+        if (site.spiderKind == com.catclaw.video.data.model.SpiderKind.NODE) {
+            val route = site.api.removePrefix("node:")
+            log("[spider] ${site.name} 加载 Node 猫源路由：$route")
+            return NodeCatSpider(route)
+        }
         // Python 脚本源：直接复用 TVBoxOSC python flavor 的 PythonLoader/PythonSpider
         if (site.spiderKind == com.catclaw.video.data.model.SpiderKind.PYTHON) {
             log("[spider] ${site.name} 加载 Python 爬虫：${site.api.take(100)}")

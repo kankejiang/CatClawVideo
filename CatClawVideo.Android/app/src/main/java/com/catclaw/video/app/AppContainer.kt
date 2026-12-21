@@ -736,9 +736,17 @@ class AppContainer(context: Context) {
     ): Result<List<VodSite>> {
         if (depth > 3) return Result.failure(IllegalStateException("多仓嵌套超过 3 层"))
 
-        val decoded = when (val r = SubscriptionDecoder.fetch(url)) {
-            is SubscriptionDecoder.Result.Ok -> r.text
-            is SubscriptionDecoder.Result.Fail -> return Result.failure(IllegalStateException(r.message))
+        val decoded = if (com.catclaw.video.data.provider.NodeCatRuntime.isConfigUrl(url)) {
+            try {
+                com.catclaw.video.data.provider.NodeCatRuntime.loadConfigJson(appContext, url)
+            } catch (t: Throwable) {
+                return Result.failure(IllegalStateException("猫源导入失败：${t.message}", t))
+            }
+        } else {
+            when (val r = SubscriptionDecoder.fetch(url)) {
+                is SubscriptionDecoder.Result.Ok -> r.text
+                is SubscriptionDecoder.Result.Fail -> return Result.failure(IllegalStateException(r.message))
+            }
         }
 
         val baseUrl = url.substringBeforeLast('/', "").let { if (it.isEmpty()) url else "$it/" }

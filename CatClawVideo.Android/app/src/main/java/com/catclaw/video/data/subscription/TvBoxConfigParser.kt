@@ -351,6 +351,9 @@ object TvBoxConfigParser {
                 // Python 脚本源：api 为 .py，宿主内置 Chaquopy + pyramid（TVBox python flavor）
                 spiderKind == SpiderKind.PYTHON -> true
 
+                // 猫源：/config 的 video.sites 会给出 /spider/<key>/<type> 本地路由
+                spiderKind == SpiderKind.NODE -> true
+
                 else -> false
             }
             // TVBox 的约定是「默认都参与搜索，站点可用 searchable=0 关掉」，
@@ -408,6 +411,9 @@ object TvBoxConfigParser {
      */
     private fun classifySpiderKind(type: Int, api: String, spiderPkg: String?): SpiderKind {
         if (type != 3) return SpiderKind.NONE
+        if (api.trim().startsWith("/spider/") || api.trim().startsWith("node:")) {
+            return SpiderKind.NODE
+        }
         val pkgPath = spiderPkg?.substringBefore(';')?.substringBefore('?')
         val pkgIsJs = !pkgPath.isNullOrEmpty() &&
             (pkgPath.endsWith(".js", ignoreCase = true) ||

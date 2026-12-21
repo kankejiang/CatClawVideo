@@ -6,7 +6,7 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CatClawVideo.Win</RootNamespace>
     <AssemblyName>CatClawVideo</AssemblyName>
-    <Version>0.4.9</Version>
+    <Version>0.5.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\appicon.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -35,6 +35,11 @@
     </Content>
     <Content Include="Assets\reward_wechat.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Tools\node\node.exe;Tools\node\catclaw-bootstrap.js;Tools\node\NodeJS-LICENSE.txt">
+      <Link>node\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
     <Content Include="..\assets\ic_brand.png">
       <Link>Assets\ic_brand.png</Link>

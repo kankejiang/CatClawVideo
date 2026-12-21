@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace CatClawVideo.Win.Services;
@@ -46,10 +47,60 @@ public static class TvBoxSubscriptionDecoder
             return new Payload(text, finalUrl, contentType);
         }
 
+        var localEnvelope = DecodeHexEnvelope(text);
+        if (localEnvelope is not null)
+        {
+            return new Payload(localEnvelope, finalUrl, contentType);
+        }
+
         var decrypted = await TryOfficialDecryptAsync(uri.ToString(), cancellationToken)
             ?? throw new InvalidOperationException(
                 $"订阅返回的既不是 JSON 配置，也不是可解密的密文。最终地址：{finalUrl}（{contentType}）");
         return new Payload(decrypted, finalUrl, contentType);
+    }
+
+    /// <summary>
+    /// 解 sun.json / 9877 系的本地 AES 信封：`$#key#$ + AES-CBC 密文 + iv` 整体 hex。
+    /// key / iv 右侧补 0 到 16 字节；解出来不是 JSON 时返回 null，交回 jiemi 通道。
+    /// </summary>
+    internal static string? DecodeHexEnvelope(string raw)
+    {
+        var hex = raw.Trim();
+        if (hex.Length < 34 + 26 + 32 || hex.Length % 2 != 0) return null;
+        foreach (var c in hex)
+        {
+            if (!Uri.IsHexDigit(c)) return null;
+        }
+        try
+        {
+            var headerEnd = hex.IndexOf("2324", StringComparison.Ordinal);
+            if (headerEnd < 0) return null;
+            var header = Encoding.UTF8.GetString(Convert.FromHexString(hex[..(headerEnd + 4)]));
+            if (!header.StartsWith("$#", StringComparison.Ordinal) ||
+                !header.EndsWith("#$", StringComparison.Ordinal) || header.Length <= 4) return null;
+            var ivText = Encoding.UTF8.GetString(Convert.FromHexString(hex[^26..]));
+            var key = Encoding.UTF8.GetBytes(header[2..^2].PadRight(16, '0'));
+            var iv = Encoding.UTF8.GetBytes(ivText.PadRight(16, '0'));
+            if (key.Length != 16 || iv.Length != 16) return null;
+            using var aes = Aes.Create();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            aes.Key = key;
+            aes.IV = iv;
+            var cipher = Convert.FromHexString(hex[(headerEnd + 4)..^26]);
+            using var plain = new MemoryStream();
+            using (var crypto = new CryptoStream(new MemoryStream(cipher), aes.CreateDecryptor(), CryptoStreamMode.Read))
+            {
+                crypto.CopyTo(plain);
+            }
+            var text = Encoding.UTF8.GetString(plain.ToArray()).TrimStart('\uFEFF').TrimStart();
+            return text.StartsWith("{", StringComparison.Ordinal) ||
+                   text.StartsWith("[", StringComparison.Ordinal) ? text : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static Uri NormalizeUri(string raw)
