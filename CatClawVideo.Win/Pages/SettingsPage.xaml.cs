@@ -476,6 +476,7 @@ public sealed partial class SettingsPage : Page
 
     private async Task RefreshEnvironmentAsync()
     {
+        VersionTitle.Text = $"猫爪影视 {AboutUpdateService.CurrentVersion}";
         try
         {
             var info = await AppServices.Core.CallAsync("app.info");
@@ -496,5 +497,10 @@ public sealed partial class SettingsPage : Page
             MpvStateText.Text = "libmpv · 未知";
             SavedLabel.Text = "核心不可用：" + ex.Message;
         }
+    }
+
+    private void About_Click(object sender, RoutedEventArgs e)
+    {
+        Frame.Navigate(typeof(AboutPage));
     }
 }

@@ -412,7 +412,7 @@
                             BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
                         <StackPanel>
                             <TextBlock Text="ABOUT / 关于" Style="{StaticResource EyebrowText}" />
-                            <TextBlock x:Name="VersionTitle" Text="猫爪影视 0.3.6"
+                            <TextBlock x:Name="VersionTitle" Text="猫爪影视 0.4.8"
                                        Style="{StaticResource SerifCardTitle}" FontSize="18" Margin="0,6,0,0" />
                             <Border Margin="0,14,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
                                 <StackPanel>
@@ -442,6 +442,15 @@
                             <TextBlock Text="本机解析，不上传观看记录。&#x0a;2026 / 12"
                                        FontFamily="{StaticResource MonoFont}" FontSize="9" LineHeight="17"
                                        Foreground="{StaticResource FaintBrush}" TextWrapping="Wrap" Margin="0,14,0,0" />
+                            <Button x:Name="AboutEntryButton" Style="{StaticResource SmallGhostButtonStyle}"
+                                    HorizontalAlignment="Left" Margin="0,14,0,0" Click="About_Click"
+                                    AutomationProperties.Name="打开关于猫爪影视">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="关于猫爪影视 · 版本、许可与打赏" FontSize="11.5"
+                                               Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="›" FontSize="13" Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </Border>
 

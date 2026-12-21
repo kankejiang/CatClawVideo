@@ -126,6 +126,51 @@ class AppUpdateCenter internal constructor(
         checkNow()
     }
 
+    /**
+     * 关于页的检查入口（对齐猫爪音乐）：
+     * 有新版本时复用原有下载弹窗；已是最新或连不上时只在关于页行内显示状态，不额外弹报错框。
+     */
+    fun onAboutRowClick() {
+        if (checking) return
+        if (downloading || hasUpdate) {
+            dialogVisible = true
+            return
+        }
+        checkFromAbout()
+    }
+
+    fun checkFromAbout() {
+        if (checking || downloading) return
+        val myGeneration = ++generation
+        info = null
+        error = null
+        progress = null
+        downloadedFile = null
+        dialogVisible = false
+        checking = true
+        scope.launch {
+            try {
+                val latest = AppUpdater.fetchLatestRelease()
+                if (myGeneration != generation) return@launch
+                info = latest
+                if (latest.isNewerThan(currentVersion)) {
+                    downloadedFile = AppUpdater.cachedApk(context, latest)
+                    error = null
+                    dialogVisible = true
+                } else {
+                    dialogVisible = false
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (myGeneration != generation) return@launch
+                error = "检查更新失败：${t.message ?: t.javaClass.simpleName}"
+                dialogVisible = false
+            } finally {
+                if (myGeneration == generation) checking = false
+            }
+        }
+    }
+
     fun checkNow() {
         if (checking || downloading) return
         val myGeneration = ++generation

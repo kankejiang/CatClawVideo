@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.catclaw.video.BuildConfig
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodItem
@@ -98,6 +97,7 @@ fun LibraryScreen(
     onOpenItem: (VodItem) -> Unit,
     onOpenSources: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onGoHome: () -> Unit,
     onSearchTitle: (String) -> Unit,
 ) {
@@ -111,7 +111,6 @@ fun LibraryScreen(
     var favorites by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
     var doubanHot by remember { mutableStateOf<List<com.catclaw.video.data.douban.DoubanApi.HotVideo>>(emptyList()) }
     var doubanLoading by remember { mutableStateOf(true) }
 
@@ -190,7 +189,7 @@ fun LibraryScreen(
                             onClearHistory = {
                                 if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
                             },
-                            onAbout = { showAbout = true },
+                    onAbout = onOpenAbout,
                         )
                     }
                 }
@@ -242,7 +241,7 @@ fun LibraryScreen(
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
                         },
-                        onAbout = { showAbout = true },
+                    onAbout = onOpenAbout,
                     )
                 }
                 item(key = "douban") {
@@ -285,31 +284,6 @@ fun LibraryScreen(
         )
     }
 
-    if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            shape = RoundedCornerShape(Radius.lg),
-            containerColor = CatClaw.colors.surface,
-            titleContentColor = CatClaw.colors.textPrimary,
-            textContentColor = CatClaw.colors.textSecondary,
-            title = {
-                Text("猫爪影视", style = MaterialTheme.typography.titleMedium)
-            },
-            text = {
-                Text(
-                    text = "CatClawVideo · 原生安卓客户端\n" +
-                        "版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
-                        "包名 com.catclaw.video.kt\n\n" +
-                        "MIT License · 仅提供播放器与片源解析能力，不内置任何片源。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CatClaw.colors.textSecondary,
-                )
-            },
-            confirmButton = {
-                PrimaryButton(text = "知道了", onClick = { showAbout = false })
-            },
-        )
-    }
 }
 
 @Composable

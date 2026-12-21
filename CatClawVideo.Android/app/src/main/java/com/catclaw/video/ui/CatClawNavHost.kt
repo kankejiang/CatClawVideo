@@ -49,6 +49,7 @@ object Routes {
     const val LIBRARY = "library"
     const val SOURCE_CONFIG = "sourceconfig"
     const val SETTINGS = "settings"
+    const val ABOUT = "about"
     const val DIAGNOSTIC_LOG = "diagnosticlog"
     const val LOCAL_FILES = "localfiles"
     const val DETAIL = "detail"
@@ -154,7 +155,12 @@ fun CatClawNavHost() {
                     onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
                     onOpenLocalFiles = { rootNav.navigate(Routes.LOCAL_FILES) },
                     onOpenDiagnosticLog = { rootNav.navigate(Routes.DIAGNOSTIC_LOG) },
+                    onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
                 )
+            }
+
+            composable(Routes.ABOUT) {
+                AboutScreen(onBack = { rootNav.popBackStack() })
             }
 
             composable(Routes.DIAGNOSTIC_LOG) {
@@ -435,6 +441,7 @@ private fun MainShell(
                         onOpenItem = openDetail,
                         onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
                         onOpenSettings = { rootNav.navigate(Routes.SETTINGS) },
+                        onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
                         onGoHome = { switchTab(MainTab.Home) },
                         onSearchTitle = { title ->
                             container.requestSearch(title)

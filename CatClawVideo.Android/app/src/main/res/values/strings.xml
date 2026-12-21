@@ -1,4 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">猫爪影视</string>
+    <string name="GoBack">返回上级</string>
+    <string name="About">关于</string>
+    <string name="about_tagline">一只会放电影的猫爪喵——订阅、直播、本地，都给你安排好啦</string>
+    <string name="about_edition">Kotlin 原生版</string>
+    <string name="about_reward_title">打赏作者</string>
+    <string name="about_reward_hint">如果猫爪陪到过你，请作者喝杯咖啡</string>
+    <string name="reward_dialog_hint">选择微信或支付宝查看收款码</string>
+    <string name="reward_wechat">微信</string>
+    <string name="reward_alipay">支付宝</string>
+    <string name="reward_qr_wechat_desc">微信打赏收款码</string>
+    <string name="reward_qr_alipay_desc">支付宝打赏收款码</string>
+    <string name="reward_qr_save">保存</string>
+    <string name="reward_qr_close">关闭</string>
+    <string name="reward_qr_saving">保存中…</string>
+    <string name="reward_qr_saved">收款码已保存到相册</string>
+    <string name="reward_qr_save_failed">保存失败，请重试</string>
+    <string name="about_license">开源协议</string>
+    <string name="about_version">版本</string>
+    <string name="about_runtime">运行环境</string>
+    <string name="about_package">包名</string>
+    <string name="about_group">交流群</string>
+    <string name="about_check_update">检查更新</string>
+    <string name="about_checking">正在检查更新…</string>
+    <string name="about_up_to_date">已是最新版本 %1$s</string>
+    <string name="about_unreachable">暂时连不上更新服务器</string>
+    <string name="about_new_version">发现新版本 %1$s</string>
+    <string name="licenses_title">开源许可</string>
+    <string name="licenses_intro">本应用使用以下主要开源组件，感谢它们的作者。</string>
+    <string name="licenses_modified">已修改</string>
+    <string name="licenses_modifications">许可与来源说明</string>
 </resources>

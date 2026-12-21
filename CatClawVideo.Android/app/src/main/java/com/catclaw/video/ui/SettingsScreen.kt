@@ -79,7 +79,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.catclaw.video.BuildConfig
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.danmaku.DanmakuApi
 import com.catclaw.video.data.device.DeviceProfile
@@ -123,6 +122,7 @@ fun SettingsScreen(
     onOpenSources: () -> Unit,
     onOpenLocalFiles: () -> Unit,
     onOpenDiagnosticLog: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -138,7 +138,6 @@ fun SettingsScreen(
     var showPreview by remember { mutableStateOf(Prefs.showPreview(context)) }
     var autoCrossSource by remember { mutableStateOf(Prefs.autoCrossSource(context)) }
     var showRenderDialog by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showDanmakuApiDialog by remember { mutableStateOf(false) }
@@ -687,9 +686,9 @@ fun SettingsScreen(
                         SettingRow(
                             icon = Icons.Default.Info,
                             title = "关于猫爪影视",
-                            desc = "MIT License · 不内置任何片源",
+                            desc = "版本信息、开源许可、交流群与检查更新",
                             right = { SettingValue("") },
-                            onClick = { showAbout = true },
+                            onClick = onOpenAbout,
                         )
                     }
                 }
@@ -715,29 +714,6 @@ fun SettingsScreen(
                 }
             },
             onDismiss = { confirmClearCache = false },
-        )
-    }
-
-    if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            shape = RoundedCornerShape(Radius.lg),
-            containerColor = CatClaw.colors.surface,
-            titleContentColor = CatClaw.colors.textPrimary,
-            title = { Text("猫爪影视", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Text(
-                    text = "CatClawVideo · 原生安卓客户端\n" +
-                        "版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
-                        "包名 com.catclaw.video.kt\n\n" +
-                        "MIT License · 仅提供播放器与片源解析能力，不内置任何片源。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CatClaw.colors.textSecondary,
-                )
-            },
-            confirmButton = {
-                PrimaryButton(text = "知道了", onClick = { showAbout = false })
-            },
         )
     }
 
