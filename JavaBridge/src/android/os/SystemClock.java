@@ -87,8 +87,16 @@ public class SystemClock {
     private static final java.util.concurrent.atomic.AtomicInteger SLEEP_COUNT = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicLong SLEEP_TOTAL_MS = new java.util.concurrent.atomic.AtomicLong();
 
+    /**
+     * 2026-12-21：诊断默认关闭。壳的后台轮询线程每 50ms sleep 一次（复现实测 7 线程 ≈ 150 次/秒），
+     * 原来每次 sleep 都做 {@code Thread.currentThread().getStackTrace()} 并周期性打 stderr：
+     * 既烧 guest CPU（ART 上抓栈很贵），又把串口刷爆（配合宿主 verbose 日志会反压串口卡死 guest）。
+     * 需要时设 {@code -Dcatclaw.logSleep=1} 再开。
+     */
+    private static final boolean LOG_SLEEP = "1".equals(System.getProperty("catclaw.logSleep"));
+
     private static void logSleepIfEnabled(long ms) {
-        // 无条件统计（不看系统属性：诊断开关属性在本进程可能读不到，先确保能看到调用点）
+        if (!LOG_SLEEP) return;
         int n = SLEEP_COUNT.incrementAndGet();
         long total = SLEEP_TOTAL_MS.addAndGet(ms);
         StackTraceElement[] st = Thread.currentThread().getStackTrace();

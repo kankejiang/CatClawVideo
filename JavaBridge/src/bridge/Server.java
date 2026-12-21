@@ -338,6 +338,7 @@ public class Server {
                                 .put("error", c.getClass().getSimpleName() + ": " + c.getMessage()).toString();
                     }
                     emit(o);
+                    OpWatchdog.end(fid);
                 });
                 continue;
             }
@@ -394,6 +395,7 @@ public class Server {
                             try { Thread.sleep(200); } catch (InterruptedException ie) { break; }
                         }
                         emit(new JSONObject().put("id", fid0).put("done", true).put("finished", doneN.get()).put("total", n).toString());
+                        OpWatchdog.end(fid0);
                     } catch (Throwable t3) {
                         emit(new JSONObject().put("id", fid0).put("done", true).put("error", String.valueOf(t3)).toString());
                     }
@@ -405,7 +407,7 @@ public class Server {
                 // 搜索/切站的多源并发真正并行。轻 op（ping/probe/prefs…）保持同步直答。
                 final JSONObject freq = req;
                 CALL_POOL.submit(() -> {
-                    OpWatchdog.begin(fid, fop);   // 主循环随后的 OP_START 清零会盖掉 begin，任务内重设
+                    OpWatchdog.begin(fid, fop);   // 任务实际开始时间（主循环 entry 记的是入队时间）
                     String o;
                     try {
                         Object result = "call".equals(fop)
@@ -425,7 +427,7 @@ public class Server {
                         o = new JSONObject().put("id", fid).put("ok", false).put("error", sb.toString()).toString();
                     }
                     emit(o);
-                    OP_START.set(0);   // 任务完成：清看门狗（主循环侧的清零发生在提交时，不反映真实完成）
+                    OpWatchdog.end(fid);   // 任务完成：清看门狗
                 });
                 continue;
             }
@@ -455,17 +457,13 @@ public class Server {
                     }
                     case "stackdump" -> {
                         // 自打线程栈（guest 里没有 tombstoned/debuggerd，卡死时这是唯一的眼睛）：
-                        // 全部线程的 name + 状态 + 顶层 12 帧进 stderr（→ 宿主 DiagLog）。
-                        StringBuilder sb = new StringBuilder("\n=== stackdump ===\n");
-                        for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
-                            Thread th = e.getKey();
-                            sb.append("── ").append(th.getName()).append(" state=").append(th.getState())
-                              .append(" daemon=").append(th.isDaemon()).append('\n');
-                            StackTraceElement[] st = e.getValue();
-                            for (int i = 0; i < Math.min(12, st.length); i++) sb.append("    at ").append(st[i]).append('\n');
-                        }
-                        System.err.print(sb.toString());
-                        yield "dumped " + Thread.getAllStackTraces().size() + " threads";
+                        // 全部线程的 name + 状态 + 顶层 20 帧。2026-12-21：默认只随应答返回文本
+                        // （不写 stderr —— 串口堵死时 System.err 写不进去，会导致连应答都发不出；
+                        //  自愈探活也因此能靠 stackdump 是否回包判断 guest 是否真活着）。
+                        // 需要落日志时传 {"op":"stackdump","stderr":true}。
+                        String s = OpWatchdog.stackText("manual");
+                        if (req.optBoolean("stderr", false)) System.err.print("\n" + s);
+                        yield "dumped " + Thread.getAllStackTraces().size() + " threads\n" + s;
                     }
                     case "cookie" -> {
                         // 宿主把某个站点的登录 Cookie 推给桥（2026-11-11）：
@@ -889,7 +887,7 @@ public class Server {
                             .put("error", sb.toString()).toString();
                 }
             emit(out);
-            OP_START.set(0);   // op 已完成：看门狗清零（避免误报下一轮 dump）
+            OpWatchdog.end(id);   // op 已完成：清看门狗
         }
     }
 
@@ -2014,32 +2012,68 @@ public class Server {
                 + (dexLoader != null ? "（" + new File(realJar).getName() + "）" : "（无 realJar，跳过）"));
     }
 
-    /** 一个 op 的处理开始时间（0=空闲）：看门狗据此发现挂死的装载/调用。 */
-    private static final java.util.concurrent.atomic.AtomicLong OP_START = new java.util.concurrent.atomic.AtomicLong(0);
-    private static final java.util.Set<Long> OP_DUMPED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /**
+     * 在途 op 表：id → 「op 名 @ 开始毫秒」。
+     *
+     * <p>2026-12-21 修：原来只有一个全局 OP_START，主循环每收到任何一行（包括宿主
+     * 每 5s 一次的 ping）都会重置它 ⇒ 只要 ping 还在，watchdog 永远不会落地，
+     * 挂死现场一份栈都拿不到。现在按 id 分别计时，ping 不影响真正卡住的 call/load。</p>
+     */
+    private static final java.util.Map<Long, String> OP_INFLIGHT = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Long, Long> OP_BEGAN = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Long, Long> OP_LASTDUMP = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** op 处理超时看门狗：>45s 未完成的 op 把全部线程栈 dump 到 stderr（挂死现场一次，换 id 重置）。 */
+    /** op 处理超时看门狗：单个 op >N 秒（默认 20s）未完成 → 把全部线程栈 dump 到 stderr。 */
     private static final class OpWatchdog {
         static void begin(long id, String op) {
-            OP_DUMPED.clear();
-            OP_START.set(System.currentTimeMillis());
+            OP_INFLIGHT.put(id, op);
+            OP_BEGAN.put(id, System.currentTimeMillis());
+        }
+
+        static void end(long id) {
+            OP_INFLIGHT.remove(id);
+            OP_BEGAN.remove(id);
+            OP_LASTDUMP.remove(id);
+        }
+
+        static String stackText(String tag) {
+            StringBuilder out = new StringBuilder();
+            out.append("=== stackdump ").append(tag).append(" ===\n");
+            for (var e : Thread.getAllStackTraces().entrySet()) {
+                Thread th = e.getKey();
+                StackTraceElement[] st = e.getValue();
+                if (st.length == 0) continue;
+                out.append("── ").append(th.getName()).append(" state=").append(th.getState()).append('\n');
+                for (int i = 0; i < Math.min(20, st.length); i++) out.append("    at ").append(st[i]).append('\n');
+            }
+            return out.toString();
         }
 
         static void start() {
             Thread t = new Thread(() -> {
+                long warnMs = 20_000L;
+                try { warnMs = Long.parseLong(System.getProperty("catclaw.opWarnMs", "20000")); }
+                catch (Throwable ignored) { }
                 while (true) {
-                    long st = OP_START.get();
-                    if (st > 0 && System.currentTimeMillis() - st > 45_000 && OP_DUMPED.add(st)) {
-                        System.err.println("[watchdog] op 已处理超 45s，全线程栈：");
-                        for (var e : Thread.getAllStackTraces().entrySet()) {
-                            if (e.getValue().length == 0) continue;
-                            StringBuilder sb = new StringBuilder("[watchdog] 「").append(e.getKey().getName()).append("」");
-                            for (StackTraceElement f : e.getValue()) sb.append("\n    at ").append(f);
-                            System.err.println(sb);
+                    try {
+                        long now = System.currentTimeMillis();
+                        for (var en : OP_INFLIGHT.entrySet()) {
+                            long id = en.getKey();
+                            Long st = OP_BEGAN.get(id);
+                            if (st == null || now - st < warnMs) continue;
+                            Long last = OP_LASTDUMP.get(id);
+                            if (last != null && now - last < 30_000L) continue;
+                            OP_LASTDUMP.put(id, now);
+                            System.err.println("[watchdog] op " + en.getValue() + " id=" + id
+                                    + " 已处理 " + (now - st) + "ms 仍未完成；在途=" + OP_INFLIGHT.keySet());
+                            String dump = stackText(en.getValue() + " id=" + id + " elapsed=" + (now - st) + "ms");
+                            StringBuilder compact = new StringBuilder();
+                            for (String ln : dump.split("\n")) compact.append("[watchdog] ").append(ln).append('\n');
+                            System.err.print(compact);
+                            try { System.err.println("[watchdog] live=" + bridge.Art.streamState()); } catch (Throwable ignored) { }
                         }
-                        OP_START.set(System.currentTimeMillis());   // 45s 后再 dump 一轮（看现场变化）
-                    }
-                    try { Thread.sleep(5000); } catch (InterruptedException ignored) { return; }
+                    } catch (Throwable ignored) { }
+                    try { Thread.sleep(2000); } catch (InterruptedException ignored) { return; }
                 }
             }, "op-watchdog");
             t.setDaemon(true);

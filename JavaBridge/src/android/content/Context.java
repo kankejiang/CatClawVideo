@@ -85,7 +85,27 @@ public class Context {
     public String getPackageCodePath() { return ""; }
     public int checkCallingOrSelfPermission(String permission) { return 0; }
 
-    public String getPackageName() { System.err.println("[ctx] getPackageName"); return "com.catclaw.video"; }
+    // 2026-12-21：壳的后台轮询线程（merge.n.run / 夸父盘状态机）每 50ms 调一次 getPackageName，
+    // 每次都打一行 System.err → QEMU 串口被刷爆（实测 7 条轮询线程 ~300 行/秒；宿主流式日志一慢
+    // 就反压串口，guest 全体线程卡死在 System.err 锁上 = 「桥卡死、detailContent 超时、00:00 黑屏」）。
+    // 正常路径不再逐次打印；要排障时设 -Dcatclaw.stubLog=1 或环境变量 CATCLAW_STUB_LOG=1。
+    private static final boolean STUB_LOG = "1".equals(System.getProperty("catclaw.stubLog"))
+            || "1".equals(System.getenv("CATCLAW_STUB_LOG"));
+    private static final java.util.concurrent.atomic.AtomicLong PKG_LOGGED =
+            new java.util.concurrent.atomic.AtomicLong(-1_000_000L);
+
+    public String getPackageName() {
+        if (STUB_LOG) {
+            System.err.println("[ctx] getPackageName");
+        } else {
+            long now = System.currentTimeMillis();
+            long last = PKG_LOGGED.get();
+            if (now - last > 60_000L && PKG_LOGGED.compareAndSet(last, now)) {
+                System.err.println("[ctx] getPackageName（高频调用已静默，仅每 60s 提示一次）");
+            }
+        }
+        return "com.catclaw.video";
+    }
     /**
      * ApplicationInfo（2026-11-08）：壳的 FishSoLoader 用 {@code sourceDir} 当"APK 路径"，
      * 直接 zip 打开它读 {@code assets/FishGuard.md5} + {@code .so}（不是走 getAssets()！

@@ -218,7 +218,24 @@ fn pump<R: std::io::Read + Send + 'static>(
     sink: Arc<Mutex<VecDeque<String>>>,
     verbose: bool,
 ) {
+    // 2026-12-21：串口日志绝对不能让读线程阻塞在 stderr 上。
+    // guest 的自旋轮询会以几百行/秒往串口打字；旧实现直接在本线程 eprintln!，
+    // 一旦宿主侧的 stderr 管道（C# DrainArtErrorAsync → art-bridge.log）稍有积压，
+    // 这里的写就会阻塞 → 不再读 QEMU stdout 管道 → QEMU 串口写入阻塞 → guest 全员卡在
+    // System.err 锁上（detailContent 超时 / 桥卡死 / 00:00 黑屏 / qemu 空转 1 核）。
+    // 现在 stdout 永远被本线程及时读走；需要落盘的行走有界队列给独立打印线程，
+    // 队列满就丢日志（并汇总一行 dropped 提示），宁丢日志也不反压 guest。
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(512);
+    let _ = thread::Builder::new()
+        .name("qemu-print".into())
+        .spawn(move || {
+            while let Ok(line) = rx.recv() {
+                eprintln!("[qemu] {line}");
+            }
+        });
     let reader = BufReader::new(reader);
+    let mut dropped: u64 = 0;
+    let mut last_report = std::time::Instant::now();
     for line in reader.lines().map_while(|r| r.ok()) {
         {
             let mut q = sink.lock().unwrap();
@@ -228,7 +245,16 @@ fn pump<R: std::io::Read + Send + 'static>(
             q.push_back(line.clone());
         }
         if verbose || interesting(&line) {
-            eprintln!("[qemu] {line}");
+            use std::sync::mpsc::TrySendError;
+            match tx.try_send(line) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => dropped += 1,
+            }
+            if dropped > 0 && last_report.elapsed() >= std::time::Duration::from_secs(5) {
+                let _ = tx.try_send(format!("[art-host] 串口日志过多，已丢弃 {dropped} 行（不阻塞 guest）"));
+                dropped = 0;
+                last_report = std::time::Instant::now();
+            }
         }
     }
 }

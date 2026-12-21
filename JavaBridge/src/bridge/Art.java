@@ -555,6 +555,13 @@ public final class Art {
      *  这条缓存让「同一次播放的后续 Range 请求」不必再扫一遍。 */
     private static volatile int sStreamPort = 0;
 
+    /** 在途流透传（线程 id → 进度），看门狗/stackdump 时打印，定位卡在探测还是拷贝。 */
+    private static final java.util.Map<Long, String> ACTIVE_STREAMS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String streamState() {
+        return "streams=" + ACTIVE_STREAMS + " ports=" + streamPorts() + " cached=" + sStreamPort;
+    }
+
     /** 一次壳流探测的结果：已读完响应头的 socket + 头字节。 */
     private static final class StreamHit {
         java.net.Socket sock;
@@ -579,6 +586,8 @@ public final class Art {
     private static void streamPassThrough(java.io.OutputStream o, String reqLine, String path,
             java.util.Map<String, String> reqHeaders, java.util.List<String> rawHeaders) {
         StreamHit hit = null;
+        final long tid = Thread.currentThread().getId();
+        final long tStart = System.currentTimeMillis();
         try {
             int gp = GUEST_STREAM_PORT;
             String clean = path;
@@ -591,6 +600,8 @@ public final class Art {
                 }
             }
             String range = reqHeaders.get("range");
+            ACTIVE_STREAMS.put(tid, "probe gp=" + gp + " " + clean + (range == null ? "" : " range=" + range));
+            System.err.println("[art] 流透传开始 " + reqLine + " gp=" + gp + (range == null ? "" : " Range=" + range));
 
             hit = openStream(gp, reqLine, clean, range, null, rawHeaders);
             if (hit == null && sStreamPort > 0 && sStreamPort != gp) hit = openStream(sStreamPort, reqLine, clean, range, null, rawHeaders);
@@ -601,19 +612,28 @@ public final class Art {
                 return;
             }
             sStreamPort = hit.port;
+            System.err.println("[art] 流透传 " + reqLine + " → 端口 " + hit.port + " " + hit.status
+                    + (range == null ? "" : " Range=" + range));
             o.write(hit.head);
+            long sent = 0;
             if (!reqLine.startsWith("HEAD")) {
                 byte[] buf = new byte[65536];
                 int n;
-                while ((n = hit.body.read(buf)) > 0) o.write(buf, 0, n);
+                ACTIVE_STREAMS.put(tid, "copy port=" + hit.port + " " + clean);
+                while ((n = hit.body.read(buf)) > 0) {
+                    o.write(buf, 0, n);
+                    sent += n;
+                }
             }
             o.flush();
-            System.err.println("[art] 流透传 " + reqLine + " → 端口 " + hit.port + " " + hit.status
-                    + (range == null ? "" : " Range=" + range));
+            System.err.println("[art] 流透传完成 " + reqLine + " → 端口 " + hit.port
+                    + " sent=" + sent + "B " + (System.currentTimeMillis() - tStart) + "ms");
         } catch (Throwable e) {
-            System.err.println("[art] 流透传失败: " + e + "  " + reqLine);
+            System.err.println("[art] 流透传失败: " + e + "  " + reqLine
+                    + " (" + (System.currentTimeMillis() - tStart) + "ms)");
             try { writeText(o, 502, String.valueOf(e.getMessage())); } catch (Throwable ignored) { }
         } finally {
+            ACTIVE_STREAMS.remove(tid);
             if (hit != null) try { hit.sock.close(); } catch (Throwable ignored) { }
         }
     }
@@ -855,13 +875,14 @@ public final class Art {
         // jar 源的 loader 挂「桩优先」parent：爬虫代码的 android.* 解析到 ui_stub.dex 桩
         // （≈ JRE 桥语义，Dialog/Toast 桩才能把 UI 事件发出来）；boot 覆盖是已证死路，只能换命名空间。
         ClassLoader sys = stubFirst();
-        // ⚠ 2026-12-20：librarySearchPath 必须和现网 gb.dex（能正常装壳的那版）一样传 "lib"。
-        // 传 nativeLibDir() 的绝对路径 /data/app/catclaw.guest/lib/arm64 时，ART 建的
-        // classloader namespace 不是 bridged → 壳的 DexNative.<clinit> 里 System.load(arm64 so)
-        // 被 dlopen 拒（EM_AARCH64 instead of EM_X86_64）→ guard 装不上。
-        // 旧 gb.dex 反汇编确认：new DexClassLoader(jarPath, cache, "lib", sys)。
+        // ⚠ 2026-12-21：librarySearchPath 必须像现网 gb.dex（能正常装壳的那版）一样传
+        // dir("lib").getAbsolutePath()（= <data.dir>/art/lib，绝对路径）。
+        // 上一版误传字面量 "lib"：ART 据此建出的 classloader namespace 不归 ndk 转译，
+        // 壳的 DexNative.<clinit> 里 System.load(arm64 so) 被 x86_64 linker 拒绝
+        // （EM_AARCH64 instead of EM_X86_64）→ guard 装不上（已反汇编旧 gb.dex 核对：
+        // 旧版就是 const-string "lib" 后接 Art.dir("lib").getAbsolutePath() 再传参）。
         dalvik.system.DexClassLoader loader =
-                new dalvik.system.DexClassLoader(jarPath, cache, "lib", sys);
+                new dalvik.system.DexClassLoader(jarPath, cache, dir("lib").getAbsolutePath(), sys);
         System.err.println("[art] DexClassLoader " + f.getName() + " 就绪"
                 + (sys != Art.class.getClassLoader() ? "（parent=桩优先链）" : ""));
         Class<?> cls = loader.loadClass("com.github.catvod.spider." + className);
