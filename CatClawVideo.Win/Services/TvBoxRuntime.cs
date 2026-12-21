@@ -255,9 +255,30 @@ public static class TvBoxConfigService
     {
         string decodedText;
         string finalUrl;
+        string? previousBundle = null;
         if (NodeCatRuntime.IsConfigUrl(url))
         {
-            decodedText = await NodeCatRuntime.LoadConfigJsonAsync(url);
+            previousBundle = NodeCatRuntime.CurrentBundleId;
+            try
+            {
+                // 返回的站点 api 已带 node:<md5>: 标记，随快照落盘，之后按站点就能找回对应 bundle
+                decodedText = await NodeCatRuntime.LoadConfigJsonAsync(url);
+            }
+            catch
+            {
+                // 新猫源没起来时把之前正在用的 bundle 装回去，别让现有订阅的站点跟着失效
+                if (previousBundle is not null)
+                {
+                    try
+                    {
+                        await NodeCatRuntime.ActivateBundleAsync(previousBundle);
+                    }
+                    catch
+                    {
+                    }
+                }
+                throw;
+            }
             finalUrl = url.Trim();
         }
         else
@@ -287,6 +308,17 @@ public static class TvBoxConfigService
                 _configCachePath = cache;
             }
             WriteActiveSourcePath(cache);
+        }
+        else if (previousBundle is not null && NodeCatRuntime.CurrentBundleId != previousBundle)
+        {
+            // 导入 ≠ 启用：只是预览/导入新猫源时，原来源还在用，把它的 Node 进程恢复回来
+            try
+            {
+                await NodeCatRuntime.ActivateBundleAsync(previousBundle);
+            }
+            catch
+            {
+            }
         }
         return doc;
     }
@@ -327,6 +359,42 @@ public static class TvBoxConfigService
         var doc = Parse(text, cachePath);
         if (activate)
         {
+            if (doc.Sites.Any(NodeCatRuntime.IsNodeSite))
+            {
+                var bundleId = NodeCatRuntime.BundleIdFromSites(doc.Sites);
+                if (bundleId is null)
+                {
+                    // 0.5.0 的旧快照没有 bundle 标记：按导入地址找回对应 bundle，本地找不到就重新拉一次配置
+                    var imported = LoadImports().FirstOrDefault(x =>
+                        string.Equals(x.CachePath, cachePath, StringComparison.OrdinalIgnoreCase));
+                    if (imported is not null && NodeCatRuntime.IsConfigUrl(imported.Url))
+                    {
+                        bundleId = NodeCatRuntime.FindBundleIdByUrl(imported.Url);
+                        if (bundleId is null)
+                        {
+                            try
+                            {
+                                return await LoadFromUrlAsync(imported.Url, imported.Name, activate: true);
+                            }
+                            catch
+                            {
+                                // 离线或源已失效时退回原来的活动 bundle，不阻断启动
+                            }
+                        }
+                    }
+                }
+                if (bundleId is not null)
+                {
+                    try
+                    {
+                        await NodeCatRuntime.ActivateBundleAsync(bundleId);
+                    }
+                    catch
+                    {
+                        // 由真正调用站点时再报错，保持与旧行为一致（不阻断启动/切换）
+                    }
+                }
+            }
             lock (Gate)
             {
                 _config = doc;

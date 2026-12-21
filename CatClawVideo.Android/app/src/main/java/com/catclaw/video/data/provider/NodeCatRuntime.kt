@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.catclaw.video.data.model.VodSite
+import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,25 +21,39 @@ import java.util.concurrent.TimeUnit
  * 猫源（Node.js bundle）适配：订阅入口是 `index.js.md5`，入口 JS 由真实 Node.js
  * 运行时执行，并通过 `global.catServerFactory` 在回环地址提供 /config 和
  * /spider/<key>/<type>/{init,home,category,detail,search,play} JSON 路由。
+ *
+ * Android 用的是进程内嵌的 libnode（node::Start 一个进程只能调一次），所以 Node 侧是一个
+ * 常驻的监督进程（catclaw-bootstrap.js）：加载/切换 bundle 走控制端口的 /reload，旧 bundle 会
+ * 被 stop、关闭服务并清理模块缓存与全局变量；单个 bundle 启动失败也不会结束 Node 进程。
  */
 object NodeCatRuntime {
     private const val TAG = "CatClawNode"
     private val MD5_RE = "^[a-fA-F0-9]{32}$".toRegex()
-    private const val STATUS_TIMEOUT_MS = 45_000L
+    private const val RUNTIME_TIMEOUT_MS = 45_000L
+    private const val RELOAD_TIMEOUT_MS = 300_000L
     private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val controlHttp = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        // 首次加载带外置壳的 bundle（如 9280.kstore.vip）时 Node 内部还要下载数 MB 真身，
+        // 读超时必须足够长，否则客户端超时后监督进程仍在加载。
+        .readTimeout(RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .build()
 
     private data class Active(val md5: String, val index: File, val config: File?, val sourceUrl: String)
     private data class Session(val md5: String, val port: Int)
+    private data class Runtime(val controlPort: Int)
 
+    @Volatile private var runtime: Runtime? = null
     @Volatile private var session: Session? = null
     @Volatile private var sessionThread: Thread? = null
     @Volatile private var active: Active? = null
-    @Volatile private var initialized = false
+    @Volatile private var launchAttempted = false
 
     fun isConfigUrl(url: String): Boolean {
         val clean = url.trim().substringBefore('#').substringBefore('?').lowercase()
@@ -54,8 +70,8 @@ object NodeCatRuntime {
     @Synchronized
     fun loadConfigJson(context: Context, sourceUrl: String): String {
         val bundle = prepareBundle(context, sourceUrl)
-        val activeSession = ensureSession(context, bundle)
-        val text = httpGet("http://127.0.0.1:${activeSession.port}/config")
+        val loaded = ensureSession(context, bundle)
+        val text = httpGet("http://127.0.0.1:${loaded.port}/config", local = true)
         val root = JSONObject(text)
         val video = root.optJSONObject("video") ?: root
         if (video.optJSONArray("sites") == null) throw IOException("猫源 /config 未返回 sites 列表")
@@ -65,6 +81,7 @@ object NodeCatRuntime {
 
     @Synchronized
     fun invoke(route: String, endpoint: String, body: JSONObject): String {
+        if (sessionThread?.isAlive != true) throw IOException("猫源运行时已退出，请重启应用后再试")
         val current = session ?: throw IOException("猫源运行时尚未启动")
         val path = route.trimEnd('/') + "/" + endpoint.trimStart('/')
         val text = httpPost("http://127.0.0.1:${current.port}$path", body.toString())
@@ -77,14 +94,12 @@ object NodeCatRuntime {
     private fun prepareBundle(context: Context, sourceUrl: String): Active {
         val root = root(context)
         val cache = File(root, "bundles")
-        val md5Text = httpGet(sourceUrl, "okhttp/4.x").trim().lowercase()
+        val md5Text = httpGet(sourceUrl.trim(), "okhttp/4.x").trim().lowercase()
         if (!MD5_RE.matches(md5Text)) {
             throw IOException("猫源入口不是合法 MD5 清单：${md5Text.take(80)}")
         }
-        val indexUrl = sourceUrl.removeRange(
-            sourceUrl.lastIndexOf(".md5"),
-            sourceUrl.lastIndexOf(".md5") + 4,
-        )
+        val suffixAt = sourceUrl.trim().lastIndexOf(".md5")
+        val indexUrl = if (suffixAt >= 0) sourceUrl.trim().removeRange(suffixAt, suffixAt + 4) else sourceUrl.trim()
         val dir = File(cache, md5Text).apply { mkdirs() }
         val index = File(dir, "index.js")
         if (!index.isFile || md5Hex(index.readBytes()) != md5Text) {
@@ -94,86 +109,161 @@ object NodeCatRuntime {
             if (actual != md5Text) throw IOException("猫源 index.js 校验失败：期望 $md5Text，实际 $actual")
             index.writeBytes(bytes)
         }
-        // 部分 bundle（当前 CineYore gist）没有独立配置；有则附带，原入口 start({}) 可自行建站点表。
-        val configUrl = sourceUrl.removeRange(
-            sourceUrl.lastIndexOf(".md5"),
-            sourceUrl.lastIndexOf(".md5") + 4,
-        ).replace("/index.js", "/index.config.js")
+        // 部分 bundle（迷你引擎 / 快映 / 马猴）带独立 index.config.js；没有也能跑，原入口 start({})
+        // 会自行建站点表。配置下载失败或拿到 HTML 兜底页时直接忽略，不能把垃圾内容写成 .js。
         val config = File(dir, "index.config.js")
-        if (!config.isFile && configUrl != indexUrl) {
+        val configUrl = siblingConfigUrl(indexUrl)
+        if (!config.isFile && configUrl.isNotEmpty()) {
             runCatching {
                 val bytes = httpGetBytes(configUrl, "okhttp/4.9")
-                if (bytes.isNotEmpty()) config.writeBytes(bytes)
+                if (looksLikeJavaScript(bytes)) config.writeBytes(bytes)
             }
         }
-        val bundle = Active(md5Text, index, config.takeIf { it.isFile }, sourceUrl)
-        active = bundle
-        saveActive(root, bundle)
-        return bundle
+        return Active(md5Text, index, config.takeIf { it.isFile }, sourceUrl.trim())
     }
 
-    private fun snapshot(context: Context, bundle: Active) {
+    private fun siblingConfigUrl(indexUrl: String): String {
+        val cut = listOf(indexUrl.indexOf('?'), indexUrl.indexOf('#'))
+            .filter { it >= 0 }
+            .minOrNull() ?: indexUrl.length
+        val clean = indexUrl.substring(0, cut)
+        val suffix = indexUrl.substring(cut)
+        if (!clean.endsWith("/index.js")) return ""
+        return clean.removeSuffix("index.js") + "index.config.js" + suffix
+    }
+
+    private fun looksLikeJavaScript(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        return head.isNotEmpty() && !head.startsWith("<")
+    }
+
+    private fun snapshot(context: Context) {
         val root = root(context)
         val bootstrap = File(root, "bootstrap.js")
         val asset = context.assets.open("nodejs/catclaw-bootstrap.js").readBytes()
         if (!bootstrap.isFile || !bootstrap.readBytes().contentEquals(asset)) bootstrap.writeBytes(asset)
     }
 
+    /**
+     * 保证 Node 监督进程已经起来：只启动一次 [NodeBridge.start]；之后切换 bundle 都通过
+     * 控制端口的 /reload 完成，不再受「重启应用」限制。
+     */
     @Synchronized
-    private fun ensureSession(context: Context, bundle: Active): Session {
-        val existing = session
-        if (existing != null && existing.md5 == bundle.md5 && sessionThread?.isAlive == true) return existing
-        if (existing != null && existing.md5 != bundle.md5) {
-            throw IOException("猫源运行时已加载 ${existing.md5.take(8)}，请重启应用后再切换 bundle")
-        }
-        if (existing != null && sessionThread?.isAlive != true) {
+    private fun ensureRuntime(context: Context): Runtime {
+        val existing = runtime
+        if (existing != null) {
+            if (sessionThread?.isAlive == true) return existing
+            runtime = null
             session = null
-            sessionThread = null
+            throw IOException("猫源 Node 运行时已退出，请重启应用后再试")
         }
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
             throw IOException("当前设备不是 arm64，猫源内置 Node.js 运行时仅支持 arm64-v8a")
         }
-        snapshot(context, bundle)
         val root = root(context)
-        val bootstrap = File(root, "bootstrap.js")
+        snapshot(context)
         val data = File(root, "work").apply { mkdirs() }
         val status = File(root, "runtime-status.json")
         val errorFile = File(root, "runtime-status.json.err")
-        status.delete(); errorFile.delete()
-        val argv = arrayOf(
-            "node", bootstrap.absolutePath, bundle.index.absolutePath,
-            bundle.config?.absolutePath ?: "-", data.absolutePath, status.absolutePath,
-        )
-        val thread = Thread({
-            try {
-                val code = NodeBridge.start(argv)
-                Log.i(TAG, "Node 运行时退出 code=$code")
-            } catch (t: Throwable) {
-                Log.e(TAG, "Node 运行时启动异常", t)
-                runCatching { errorFile.writeText(t.toString()) }
+        if (!launchAttempted) {
+            status.delete()
+            errorFile.delete()
+            runCatching {
+                val log = File(root, "supervisor.log")
+                if (log.isFile && log.length() > 256 * 1024) log.writeText("")
             }
-        }, "catclaw-nodejs").apply { isDaemon = true; start() }
-        sessionThread = thread
-        val deadline = System.currentTimeMillis() + STATUS_TIMEOUT_MS
+            val bootstrap = File(root, "bootstrap.js")
+            val argv = arrayOf("node", bootstrap.absolutePath, data.absolutePath, status.absolutePath)
+            val thread = Thread({
+                try {
+                    val code = NodeBridge.start(argv)
+                    Log.i(TAG, "Node 运行时退出 code=$code")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Node 运行时启动异常", t)
+                    runCatching { errorFile.writeText(t.toString()) }
+                }
+            }, "catclaw-nodejs").apply { isDaemon = true; start() }
+            sessionThread = thread
+            launchAttempted = true
+        }
+        val thread = sessionThread ?: throw IOException("猫源 Node 运行时未启动")
+        val deadline = System.currentTimeMillis() + RUNTIME_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (errorFile.isFile) throw IOException("猫源启动失败：${errorFile.readText().take(600)}")
+            if (errorFile.isFile) {
+                throw IOException("猫源启动失败：${errorFile.readText().take(600)}")
+            }
             if (status.isFile) {
-                runCatching {
-                    val obj = JSONObject(status.readText())
-                    val port = obj.optInt("port", 0)
-                    if (port > 0) {
-                        val created = Session(bundle.md5, port)
-                        session = created
-                        Log.i(TAG, "Node 猫源运行中 port=$port node=${obj.optString("node")}")
-                        return created
-                    }
+                val parsed = runCatching { JSONObject(status.readText()) }.getOrNull()
+                val controlPort = parsed?.optInt("controlPort", 0) ?: 0
+                if (controlPort > 0) {
+                    val created = Runtime(controlPort)
+                    runtime = created
+                    Log.i(TAG, "Node 猫源监督进程就绪 controlPort=$controlPort node=${parsed?.optString("node")}")
+                    return created
                 }
             }
             if (!thread.isAlive) break
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
-        val detail = if (errorFile.isFile) errorFile.readText().take(600) else "等待端口超时"
-        throw IOException("猫源 Node 启动失败：$detail")
+        if (!thread.isAlive) {
+            throw IOException("猫源 Node 启动失败：" + errorFile.takeIf { it.isFile }?.readText()?.take(600).orEmpty())
+        }
+        throw IOException("猫源 Node 启动超时，请稍后重试")
+    }
+
+    @Synchronized
+    private fun ensureSession(context: Context, bundle: Active): Session {
+        val rt = ensureRuntime(context)
+        val existing = session
+        if (existing != null && existing.md5 == bundle.md5) return existing
+        val previous = active?.takeIf { it.md5 != bundle.md5 }
+        return try {
+            val port = requestReload(rt, context, bundle)
+            val created = Session(bundle.md5, port)
+            session = created
+            active = bundle
+            saveActive(root(context), bundle)
+            created
+        } catch (t: Throwable) {
+            session = null
+            // 换源失败时把之前能用的 bundle 装回去：当前订阅的站点不能跟着新源一起挂掉。
+            if (previous != null) {
+                try {
+                    val port = requestReload(rt, context, previous)
+                    session = Session(previous.md5, port)
+                    active = previous
+                    Log.w(TAG, "新猫源启动失败，已回滚到 ${previous.md5.take(8)}：${t.message}")
+                } catch (rollback: Throwable) {
+                    Log.w(TAG, "猫源回滚失败：${rollback.message}")
+                }
+            }
+            throw if (t is IOException) t else IOException(t.message ?: "猫源启动失败", t)
+        }
+    }
+
+    private fun requestReload(rt: Runtime, context: Context, bundle: Active): Int {
+        val payload = JSONObject()
+            .put("index", bundle.index.absolutePath)
+            .put("config", bundle.config?.absolutePath ?: "")
+            .put("md5", bundle.md5)
+            .put("roots", JSONArray().put(root(context).absolutePath))
+        val text = httpPost(
+            "http://127.0.0.1:${rt.controlPort}/reload",
+            payload.toString(),
+            controlHttp,
+            local = true,
+            timeoutMessage = "切换猫源超时",
+        )
+        val obj = JSONObject(text)
+        if (!obj.optBoolean("ok", false)) {
+            val error = obj.optString("error").take(600)
+            throw IOException(error.ifBlank { "猫源启动失败" })
+        }
+        val port = obj.optInt("port", 0)
+        if (port <= 0) throw IOException("猫源运行时没有返回有效端口")
+        return port
     }
 
     private fun saveActive(root: File, bundle: Active) {
@@ -187,8 +277,22 @@ object NodeCatRuntime {
         tmp.renameTo(File(root, "active.json"))
     }
 
-    private fun httpGet(url: String, ua: String = "okhttp/4.x"): String {
-        val req = Request.Builder().url(url).header("User-Agent", ua).build()
+    private fun requestBuilder(url: String, ua: String? = null, local: Boolean = false): Request.Builder {
+        val builder = Request.Builder().url(url)
+        // OkHttp 不会自动把 URL 里的 user:pass 转成 Basic 认证头（如猫源
+        // https://user:pass@catpaw.douer.me/index.js.md5），需要手工补。
+        val parsed = url.toHttpUrlOrNull()
+        if (parsed != null && (parsed.username.isNotEmpty() || parsed.password.isNotEmpty())) {
+            builder.header("Authorization", Credentials.basic(parsed.username, parsed.password))
+        }
+        if (!ua.isNullOrEmpty()) builder.header("User-Agent", ua)
+        // 本地回环请求（控制端口 / 当前 bundle 服务）每次换源后端口会变，不复用连接。
+        if (local) builder.header("Connection", "close")
+        return builder
+    }
+
+    private fun httpGet(url: String, ua: String = "okhttp/4.x", local: Boolean = false): String {
+        val req = requestBuilder(url, ua, local).build()
         http.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} $url ${body.take(120)}")
@@ -197,7 +301,7 @@ object NodeCatRuntime {
     }
 
     private fun httpGetBytes(url: String, ua: String): ByteArray {
-        val req = Request.Builder().url(url).header("User-Agent", ua).build()
+        val req = requestBuilder(url, ua).build()
         http.newCall(req).execute().use { resp ->
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} $url")
@@ -205,14 +309,24 @@ object NodeCatRuntime {
         }
     }
 
-    private fun httpPost(url: String, json: String): String {
-        val req = Request.Builder().url(url)
+    private fun httpPost(
+        url: String,
+        json: String,
+        client: OkHttpClient = http,
+        local: Boolean = true,
+        timeoutMessage: String = "猫源请求超时",
+    ): String {
+        val req = requestBuilder(url, local = local)
             .post(json.toRequestBody(JSON_TYPE))
             .build()
-        http.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} $body".take(500))
-            return body
+        try {
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} $body".take(500))
+                return body
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IOException(timeoutMessage)
         }
     }
 
