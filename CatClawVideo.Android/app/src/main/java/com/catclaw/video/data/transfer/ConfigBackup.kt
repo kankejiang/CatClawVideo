@@ -31,6 +31,7 @@ object ConfigBackup {
             put("danmaku", Prefs.danmaku(context))
             put("danmakuApi", Prefs.danmakuApi(context))
             put("danmakuUseDefault", Prefs.danmakuUseDefault(context))
+            put("danmakuBlockWords", JSONArray(Prefs.danmakuBlockWords(context)))
             put("playbackSpeed", Prefs.playbackSpeed(context).toDouble())
             put("resizeMode", Prefs.resizeMode(context))
             put("softwareDecode", Prefs.softwareDecode(context))
@@ -118,6 +119,12 @@ object ConfigBackup {
             if (prefs.has("danmakuApi")) Prefs.setDanmakuApi(context, prefs.optString("danmakuApi"))
             if (prefs.has("danmakuUseDefault")) {
                 Prefs.setDanmakuUseDefault(context, prefs.optBoolean("danmakuUseDefault"))
+            }
+            prefs.optJSONArray("danmakuBlockWords")?.let { arr ->
+                Prefs.setDanmakuBlockWords(
+                    context,
+                    buildList { for (i in 0 until arr.length()) add(arr.optString(i)) },
+                )
             }
             if (prefs.has("playbackSpeed")) {
                 Prefs.setPlaybackSpeed(context, prefs.optDouble("playbackSpeed", 1.0).toFloat())

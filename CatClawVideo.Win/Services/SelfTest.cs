@@ -40,6 +40,7 @@ public static class SelfTest
             TestEpgParser();
             TestDanmakuParsers();
             TestAssBuilder();
+            TestDanmakuBlockWords();
             TestBackupPackaging();
             TestPrefsClamp();
             TestPlaybackStoreRoundTrip();
@@ -634,6 +635,180 @@ public static class SelfTest
         Check("ASS 分片: 不分片时含全部 cue", dFull == 40, $"全片 {dFull} 条");
     }
 
+    // ── 弹幕屏蔽词（规则 + 本地 fixture 端到端）────────────────────
+
+    /// <summary>
+    /// 弹幕屏蔽词：纯规则判定 + 本地假弹弹play 接口跑真 <see cref="DanmakuService.BuildAssForAsync"/>。
+    /// <para>只临时改内存里的 AppPrefs.Current 字段，最后无条件还原且不调 Save，磁盘上的 prefs.json 不动；
+    /// 生成到真实缓存目录的 ASS 在读完后删掉。</para>
+    /// </summary>
+    private static void TestDanmakuBlockWords()
+    {
+        // ① 规则解析：trim、去空行、关键词/正则、非法正则整条忽略；"/正则/" 之外的 / 当普通关键词
+        var rules = DanmakuService.ParseBlockRules(" 剧透党 \r\n\r\n/^\\d+$/\n/[invalid\n/(/\nABC");
+        Check("屏蔽词: 规则条数=4（空行剔除、非法正则忽略）", rules.Count == 4,
+            $"实际 {rules.Count}: {string.Join(" | ", rules.Select(r => (r.IsRegex ? "R:" : "K:") + r.Pattern))}");
+        Check("屏蔽词: 关键词包含匹配（忽略大小写）",
+            DanmakuService.IsBlocked("前面有剧透党出没", rules) && DanmakuService.IsBlocked("xxxabcxxx", rules));
+        var regexOnly = DanmakuService.ParseBlockRules("/^\\d+$/");
+        Check("屏蔽词: /正则/ 匹配（^\\d+$ 只命中纯数字）",
+            regexOnly.Count == 1 && regexOnly[0].IsRegex &&
+            DanmakuService.IsBlocked("123456", regexOnly) &&
+            !DanmakuService.IsBlocked("abc123", regexOnly) &&
+            !DanmakuService.IsBlocked("123abc", regexOnly));
+        Check("屏蔽词: 不命中的普通弹幕放行", !DanmakuService.IsBlocked("正常弹幕一条", rules));
+        Check("屏蔽词: 空规则时不拦任何弹幕",
+            DanmakuService.ParseBlockRules("  \n\n ").Count == 0 &&
+            !DanmakuService.IsBlocked("随便什么", DanmakuService.ParseBlockRules(null)));
+
+        // ② 指纹：空=0；非空为 8 位 hex 且对首尾空白不敏感（Clamp 已 trim，双保险）
+        var tagA = DanmakuService.BlockTag("剧透党\n/^\\d+$/");
+        Check("屏蔽词: BlockTag 空=0", DanmakuService.BlockTag("") == "0" && DanmakuService.BlockTag(null) == "0");
+        Check("屏蔽词: BlockTag 是 8 位小写 hex",
+            tagA.Length == 8 && tagA.All(c => char.IsAsciiHexDigitLower(c) || char.IsAsciiDigit(c)), tagA);
+        Check("屏蔽词: BlockTag 对首尾空白不敏感",
+            tagA == DanmakuService.BlockTag("  剧透党\n/^\\d+$/  "));
+
+        // ③ 端到端：本地假弹弹play 接口
+        var port = FreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        try
+        {
+            listener.Start();
+        }
+        catch (Exception ex)
+        {
+            Check("屏蔽词: 本地 fixture 启动", false, ex.Message);
+            return;
+        }
+
+        const string commentJson = """
+            {"count":6,"comments":[
+              {"cid":1,"p":"5.0,1,25,16777215,[2026-01-01]","m":"剧透党来了"},
+              {"cid":2,"p":"6.0,1,25,16777215,[2026-01-01]","m":"123456"},
+              {"cid":3,"p":"7.0,1,25,16777215,[2026-01-01]","m":"正常弹幕A"},
+              {"cid":4,"p":"8.0,1,25,16777215,[2026-01-01]","m":"hello 剧透党"},
+              {"cid":5,"p":"9.0,1,25,16777215,[2026-01-01]","m":"Keeping Me"},
+              {"cid":6,"p":"10.0,1,25,16777215,[2026-01-01]","m":"abc 123"}
+            ]}
+            """;
+        var server = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    return;
+                }
+                var raw = ctx.Request.RawUrl ?? "";
+                string body;
+                if (raw.StartsWith("/api/v2/search/episodes", StringComparison.Ordinal))
+                {
+                    // 第一段搜不到剧集，逼它走 search/anime → bangumi → comment 的兜底链路
+                    body = "{\"episodes\":[]}";
+                }
+                else if (raw.StartsWith("/api/v2/search/anime", StringComparison.Ordinal))
+                {
+                    body = "{\"animes\":[{\"animeId\":777,\"animeTitle\":\"自检影片\"}]}";
+                }
+                else if (raw.StartsWith("/api/v2/bangumi/777", StringComparison.Ordinal))
+                {
+                    body = "{\"bangumi\":{\"episodes\":[{\"episodeId\":424242,\"episodeTitle\":\"第1集\"}]}}";
+                }
+                else if (raw.StartsWith("/api/v2/comment/424242", StringComparison.Ordinal))
+                {
+                    body = commentJson;
+                }
+                else
+                {
+                    body = "{}";
+                }
+                var bytes = Encoding.UTF8.GetBytes(body);
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                ctx.Response.Close();
+            }
+        });
+
+        var prefs = AppPrefs.Current;
+        var oldApi = prefs.DanmakuApi;
+        var oldWords = prefs.DanmakuBlockWords;
+        var created = new List<string>();
+        var film = new Film
+        {
+            Title = "自检影片屏蔽词",
+            RealSiteKey = "selftest",
+            RealItemId = "block-" + DateTime.Now.Ticks,
+            SourceName = "自检",
+        };
+        try
+        {
+            prefs.DanmakuApi = $"http://127.0.0.1:{port}";
+            prefs.DanmakuBlockWords = "剧透党\n/^\\d+$/";
+
+            var res = DanmakuService.BuildAssForAsync(film, "第 1 集", 600, null, 0)
+                .GetAwaiter().GetResult();
+            if (res.FilePath.Length > 0) created.Add(res.FilePath);
+            Check("屏蔽词 E2E: 取到全部 6 条原始弹幕", res.TotalCount == 6, $"实际 {res.TotalCount}（{res.Message}）");
+            Check("屏蔽词 E2E: 屏蔽 3 条（关键词 2 + 正则 1）", res.Blocked == 3, $"实际 {res.Blocked}");
+            Check("屏蔽词 E2E: 保留 3 条挂给播放器", res.Count == 3, $"实际 {res.Count}");
+            var fileName = Path.GetFileName(res.FilePath);
+            Check("屏蔽词 E2E: 文件名带屏蔽词指纹（缓存随规则失效）",
+                fileName.Contains("-b" + tagA + "-c0.ass", StringComparison.Ordinal), fileName);
+            var assText = res.FilePath.Length > 0 && File.Exists(res.FilePath) ? File.ReadAllText(res.FilePath) : "";
+            Check("屏蔽词 E2E: 命中词/正则的弹幕不在 ASS 里",
+                !assText.Contains("剧透党", StringComparison.Ordinal) && !assText.Contains("123456", StringComparison.Ordinal),
+                "");
+            Check("屏蔽词 E2E: 未命中的弹幕都还在 ASS 里",
+                assText.Contains("正常弹幕A", StringComparison.Ordinal) &&
+                assText.Contains("Keeping Me", StringComparison.Ordinal) &&
+                assText.Contains("abc 123", StringComparison.Ordinal), "");
+            Check("屏蔽词 E2E: 返回消息带已屏蔽条数",
+                res.Message.Contains("已屏蔽 3 条", StringComparison.Ordinal), res.Message);
+
+            // 同一部片换一套全屏蔽规则：不读旧 ASS 缓存（指纹变了），返回「全部被过滤」
+            prefs.DanmakuBlockWords = "/.*/";
+            var all = DanmakuService.BuildAssForAsync(film, "第 1 集", 600, null, 0)
+                .GetAwaiter().GetResult();
+            if (all.FilePath.Length > 0) created.Add(all.FilePath);
+            Check("屏蔽词 E2E: 规则全命中时返回可读原因且不挂空轨",
+                all.FilePath.Length == 0 && all.Blocked == 6 &&
+                all.Message.Contains("弹幕全部被屏蔽词过滤", StringComparison.Ordinal),
+                $"path='{all.FilePath}' blocked={all.Blocked} msg='{all.Message}'");
+
+            // 清空屏蔽词：文件名回到 -b0-，6 条全保留
+            prefs.DanmakuBlockWords = "";
+            var plain = DanmakuService.BuildAssForAsync(film, "第 1 集", 600, null, 0)
+                .GetAwaiter().GetResult();
+            if (plain.FilePath.Length > 0) created.Add(plain.FilePath);
+            Check("屏蔽词 E2E: 清空屏蔽词后全部放行且指纹回到 b0",
+                plain.Blocked == 0 && plain.Count == 6 &&
+                Path.GetFileName(plain.FilePath).Contains("-b0-c0.ass", StringComparison.Ordinal),
+                $"blocked={plain.Blocked} count={plain.Count} file={Path.GetFileName(plain.FilePath)}");
+        }
+        catch (Exception ex)
+        {
+            Check("屏蔽词 E2E: 链路", false, ex.ToString());
+        }
+        finally
+        {
+            prefs.DanmakuApi = oldApi;
+            prefs.DanmakuBlockWords = oldWords;
+            foreach (var path in created)
+            {
+                try { File.Delete(path); } catch { }
+            }
+            try { listener.Stop(); } catch { }
+            try { server.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+    }
+
     // ── 备份打包 ─────────────────────────────────────────────────
 
     private static void TestBackupPackaging()
@@ -680,5 +855,36 @@ public static class SelfTest
         Check("偏好: 搜索站点数被夹到 >=1", clamped.SearchMaxSites >= 1, $"{clamped.SearchMaxSites}");
         Check("偏好: 未知主题回落合法色板",
             clamped.Theme is "theater" or "black" or "warm", clamped.Theme);
+
+        // 按影片记忆 / 弹幕屏蔽词：脏数据夹取（不落盘）
+        var c2 = AppPrefs.Clamp(new PrefsData
+        {
+            DanmakuBlockWords = " 剧透党 \r\n\r\n剧透党\n/^\\d+$/\n\t\n",
+            FilmSkips = new Dictionary<string, SkipMarkData>
+            {
+                ["k#1"] = new() { StartMs = 7000, EndMs = 0 },
+                ["k#2"] = new() { StartMs = 100, EndMs = 99_999_999 },
+                ["k#3"] = new() { StartMs = 0, EndMs = 0 },
+                ["  "] = new() { StartMs = 1000, EndMs = 0 },
+            },
+            FilmPlayback = new Dictionary<string, FilmPlaybackData>
+            {
+                ["k#1"] = new() { Speed = 99, Aspect = "bogus", AudioTrack = " off ", SubTrack = "" },
+                ["k#2"] = new(),
+                ["k#3"] = new() { Speed = 0.01, Aspect = "16:9" },
+            },
+        });
+        Check("偏好: 屏蔽词去重/去空行/trim",
+            c2.DanmakuBlockWords == "剧透党\n/^\\d+$/", "[" + c2.DanmakuBlockWords.Replace("\n", "\\n") + "]");
+        Check("偏好: 片头片尾越界夹回、双 0 与空 key 剔除",
+            c2.FilmSkips.Count == 2 &&
+            c2.FilmSkips["k#1"] is { StartMs: 7000, EndMs: 0 } &&
+            c2.FilmSkips["k#2"] is { StartMs: 100, EndMs: 7_200_000 },
+            string.Join("; ", c2.FilmSkips.Select(kv => $"{kv.Key}={kv.Value.StartMs}/{kv.Value.EndMs}")));
+        Check("偏好: 单影片偏好倍速夹 0.25–4、非法比例置空、空记录剔除",
+            c2.FilmPlayback.Count == 2 &&
+            c2.FilmPlayback["k#1"] is { Speed: 4.0, Aspect: null, AudioTrack: "off", SubTrack: null } &&
+            c2.FilmPlayback["k#3"] is { Speed: 0.25, Aspect: "16:9" },
+            string.Join("; ", c2.FilmPlayback.Select(kv => $"{kv.Key} s={kv.Value.Speed} a={kv.Value.Aspect} au={kv.Value.AudioTrack}")));
     }
 }

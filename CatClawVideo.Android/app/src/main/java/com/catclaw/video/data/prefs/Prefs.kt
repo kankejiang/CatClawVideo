@@ -46,6 +46,14 @@ object Prefs {
     fun setDanmakuUseDefault(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("danmaku.useDefault", value).apply()
 
+    /** 弹幕屏蔽词：每行一条，/正则/ 写法可用；点播 / 直播弹幕共用。 */
+    fun danmakuBlockWords(context: Context): List<String> = readList(context, "danmaku.blockWords")
+
+    fun setDanmakuBlockWords(context: Context, words: List<String>) {
+        val clean = words.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(200)
+        writeList(context, "danmaku.blockWords", clean)
+    }
+
     /** 播放倍速；1.0 为常速，播放页选过之后下次进入沿用。 */
     fun playbackSpeed(context: Context): Float = sp(context).getFloat("play.speed", 1f)
 

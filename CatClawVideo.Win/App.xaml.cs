@@ -17,6 +17,26 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        // 排障用：WinUI 3 在无调试器时未处理异常会静默退出，至少留一行线索
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => LogLifecycle("UnhandledException: " + e.ExceptionObject);
+        UnhandledException += (_, e) => LogLifecycle("App.UnhandledException: " + e.Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => LogLifecycle("UnobservedTaskException: " + e.Exception);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => LogLifecycle("ProcessExit");
+        LogLifecycle("App ctor");
+    }
+
+    private static void LogLifecycle(string message)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "lifecycle.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+        }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

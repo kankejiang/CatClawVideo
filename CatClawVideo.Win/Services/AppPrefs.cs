@@ -155,6 +155,7 @@ public static class AppPrefs
         d.DanmakuOpacity = Math.Clamp(d.DanmakuOpacity <= 0 ? 0.85 : d.DanmakuOpacity, 0.2, 1.0);
         d.DanmakuSeconds = Math.Clamp(d.DanmakuSeconds <= 0 ? 10.0 : d.DanmakuSeconds, 4.0, 20.0);
         d.DanmakuApi = (d.DanmakuApi ?? "").Trim();
+        d.DanmakuBlockWords = NormalizeBlockWords(d.DanmakuBlockWords);
         d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
         d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
         d.LiveFavorites ??= new List<string>();
@@ -171,7 +172,119 @@ public static class AppPrefs
             .ToList();
         d.VideoAspect = string.IsNullOrWhiteSpace(d.VideoAspect) ? "fit" : d.VideoAspect.Trim();
         d.DecoderMode = string.IsNullOrWhiteSpace(d.DecoderMode) ? "auto-safe" : d.DecoderMode.Trim();
+        d.FilmSkips = NormalizeSkips(d.FilmSkips);
+        d.FilmPlayback = NormalizeFilmPlayback(d.FilmPlayback);
         return d;
+    }
+
+    // ── 按影片记忆：片头片尾 / 播放偏好 ─────────────────────────
+
+    /// <summary>影片级 key（站点#条目）；本地文件 / 测试信号等非真实条目返回空串（不记忆）。</summary>
+    public static string FilmKey(Film? film)
+    {
+        if (film is not { IsReal: true }) return "";
+        var site = (film.RealSiteKey ?? "").Trim();
+        var item = (film.RealItemId ?? "").Trim();
+        return site.Length == 0 || item.Length == 0 ? "" : $"{site}#{item}";
+    }
+
+    public static SkipMarkData? GetSkip(string filmKey)
+        => filmKey.Length > 0 && Current.FilmSkips.TryGetValue(filmKey, out var value) ? value : null;
+
+    /// <summary>更新某部片的片头 / 片尾（毫秒）；两项都为 0 就删掉这条记录。</summary>
+    public static void SetSkip(string filmKey, int startMs, int endMs)
+    {
+        if (filmKey.Length == 0) return;
+        var start = Math.Clamp(startMs, 0, 6 * 3600 * 1000);
+        var end = Math.Clamp(endMs, 0, 2 * 3600 * 1000);
+        if (start == 0 && end == 0)
+        {
+            Current.FilmSkips.Remove(filmKey);
+        }
+        else
+        {
+            Current.FilmSkips[filmKey] = new SkipMarkData { StartMs = start, EndMs = end };
+        }
+        Save();
+    }
+
+    public static FilmPlaybackData? GetFilmPlayback(string filmKey)
+        => filmKey.Length > 0 && Current.FilmPlayback.TryGetValue(filmKey, out var value) ? value : null;
+
+    /// <summary>修改并落盘某部片的倍速 / 画面比例 / 音轨 / 字幕轨记忆。</summary>
+    public static void UpdateFilmPlayback(string filmKey, Action<FilmPlaybackData> mutate)
+    {
+        if (filmKey.Length == 0 || mutate is null) return;
+        if (!Current.FilmPlayback.TryGetValue(filmKey, out var data))
+        {
+            data = new FilmPlaybackData();
+            Current.FilmPlayback[filmKey] = data;
+        }
+        mutate(data);
+        if (data.Speed is null && data.Aspect is null && data.AudioTrack is null && data.SubTrack is null)
+        {
+            Current.FilmPlayback.Remove(filmKey);
+        }
+        Save();
+    }
+
+    private static string NormalizeBlockWords(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
+            .Select(x => x.Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .Take(200);
+        return string.Join("\n", lines);
+    }
+
+    private static Dictionary<string, SkipMarkData> NormalizeSkips(Dictionary<string, SkipMarkData>? source)
+    {
+        var result = new Dictionary<string, SkipMarkData>(StringComparer.Ordinal);
+        if (source is null) return result;
+        foreach (var (rawKey, value) in source)
+        {
+            var key = rawKey?.Trim() ?? "";
+            if (key.Length == 0 || value is null) continue;
+            var start = Math.Clamp(value.StartMs, 0, 6 * 3600 * 1000);
+            var end = Math.Clamp(value.EndMs, 0, 2 * 3600 * 1000);
+            if (start == 0 && end == 0) continue;
+            if (result.Count >= 400) break;
+            result[key] = new SkipMarkData { StartMs = start, EndMs = end };
+        }
+        return result;
+    }
+
+    private static Dictionary<string, FilmPlaybackData> NormalizeFilmPlayback(Dictionary<string, FilmPlaybackData>? source)
+    {
+        var result = new Dictionary<string, FilmPlaybackData>(StringComparer.Ordinal);
+        if (source is null) return result;
+        foreach (var (rawKey, value) in source)
+        {
+            var key = rawKey?.Trim() ?? "";
+            if (key.Length == 0 || value is null) continue;
+            var aspect = value.Aspect?.Trim();
+            if (aspect is not ("fit" or "fill" or "16:9" or "4:3" or "original")) aspect = null;
+            var data = new FilmPlaybackData
+            {
+                Speed = value.Speed is > 0 ? Math.Clamp(value.Speed.Value, 0.25, 4.0) : null,
+                Aspect = aspect,
+                AudioTrack = CleanTrackKey(value.AudioTrack),
+                SubTrack = CleanTrackKey(value.SubTrack),
+            };
+            if (data.Speed is null && data.Aspect is null && data.AudioTrack is null && data.SubTrack is null) continue;
+            if (result.Count >= 400) break;
+            result[key] = data;
+        }
+        return result;
+    }
+
+    private static string? CleanTrackKey(string? value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return null;
+        return text.Length > 200 ? text[..200] : text;
     }
 }
 
@@ -225,6 +338,9 @@ public sealed class PrefsData
     /// <summary>自定义弹幕接口，空 = 用内置 danmaku 接口</summary>
     public string DanmakuApi { get; set; } = "";
 
+    /// <summary>弹幕屏蔽词：每行一条，命中的弹幕不显示；/正则/ 写法按正则匹配。</summary>
+    public string DanmakuBlockWords { get; set; } = "";
+
     public int DanmakuFontSize { get; set; } = 42;
 
     public double DanmakuOpacity { get; set; } = 0.85;
@@ -234,6 +350,13 @@ public sealed class PrefsData
 
     /// <summary>弹幕区域占比（0.25/0.5/0.75/1.0 三档常用）</summary>
     public double DanmakuArea { get; set; } = 0.5;
+
+    // ── 按影片记忆：片头片尾跳过 / 手选播放偏好 ─────────────────
+    /// <summary>片头片尾跳过（key = 站点#条目；对齐 Android Prefs.skip.start/skip.end）。</summary>
+    public Dictionary<string, SkipMarkData> FilmSkips { get; set; } = new();
+
+    /// <summary>按影片记住的手选倍速 / 画面比例 / 音轨 / 字幕轨。</summary>
+    public Dictionary<string, FilmPlaybackData> FilmPlayback { get; set; } = new();
 
     // ── 搜索 / 片库 ───────────────────────────────────────────────
     /// <summary>聚合搜索最多搜多少个站点（64 = 全部；对齐安卓「所有可搜索站点都搜」）</summary>
@@ -276,4 +399,22 @@ public sealed class PrefsData
 
     /// <summary>是否已看过首次使用引导</summary>
     public bool FirstRunDone { get; set; }
+}
+
+/// <summary>片头 / 片尾跳过（毫秒）：片头 = 起播下限；片尾 = 距结尾剩余该值时自动下一集。</summary>
+public sealed class SkipMarkData
+{
+    public int StartMs { get; set; }
+    public int EndMs { get; set; }
+}
+
+/// <summary>按影片记住的播放偏好；null 字段 = 没选过，沿用全局默认。</summary>
+public sealed class FilmPlaybackData
+{
+    public double? Speed { get; set; }
+    public string? Aspect { get; set; }
+    /// <summary>音轨签名（lang|title|codec）或 "off"。</summary>
+    public string? AudioTrack { get; set; }
+    /// <summary>字幕轨签名（lang|title|codec）或 "off"。</summary>
+    public string? SubTrack { get; set; }
 }

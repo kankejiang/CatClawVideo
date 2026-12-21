@@ -94,6 +94,17 @@ public sealed partial class DetailPage : Page
             // 找不到对应影片时不能把 mpv 留在后台。
             AppServices.StopAllPlayback();
         }
+        // 「继续播放」进来：先按历史记录对齐线路/选集（真实线路不匹配时在详情加载后再夹紧），随后自动起播内嵌小窗。
+        var autoPlay = AppServices.PendingDetailAutoPlay;
+        AppServices.PendingDetailAutoPlay = null;
+        var autoPlayPreview = !adoptPreview && autoPlay is not null &&
+                              string.Equals(autoPlay.FilmId, _film.Id, StringComparison.Ordinal);
+        if (autoPlayPreview)
+        {
+            _episode = Math.Max(1, autoPlay!.EpisodeIndex + 1);
+            _film.CurrentEpisode = _episode;
+            _lineIndex = Math.Max(0, autoPlay.LineIndex);
+        }
         ResetCrossSourceForNavigation(_film);
         _favoriteSourceId = _film.RealSiteKey ?? "";
         _favoriteItemId = _film.RealItemId ?? "";
@@ -105,7 +116,7 @@ public sealed partial class DetailPage : Page
             {
                 AdoptPreviewHandoff(handoff!);
             }
-            _ = LoadRealDetailAsync();
+            _ = LoadRealDetailAsync(autoPlayPreview);
             _ = SyncFavoriteAsync();
             StartPendingCrossSourceIfNeeded();
         }
@@ -119,7 +130,7 @@ public sealed partial class DetailPage : Page
         }
     }
 
-    private async Task LoadRealDetailAsync()
+    private async Task LoadRealDetailAsync(bool autoPlayPreview = false)
     {
         try
         {
@@ -132,11 +143,26 @@ public sealed partial class DetailPage : Page
         finally
         {
             _detailLoading = false;
+            if (autoPlayPreview && _film.PlayLines.Count > 0)
+            {
+                // 线路/选集按历史记录对齐到真实线路结构上；进度由 StartPreviewAsync → ResolvePreviewStartAsync 从历史续上。
+                _lineIndex = Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1);
+                var line = _film.PlayLines[_lineIndex];
+                if (line.Episodes.Count > 0)
+                {
+                    _episode = Math.Clamp(_episode, 1, line.Episodes.Count);
+                    _film.CurrentEpisode = _episode;
+                }
+            }
             ShowFilm();
         }
         if (_film.IsReal && _film.PlayLines.Count == 0)
         {
             await HandleCrossSourceDetailUnavailableAsync();
+        }
+        if (autoPlayPreview && _film.PlayLines.Count > 0)
+        {
+            await StartPreviewAsync();
         }
     }
 
@@ -555,6 +581,9 @@ public sealed partial class DetailPage : Page
         {
             return;
         }
+        // 换片前先把小窗 mpv 停掉并关掉它的壳流连接：否则旧流还挂在 guest 壳的中转服务上，
+        // 新详情/新流和旧流叠在一起，夸父盘这类单连接壳流容易让后续 detailContent 超时/卡死。
+        StopPreview(resetUi: false);
         Frame.Navigate(typeof(DetailPage), vm.Film.Id);
     }
 

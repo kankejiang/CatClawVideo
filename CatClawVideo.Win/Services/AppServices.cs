@@ -19,6 +19,9 @@ public static class AppServices
     /// <summary>全屏播放页 → 详情小窗的播放器交接；只由 DetailPage 接管，接管后立即清掉。</summary>
     public static DetailPreviewHandoff? PendingDetailPreview { get; set; }
 
+    /// <summary>「继续播放」→ 详情页：详情加载完自动起播内嵌小窗；只由 DetailPage 消费，消费后立即清掉。</summary>
+    public static DetailAutoPlayRequest? PendingDetailAutoPlay { get; set; }
+
     /// <summary>播放页失败后，进入详情页时直接打开跨源找回；值为请求来源 `sourceId#itemId`。</summary>
     public static string? PendingCrossSourceRequest { get; set; }
 
@@ -30,6 +33,7 @@ public static class AppServices
     public static void StopAllPlayback()
     {
         PendingDetailPreview = null;
+        PendingDetailAutoPlay = null;
         try
         {
             if (_core is not null)
@@ -57,8 +61,6 @@ public sealed class PlayerRequest
     public bool IsTestSignal { get; set; }
     /// <summary>详情页小窗交接进全屏时带上的当前播放位置（秒）；0 = 按续播历史决定。</summary>
     public double StartPosition { get; set; }
-    /// <summary>进入 PlayerPage 后直接切到系统全屏（详情页小窗/首页播放/续播都直达满屏，不再先开带标题栏的窗口）。</summary>
-    public bool StartFullScreen { get; set; }
 
     // ── 直播模式 ─────────────────────────────────────────────────
     /// <summary>直播：隐藏进度条与选集、显示 LIVE 标识、不记播放历史。</summary>
@@ -73,6 +75,17 @@ public sealed class PlayerRequest
 
     /// <summary>直播：当前频道在 <see cref="LiveChannels"/> 里的下标。</summary>
     public int LiveChannelIndex { get; set; }
+}
+
+/// <summary>
+/// 「继续播放」进入影片详情页后的自动起播请求：
+/// 详情页按历史记录里的线路 / 选集对齐后，自动起播内嵌小窗（播放位置由详情页从播放历史续上）。
+/// </summary>
+public sealed class DetailAutoPlayRequest
+{
+    public string FilmId { get; set; } = "";
+    public int LineIndex { get; set; }
+    public int EpisodeIndex { get; set; }
 }
 
 /// <summary>海报墙卡片：把字符串封面转成 BitmapImage，避免 XAML 直接绑 string 不生效。</summary>

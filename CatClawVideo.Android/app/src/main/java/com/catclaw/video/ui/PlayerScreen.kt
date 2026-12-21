@@ -123,6 +123,7 @@ import com.catclaw.video.app.AppContainer
 import com.catclaw.video.app.MediaInfo
 import com.catclaw.video.app.PlayerHandoff
 import com.catclaw.video.data.danmaku.DanmakuApi
+import com.catclaw.video.data.danmaku.DanmakuFilter
 import com.catclaw.video.data.danmaku.DanmakuSource
 import com.catclaw.video.data.device.DeviceProfile
 import com.catclaw.video.data.dlna.DlnaCast
@@ -131,10 +132,11 @@ import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
-import com.catclaw.video.data.player.AudioTrackMemory
 import com.catclaw.video.data.player.PlaybackRules
 import com.catclaw.video.data.player.SubtitleDelay
 import com.catclaw.video.data.player.ThirdPartyPlayer
+import com.catclaw.video.data.player.TrackMatch
+import com.catclaw.video.data.player.TrackMemory
 import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.provider.PlayUrlSniffer
 import com.catclaw.video.data.provider.WebPlaybackResolver
@@ -244,8 +246,13 @@ fun PlayerScreen(
     }
     var triedSourceIndexes by remember { mutableStateOf(setOf(initialSourceIndex)) }
     var statusText by remember { mutableStateOf("") }
-    var danmakuCues by remember {
+    // 原始弹幕与「按屏蔽词过滤后」的弹幕分开存：屏蔽词改了立即重算，不用重新拉接口
+    var danmakuAllCues by remember {
         mutableStateOf<List<com.catclaw.video.data.danmaku.DanmakuSource.Cue>>(emptyList())
+    }
+    var danmakuRulesTick by remember { mutableIntStateOf(0) }
+    val danmakuCues = remember(danmakuAllCues, danmakuRulesTick) {
+        DanmakuFilter.filter(danmakuAllCues, Prefs.danmakuBlockWords(context))
     }
     var danmakuOn by remember { mutableStateOf(Prefs.danmaku(context)) }
     var playing by remember { mutableStateOf(initialHandoff?.playing ?: false) }
@@ -323,11 +330,9 @@ fun PlayerScreen(
     /** 最近一次已知播放位置：外部播放器期间内置 player 为空，切回时用它续播。 */
     var lastKnownPositionMs by remember { mutableLongStateOf(initialPositionMs) }
 
-    /** 音轨记忆键：换片 / 换线路 / 换集会自然区分。 */
-    val audioMemoryKey = remember(item.sourceKey, item.id, sourceIndex, episodeIndex) {
-        val src = sourceList.getOrNull(sourceIndex)
-        val ep = src?.episodes?.getOrNull(episodeIndex) ?: src?.episodes?.firstOrNull()
-        AudioTrackMemory.key(item.sourceKey, item.id, src?.name.orEmpty(), ep?.name)
+    /** 轨道记忆键（对齐 TVBox AudioTrackMemory 升级版）：按影片记，切集 / 换线都沿用。 */
+    val filmMemoryKey = remember(item.sourceKey, item.id) {
+        TrackMemory.filmKey(item.sourceKey, item.id)
     }
 
     // 弹幕样式（弹幕设置弹窗改完后实时回读）
@@ -345,6 +350,8 @@ fun PlayerScreen(
         danmakuScroll = Prefs.danmakuShowScroll(context)
         danmakuTop = Prefs.danmakuShowTop(context)
         danmakuBottom = Prefs.danmakuShowBottom(context)
+        // 屏蔽词可能改了：触发过滤后的弹幕列表重算
+        danmakuRulesTick++
     }
 
     // 外挂字幕：按影片记住用户选过的文件（SAF 持久授权）
@@ -446,18 +453,25 @@ fun PlayerScreen(
         showControls()
     }
 
-    fun selectAudio(option: TrackOption) {
+    fun applyAudio(option: TrackOption) {
         val p = player ?: return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setOverrideForType(
                 TrackSelectionOverride(option.group.mediaTrackGroup, option.index)
             )
             .build()
-        // 记住用户的选择，下次进入同一集自动沿用
-        AudioTrackMemory.save(audioMemoryKey, option.groupOrdinal, option.index)
     }
 
-    fun selectText(option: TrackOption) {
+    fun selectAudio(option: TrackOption) {
+        applyAudio(option)
+        // 记住用户的选择：按影片记忆，下一集 / 换线自动沿用
+        TrackMemory.save(
+            context, filmMemoryKey, TrackMemory.KIND_AUDIO,
+            option.label, option.groupOrdinal, option.index,
+        )
+    }
+
+    fun applyText(option: TrackOption) {
         val p = player ?: return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setOverrideForType(
@@ -467,11 +481,25 @@ fun PlayerScreen(
             .build()
     }
 
-    fun disableSubtitles() {
+    fun selectText(option: TrackOption) {
+        applyText(option)
+        TrackMemory.save(
+            context, filmMemoryKey, TrackMemory.KIND_TEXT,
+            option.label, option.groupOrdinal, option.index,
+        )
+    }
+
+    fun applyDisableSubtitles() {
         val p = player ?: return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
+    }
+
+    fun disableSubtitles() {
+        applyDisableSubtitles()
+        // 明确关闭字幕也要记住，下一集不再自动冒出来
+        TrackMemory.saveOff(context, filmMemoryKey, TrackMemory.KIND_TEXT)
     }
 
     fun toggleSubtitles() {
@@ -916,7 +944,7 @@ fun PlayerScreen(
         val usableTpl = tpl?.takeIf {
             !it.contains("127.0.0.1") && !it.contains("localhost")
         }
-        danmakuCues = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             var cues = if (!usableTpl.isNullOrBlank()) {
                 runCatching { DanmakuSource.load(usableTpl, item.title, epName) }
                     .getOrDefault(emptyList())
@@ -932,7 +960,15 @@ fun PlayerScreen(
             }
             cues
         }
-        if (danmakuCues.isNotEmpty()) statusText = "弹幕 ${danmakuCues.size} 条"
+        danmakuAllCues = loaded
+        // 状态栏按屏蔽后的数量报（LaunchedEffect 闭包里的 danmakuCues 是旧值，这里直接算）
+        val visible = DanmakuFilter.filter(loaded, Prefs.danmakuBlockWords(context))
+        val blocked = loaded.size - visible.size
+        if (visible.isNotEmpty()) {
+            statusText = if (blocked > 0) "弹幕 ${visible.size} 条（屏蔽 $blocked）" else "弹幕 ${visible.size} 条"
+        } else if (loaded.isNotEmpty()) {
+            statusText = "弹幕全部被屏蔽词过滤（${loaded.size} 条）"
+        }
     }
 
     // 建/重建 player（换集、换线、换外挂字幕、换播放器、换解码方式都会走这里）
@@ -1012,8 +1048,20 @@ fun PlayerScreen(
             pendingSeekMs = 0L
         }
 
-        // 音轨记忆只恢复一次；换集 / 换线由新的 LaunchedEffect 重新开始
+        // 轨道记忆只恢复一次；换集 / 换线由新的 LaunchedEffect 重新开始
         var audioRestored = false
+        var textRestored = false
+
+        // 把记住的轨道映射回当前流的 TrackOption（标签对上才用，对不上返回 null）
+        fun pickRemembered(options: List<TrackOption>, saved: TrackMemory.SavedTrack): TrackOption? {
+            val hit = TrackMatch.pick(
+                TrackMatch.Saved(saved.label, saved.groupOrdinal, saved.index),
+                options.map { TrackMatch.Candidate(it.label, it.groupOrdinal, it.index) },
+            ) ?: return null
+            return options.firstOrNull {
+                it.groupOrdinal == hit.groupOrdinal && it.index == hit.index
+            }
+        }
 
         val playerListener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1031,16 +1079,26 @@ fun PlayerScreen(
                 audioTracks = collectTracks(tracks, C.TRACK_TYPE_AUDIO, "音轨")
                 textTracks = collectTracks(tracks, C.TRACK_TYPE_TEXT, "字幕")
                 subtitlesEnabled = textTracks.any { it.selected }
-                // 沿用上一次选中的音轨（只有多音轨时才恢复）
+                // 沿用上一次手选的音轨（只有多音轨时才恢复；按影片记忆，切集 / 换线都生效）
                 if (!audioRestored && audioTracks.size > 1) {
                     audioRestored = true
-                    AudioTrackMemory.load(audioMemoryKey)?.let { saved ->
-                        audioTracks
-                            .firstOrNull {
-                                it.groupOrdinal == saved.first && it.index == saved.second
-                            }
-                            ?.takeIf { !it.selected }
-                            ?.let { selectAudio(it) }
+                    TrackMemory.load(context, filmMemoryKey, TrackMemory.KIND_AUDIO)
+                        ?.takeIf { !it.off }
+                        ?.let { saved -> pickRemembered(audioTracks, saved) }
+                        ?.takeIf { !it.selected }
+                        ?.let { applyAudio(it) }
+                }
+                // 字幕轨：上次手选的那条，或明确关了字幕 —— 同样按影片沿用
+                if (!textRestored && textTracks.isNotEmpty()) {
+                    textRestored = true
+                    TrackMemory.load(context, filmMemoryKey, TrackMemory.KIND_TEXT)?.let { saved ->
+                        if (saved.off) {
+                            if (subtitlesEnabled) applyDisableSubtitles()
+                        } else {
+                            pickRemembered(textTracks, saved)
+                                ?.takeIf { !it.selected || !subtitlesEnabled }
+                                ?.let { applyText(it) }
+                        }
                     }
                 }
             }
@@ -2243,10 +2301,11 @@ fun PlayerScreen(
                         runCatching { DanmakuSource.parseAny(content) }.getOrDefault(emptyList())
                     }
                     if (cues.isNotEmpty()) {
-                        danmakuCues = cues
+                        danmakuAllCues = cues
+                        danmakuRulesTick++
                         danmakuOn = true
                         Prefs.setDanmaku(context, true)
-                        statusText = "弹幕 ${cues.size} 条"
+                        statusText = "弹幕 ${DanmakuFilter.filter(cues, Prefs.danmakuBlockWords(context)).size} 条"
                     }
                     showDanmakuSearch = false
                 }

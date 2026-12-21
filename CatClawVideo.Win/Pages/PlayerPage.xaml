@@ -7,7 +7,7 @@
     <Grid PointerMoved="PlayerRoot_PointerMoved">
         <Image x:Name="PlayerMedia" Stretch="UniformToFill" HorizontalAlignment="Center"
                VerticalAlignment="Center" />
-        <Grid x:Name="VideoHost" Margin="0,78,0,122" Background="Transparent" Visibility="Collapsed" />
+        <Grid x:Name="VideoHost" Margin="0" Background="Transparent" Visibility="Collapsed" />
         <Border x:Name="PlaybackNotice" Visibility="Collapsed" Canvas.ZIndex="20" HorizontalAlignment="Center"
                 VerticalAlignment="Center" MaxWidth="520" Padding="28,24"
                 Background="#E6120E0A" BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
@@ -197,6 +197,15 @@
                                        Foreground="{StaticResource MutedBrush}" />
                         </StackPanel>
                     </Button>
+                    <Button x:Name="SkipButton" Style="{StaticResource PlayerChipButtonStyle}"
+                            Click="Skip_Click" AutomationProperties.Name="跳过片头片尾" ToolTipService.ToolTip="跳过片头片尾">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
+                                      Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock x:Name="SkipText" Text="跳过" FontSize="11"
+                                       Foreground="{StaticResource MutedBrush}" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
@@ -208,9 +217,9 @@
                                       Foreground="{StaticResource PaperBrush}" />
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource PlayerControlButtonStyle}" Click="FullScreen_Click"
+                    <Button x:Name="FullScreenButton" Style="{StaticResource PlayerControlButtonStyle}" Click="FullScreen_Click"
                             ToolTipService.ToolTip="全屏" AutomationProperties.Name="全屏">
-                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE740;" FontSize="18"
+                        <FontIcon x:Name="FullScreenIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE740;" FontSize="18"
                                   Foreground="{StaticResource PaperBrush}" />
                     </Button>
                 </StackPanel>

@@ -153,10 +153,27 @@ internal static class PlaybackRowFactory
         };
     }
 
-    /// <summary>按历史条目续播：重建 Film 后交给播放器。</summary>
-    internal static void Resume(HistoryItemDto entry)
+    /// <summary>
+    /// 按历史条目续播：重建 Film 后进影片详情页，并请求详情页自动起播内嵌小窗
+    /// （不再直达全屏播放页；播放位置由详情页的小窗按播放历史续上）。
+    /// </summary>
+    internal static void Resume(HistoryItemDto entry, Frame frame)
     {
-        var film = new Film
+        var film = BuildHistoryFilm(entry);
+        CatalogStore.Register(film);
+        AppServices.PendingDetailAutoPlay = new DetailAutoPlayRequest
+        {
+            FilmId = film.Id,
+            LineIndex = entry.LineIndex,
+            EpisodeIndex = entry.EpisodeIndex,
+        };
+        frame.Navigate(typeof(DetailPage), film.Id);
+    }
+
+    /// <summary>历史条目 → 影片模型（首页「继续观看」与历史列表「继续播放」共用）。</summary>
+    internal static Film BuildHistoryFilm(HistoryItemDto entry)
+    {
+        return new Film
         {
             Id = $"hist-{entry.SourceId}-{entry.ItemId}",
             Title = entry.Title,
@@ -169,17 +186,6 @@ internal static class PlaybackRowFactory
             RemotePosterUrl = entry.Cover,
             CurrentEpisode = entry.EpisodeIndex + 1,
         };
-        CatalogStore.Register(film);
-        App.MainWindow?.OpenPlayer(new PlayerRequest
-        {
-            Film = film,
-            Episode = entry.EpisodeIndex + 1,
-            EpisodeName = entry.EpisodeName,
-            SourceName = entry.SourceId,
-            LineIndex = entry.LineIndex,
-            EpisodeIndex = entry.EpisodeIndex,
-            StartFullScreen = true,
-        });
     }
 
     /// <summary>打开收藏对应详情页（先回首页再进详情，保持返回栈合理）。</summary>

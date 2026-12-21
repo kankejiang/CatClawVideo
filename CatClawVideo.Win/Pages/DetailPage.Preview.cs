@@ -624,8 +624,6 @@ public sealed partial class DetailPage
             EpisodeIndex = epIdx,
             Info = active ? _previewInfo : null,
             StartPosition = active ? _previewPosition : 0,
-            // 小窗右下角「全屏」= 直接满屏播放（对齐 Android 详情页 openFullscreen），不再先进入带标题栏的窗口播放页。
-            StartFullScreen = true,
         };
         if (active)
         {

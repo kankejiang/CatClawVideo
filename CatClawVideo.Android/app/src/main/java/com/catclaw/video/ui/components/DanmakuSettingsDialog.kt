@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -48,13 +51,15 @@ fun DanmakuSettingsDialog(
     var showScroll by remember { mutableStateOf(Prefs.danmakuShowScroll(context)) }
     var showTop by remember { mutableStateOf(Prefs.danmakuShowTop(context)) }
     var showBottom by remember { mutableStateOf(Prefs.danmakuShowBottom(context)) }
+    // 屏蔽词：每行一条，/正则/ 写法可用；改动即写盘，播放页按它实时重算弹幕
+    var blockWords by remember { mutableStateOf(Prefs.danmakuBlockWords(context).joinToString("\n")) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         title = { Text("弹幕设置", color = colors.textPrimary) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 SliderRow(
                     label = "字号",
                     valueText = "${(fontScale * 100).roundToInt()}%",
@@ -114,6 +119,19 @@ fun DanmakuSettingsDialog(
                         Prefs.setDanmakuShowBottom(context, it)
                         onChange()
                     },
+                )
+                Spacer(Modifier.height(8.dp))
+                CatClawTextField(
+                    value = blockWords,
+                    onValueChange = {
+                        blockWords = it
+                        Prefs.setDanmakuBlockWords(context, it.split('\n'))
+                        onChange()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp, max = 104.dp),
+                    label = "屏蔽词（每行一个，/正则/ 可用）",
+                    placeholder = "例：剧透党 或 /^[0-9]+$/",
+                    singleLine = false,
                 )
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = {

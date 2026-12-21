@@ -242,6 +242,18 @@
                                 </StackPanel>
                             </Border>
                             <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <StackPanel>
+                                    <TextBlock Text="弹幕屏蔽词" FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="每行一条，命中的弹幕不显示；用 /正则/ 写法可按规则匹配（如 /^[0-9]+$/）。"
+                                               Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                    <TextBox x:Name="DanmakuBlockBox" Style="{StaticResource FormTextBoxStyle}" Height="78"
+                                             Margin="0,8,0,0" AcceptsReturn="True" TextWrapping="Wrap"
+                                             PlaceholderText="例：剧透党&#x0a;/^[0-9]+$/"
+                                             LostFocus="DanmakuBlock_LostFocus" />
+                                </StackPanel>
+                            </Border>
+                            <Border Padding="0,13" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                 <Grid>
                                     <StackPanel>
                                         <TextBlock Text="弹幕字号" FontSize="13.5" FontWeight="SemiBold"

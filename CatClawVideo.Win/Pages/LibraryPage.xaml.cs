@@ -136,7 +136,7 @@ public sealed partial class LibraryPage : Page
     }
 
     // 行构建与跳转行为统一在 PlaybackRowFactory（历史页/收藏页/本概览页三处共用）。
-    private void Resume(HistoryItemDto entry) => PlaybackRowFactory.Resume(entry);
+    private void Resume(HistoryItemDto entry) => PlaybackRowFactory.Resume(entry, Frame);
 
     private void OpenFavorite(FavoriteItemDto entry) => PlaybackRowFactory.OpenFavorite(entry, Frame);
 

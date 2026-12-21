@@ -2,6 +2,7 @@ using CatClawVideo.Win.Services;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -83,6 +84,15 @@ public sealed partial class PlayerPage : Page
     private int _switchAttempts;
     private bool _autoNextPending;
 
+    // ── 按影片记忆：片头片尾 / 手选音轨字幕轨（对齐 Android skip + TrackMemory）──
+    /// <summary>影片级 key（站点#条目）；非订阅条目为空串 = 不记忆。</summary>
+    private string _filmKey = "";
+    private double _skipStartSec;
+    private double _skipEndSec;
+    private bool _skipEndFired;
+    /// <summary>每次 load 递增：异步恢复轨道 / 挂弹幕时判断自己是否已被切集换线作废。</summary>
+    private int _loadGeneration;
+
     // ── 直播叠加层（对齐 Android 横屏）────────────────────────────────
     private List<LiveChannel> _liveChannels = new();
     private int _liveIndex;
@@ -118,6 +128,20 @@ public sealed partial class PlayerPage : Page
             SourceName = "",
         };
 
+        // 按影片回读上次的倍速 / 画面比例 / 片头片尾（新片用全局默认）
+        _filmKey = AppPrefs.FilmKey(_request.Film);
+        if (_filmKey.Length > 0)
+        {
+            var filmPrefs = AppPrefs.GetFilmPlayback(_filmKey);
+            _speed = filmPrefs?.Speed is > 0 ? filmPrefs.Speed.Value : AppPrefs.Current.DefaultSpeed;
+            _aspect = string.IsNullOrWhiteSpace(filmPrefs?.Aspect)
+                ? AppPrefs.Current.VideoAspect
+                : filmPrefs!.Aspect!;
+            var skip = AppPrefs.GetSkip(_filmKey);
+            _skipStartSec = (skip?.StartMs ?? 0) / 1000.0;
+            _skipEndSec = (skip?.EndMs ?? 0) / 1000.0;
+        }
+
         ToolTipService.SetToolTip(BackButton, _request.IsLive ? "返回上一页" : "返回影片详情");
     }
 
@@ -133,9 +157,10 @@ public sealed partial class PlayerPage : Page
         UpdateToolbarLabels();
         ApplyLiveChrome(_request.IsLive);
         UpdateMeta();
-        if (_request.StartFullScreen && !_request.IsLive)
+        if (!_request.IsLive)
         {
-            // 详情页小窗的「全屏」/首页「播放正片」/续播：一次点击直接进入系统全屏，不再经过带标题栏的窗口态播放页。
+            // 点播播放页只有系统全屏一种形态（没有带标题栏的窗口态）：
+            // 详情页小窗的全屏 / 本地文件直达满屏（首页「播放正片」/「继续播放」先进详情页自动起播小窗，再从小窗全屏）。
             // 必须等本帧 Loaded 返回后再切 presenter：在导航/Loaded 里同步 SetPresenter 会重入挂死 UI 线程（已实测）。
             DispatcherQueue.TryEnqueue(() => SetFullScreen(true));
         }
@@ -229,6 +254,15 @@ public sealed partial class PlayerPage : Page
         _coreReady = false;
         _eofHandled = false;
         _autoNextPending = false;
+        _skipEndFired = false;
+        var loadGen = ++_loadGeneration;
+        // 片头跳过：起播位置不早于片头（对齐 Android：max(续播, 片头)）
+        var skippedIntro = false;
+        if (!_request.IsLive && _skipStartSec > 0.5 && startSeconds + 0.5 < _skipStartSec)
+        {
+            startSeconds = _skipStartSec;
+            skippedIntro = true;
+        }
         StopMpv();
         PlaybackNotice.Visibility = Visibility.Collapsed;
         PlayerMedia.Visibility = Visibility.Collapsed;
@@ -283,6 +317,17 @@ public sealed partial class PlayerPage : Page
             {
                 _position = startSeconds;
             }
+            // 恢复上次手选的音轨 / 字幕轨（有记忆才等轨道列出来，最多约 4 秒），然后才挂弹幕：
+            // 这样「上次关了字幕」恢复成 sid=no 之后，弹幕仍能按既有规则挂到 secondary-sid / sid。
+            await RestoreFilmTracksAsync(loadGen, waitSeconds: 4);
+            if (loadGen != _loadGeneration || _shutdown || !_ready)
+            {
+                return;
+            }
+            if (skippedIntro)
+            {
+                App.MainWindow?.ShowStatus($"已跳过片头 · 从 {FormatTime(_skipStartSec)} 起播");
+            }
             // 默认开弹幕：偏好开着就自动拉一次（失败只在状态栏提示，不影响播放）
             if (_danmakuOn && !_request.IsLive)
             {
@@ -322,7 +367,7 @@ public sealed partial class PlayerPage : Page
                 ["name"] = "hwdec",
                 ["value"] = AppPrefs.Current.DecoderMode,
             });
-            await ApplyAspectAsync(_aspect);
+            await ApplyAspectAsync(_aspect, remember: false);
             await AppServices.Core.CallAsync("player.set", new JsonObject
             {
                 ["name"] = "sub-scale",
@@ -344,7 +389,7 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>画面比例：fit/fill 用 panscan，16:9 / 4:3 / original 用 aspect-override。</summary>
-    private async Task ApplyAspectAsync(string aspect)
+    private async Task ApplyAspectAsync(string aspect, bool remember = true)
     {
         if (!_coreReady)
         {
@@ -367,6 +412,11 @@ public sealed partial class PlayerPage : Page
         }
         _aspect = aspect;
         AspectText.Text = AspectLabel(aspect);
+        if (remember && _filmKey.Length > 0)
+        {
+            // 同片切集 / 换线保留手选画面比例（对齐 Android videoResizeMode）
+            AppPrefs.UpdateFilmPlayback(_filmKey, fp => fp.Aspect = aspect);
+        }
     }
 
     private static string AspectLabel(string aspect) => aspect switch
@@ -383,6 +433,22 @@ public sealed partial class PlayerPage : Page
         SpeedText.Text = $"{_speed:0.0}×";
         AspectText.Text = AspectLabel(_aspect);
         SetDanmakuLabel();
+        UpdateSkipChip();
+    }
+
+    /// <summary>片头片尾按钮：设过就亮品牌色（对齐 Android 跳过按钮 tint）。</summary>
+    private void UpdateSkipChip()
+    {
+        var active = _skipStartSec > 0.5 || _skipEndSec > 0.5;
+        SkipText.Foreground = active
+            ? (Brush)Application.Current.Resources["AccentBrush"]
+            : (Brush)Application.Current.Resources["MutedBrush"];
+        SkipButton.BorderBrush = active
+            ? (Brush)Application.Current.Resources["AccentBrush"]
+            : new SolidColorBrush(ColorHelper.FromArgb(0x2A, 0xEF, 0xE6, 0xD6));
+        SkipButton.Background = active
+            ? (Brush)Application.Current.Resources["AccentSoftBrush"]
+            : new SolidColorBrush(ColorHelper.FromArgb(0x14, 0xEF, 0xE6, 0xD6));
     }
 
     private void SetDanmakuLabel()
@@ -669,6 +735,20 @@ public sealed partial class PlayerPage : Page
                 return;
             }
 
+            // 片尾跳过：距结尾剩余不足阈值时直接下一集（对齐 Android skipEnd / TVBox et）
+            if (!_request.IsLive && !_skipEndFired && _skipEndSec > 0.5 &&
+                _duration > 0 && _position > 0 && _position + _skipEndSec >= _duration)
+            {
+                _skipEndFired = true;
+                if (HasNextEpisode())
+                {
+                    _autoNextPending = false;
+                    App.MainWindow?.ShowStatus($"已跳过片尾（{FormatTime(_skipEndSec)}）· 下一集");
+                    await GoToNextEpisodeAsync();
+                    return;
+                }
+            }
+
             _playing = !state.Paused;
             _suppressSeek = true;
             SeekSlider.Maximum = Math.Max(1, _duration);
@@ -891,6 +971,11 @@ public sealed partial class PlayerPage : Page
     {
         _speed = Math.Clamp(speed, 0.25, 4.0);
         SpeedText.Text = $"{_speed:0.0}×";
+        if (_filmKey.Length > 0)
+        {
+            // 同片切集 / 换线保留手选倍速（对齐 Android videoSpeed）
+            AppPrefs.UpdateFilmPlayback(_filmKey, fp => fp.Speed = _speed);
+        }
         if (!_coreReady)
         {
             return;
@@ -964,7 +1049,7 @@ public sealed partial class PlayerPage : Page
         menu.ShowAt(AudioButton);
     }
 
-    private async Task SetAudioTrackAsync(int id)
+    private async Task SetAudioTrackAsync(int id, bool remember = true)
     {
         if (!_coreReady)
         {
@@ -981,6 +1066,141 @@ public sealed partial class PlayerPage : Page
         catch (Exception ex)
         {
             App.MainWindow?.ShowStatus("切换音轨失败：" + ex.Message);
+            return;
+        }
+        if (!remember || _filmKey.Length == 0)
+        {
+            return;
+        }
+        // 记住手选音轨：按「语言|标题|编码」签名存，切集 / 换线时按签名找回来
+        var key = "off";
+        if (id > 0)
+        {
+            try
+            {
+                var tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
+                var index = tracks.Audio.FindIndex(t => t.Id == id);
+                if (index < 0)
+                {
+                    return;
+                }
+                key = TrackKey(tracks.Audio[index], index);
+            }
+            catch
+            {
+                return;
+            }
+        }
+        AppPrefs.UpdateFilmPlayback(_filmKey, fp => fp.AudioTrack = key);
+    }
+
+    /// <summary>轨道签名：语言 | 标题 | 编码（全空时退回 #序号）。</summary>
+    private static string TrackSignature(PlayerTrackDto track)
+        => $"{track.Lang.Trim().ToLowerInvariant()}|{track.Title.Trim().ToLowerInvariant()}|{track.Codec.Trim().ToLowerInvariant()}";
+
+    private static string TrackKey(PlayerTrackDto track, int ordinal)
+    {
+        var signature = TrackSignature(track);
+        return signature == "||" ? $"#{ordinal}" : signature;
+    }
+
+    /// <summary>对白字幕轨：排除弹幕外挂轨（它是 App 自己挂的，不属于用户字幕记忆）。</summary>
+    private static List<PlayerTrackDto> DialogueSubtitles(PlayerTracksDto tracks)
+        => tracks.Sub.Where(t => !(t.External && t.Title.Contains("弹幕"))).ToList();
+
+    private static int? FindTrackId(List<PlayerTrackDto> list, string key)
+    {
+        if (key.StartsWith('#'))
+        {
+            return int.TryParse(key.AsSpan(1), out var ordinal) && ordinal >= 0 && ordinal < list.Count
+                ? list[ordinal].Id
+                : null;
+        }
+        foreach (var track in list)
+        {
+            if (TrackSignature(track) == key)
+            {
+                return track.Id;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 恢复按影片记住的手选音轨 / 字幕轨（对齐 Android TrackMemory）。
+    /// 刚 loadfile 时 mpv 的 track-list 可能还没出来，所以最多轮询等 <paramref name="waitSeconds"/> 秒；
+    /// 没有记忆时立刻返回，不拖慢起播。
+    /// </summary>
+    private async Task RestoreFilmTracksAsync(int loadGen, int waitSeconds)
+    {
+        if (_request.IsLive || _filmKey.Length == 0)
+        {
+            return;
+        }
+        var filmPrefs = AppPrefs.GetFilmPlayback(_filmKey);
+        var wantAudio = filmPrefs?.AudioTrack is { Length: > 0 };
+        var wantSub = filmPrefs?.SubTrack is { Length: > 0 };
+        if (!wantAudio && !wantSub)
+        {
+            return;
+        }
+        PlayerTracksDto? tracks = null;
+        var deadline = DateTime.UtcNow.AddSeconds(Math.Max(1, waitSeconds));
+        while (loadGen == _loadGeneration && _coreReady && !_shutdown)
+        {
+            try
+            {
+                tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
+            }
+            catch
+            {
+                tracks = null;
+            }
+            if (tracks is { Count: > 0 })
+            {
+                break;
+            }
+            if (DateTime.UtcNow >= deadline)
+            {
+                return;
+            }
+            await Task.Delay(220);
+        }
+        if (tracks is null || tracks.Count == 0 || loadGen != _loadGeneration || !_coreReady)
+        {
+            return;
+        }
+        if (wantAudio)
+        {
+            var audio = filmPrefs!.AudioTrack!;
+            if (audio == "off")
+            {
+                await SetAudioTrackAsync(-1, remember: false);
+            }
+            else
+            {
+                var id = FindTrackId(tracks.Audio, audio);
+                if (id is not null)
+                {
+                    await SetAudioTrackAsync(id.Value, remember: false);
+                }
+            }
+        }
+        if (wantSub && loadGen == _loadGeneration && _coreReady)
+        {
+            var sub = filmPrefs!.SubTrack!;
+            if (sub == "off")
+            {
+                await SetSubtitleTrackAsync(-1, remember: false);
+            }
+            else
+            {
+                var id = FindTrackId(DialogueSubtitles(tracks), sub);
+                if (id is not null)
+                {
+                    await SetSubtitleTrackAsync(id.Value, remember: false);
+                }
+            }
         }
     }
 
@@ -1055,7 +1275,7 @@ public sealed partial class PlayerPage : Page
         menu.ShowAt(SubtitleButton);
     }
 
-    private async Task SetSubtitleTrackAsync(int id)
+    private async Task SetSubtitleTrackAsync(int id, bool remember = true)
     {
         if (!_coreReady)
         {
@@ -1072,7 +1292,34 @@ public sealed partial class PlayerPage : Page
         catch (Exception ex)
         {
             App.MainWindow?.ShowStatus("切换字幕失败：" + ex.Message);
+            return;
         }
+        if (!remember || _filmKey.Length == 0)
+        {
+            return;
+        }
+        // 记住手选字幕轨（含「关闭字幕」）：按签名存，切集 / 换线找回
+        var key = "off";
+        if (id > 0)
+        {
+            try
+            {
+                var tracks = await AppServices.Core.CallAsync<PlayerTracksDto>("player.tracks");
+                var list = DialogueSubtitles(tracks);
+                var index = list.FindIndex(t => t.Id == id);
+                if (index < 0 || list[index].External)
+                {
+                    // 弹幕轨 / 本机外挂字幕：只对当前这一集有效，不写进字幕记忆
+                    return;
+                }
+                key = TrackKey(list[index], index);
+            }
+            catch
+            {
+                return;
+            }
+        }
+        AppPrefs.UpdateFilmPlayback(_filmKey, fp => fp.SubTrack = key);
     }
 
     private async Task AdjustSubtitleDelayAsync(double delta)
@@ -1225,9 +1472,10 @@ public sealed partial class PlayerPage : Page
             }
             await AttachDanmakuTrackAsync(ass.FilePath, ass.Count);
             _danmakuChunk = ass.Chunk;
+            var blocked = ass.Blocked > 0 ? $" · 已屏蔽 {ass.Blocked} 条" : "";
             App.MainWindow?.ShowStatus(ass.TotalCount > ass.Count
-                ? $"弹幕已开启（本段 {ass.Count} / 全片 {ass.TotalCount} 条）"
-                : $"弹幕已开启（{ass.Count} 条）");
+                ? $"弹幕已开启（本段 {ass.Count} / 全片 {ass.TotalCount} 条{blocked}）"
+                : $"弹幕已开启（{ass.Count} 条{blocked}）");
         }
         catch (Exception ex)
         {
@@ -1352,6 +1600,113 @@ public sealed partial class PlayerPage : Page
             // 播放器还没就绪或轨道已不存在：忽略
         }
         DanmakuService.ClearLastTrack();
+    }
+
+    // ── 片头片尾跳过（对齐 Android skip.start / skip.end + 跳过弹窗）────
+
+    private void Skip_Click(object sender, RoutedEventArgs e)
+    {
+        // 菜单文案与落点都用「打开菜单这一刻」的进度，避免点下去时已经过去几秒
+        var menuPos = _position;
+        var menuDur = _duration;
+        var menu = new MenuFlyout();
+        if (menuDur > 0)
+        {
+            menu.Items.Add(new MenuFlyoutItem
+            {
+                Text = $"当前 {FormatTime(menuPos)} / {FormatTime(menuDur)}",
+                IsEnabled = false,
+            });
+        }
+        var startInfo = _skipStartSec > 0.5 ? $"起播跳过 {FormatTime(_skipStartSec)}" : "未设置";
+        menu.Items.Add(new MenuFlyoutItem { Text = $"片头：{startInfo}", IsEnabled = false });
+        var canSetStart = menuDur > 0 && menuPos > 0 && menuPos < menuDur / 2;
+        var markStart = new MenuFlyoutItem
+        {
+            Text = canSetStart ? $"把当前 {FormatTime(menuPos)} 设为片头" : "把当前设为片头（需在播放前半程）",
+            IsEnabled = canSetStart,
+        };
+        markStart.Click += (_, _) => MarkSkipStart(menuPos);
+        menu.Items.Add(markStart);
+        if (_skipStartSec > 0.5)
+        {
+            var clearStart = new MenuFlyoutItem { Text = "清除片头" };
+            clearStart.Click += (_, _) => ClearSkipStart();
+            menu.Items.Add(clearStart);
+        }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var endInfo = _skipEndSec > 0.5 ? $"末尾 {FormatTime(_skipEndSec)} 自动下一集" : "未设置";
+        menu.Items.Add(new MenuFlyoutItem { Text = $"片尾：{endInfo}", IsEnabled = false });
+        var canSetEnd = menuDur > 0 && menuPos > menuDur / 2;
+        var remain = Math.Max(0, menuDur - menuPos);
+        var markEnd = new MenuFlyoutItem
+        {
+            Text = canSetEnd
+                ? $"把剩余 {FormatTime(remain)} 设为片尾（播到此处自动下一集）"
+                : "把剩余设为片尾（需在播放后半程）",
+            IsEnabled = canSetEnd,
+        };
+        markEnd.Click += (_, _) => MarkSkipEnd(menuPos, menuDur);
+        menu.Items.Add(markEnd);
+        if (_skipEndSec > 0.5)
+        {
+            var clearEnd = new MenuFlyoutItem { Text = "清除片尾" };
+            clearEnd.Click += (_, _) => ClearSkipEnd();
+            menu.Items.Add(clearEnd);
+        }
+        if (_filmKey.Length == 0)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(new MenuFlyoutItem { Text = "当前不是订阅影片，片头片尾不会记住", IsEnabled = false });
+        }
+        menu.ShowAt(SkipButton);
+    }
+
+    private void MarkSkipStart(double atPosition)
+    {
+        if (_duration <= 0 || atPosition <= 0 || atPosition >= _duration / 2)
+        {
+            return;
+        }
+        _skipStartSec = atPosition;
+        PersistSkip();
+        App.MainWindow?.ShowStatus($"已记住片头 {FormatTime(_skipStartSec)}（下次起播直接跳过）");
+    }
+
+    private void ClearSkipStart()
+    {
+        _skipStartSec = 0;
+        PersistSkip();
+        App.MainWindow?.ShowStatus("已清除片头");
+    }
+
+    private void MarkSkipEnd(double atPosition, double totalDuration)
+    {
+        if (totalDuration <= 0 || atPosition <= totalDuration / 2)
+        {
+            return;
+        }
+        _skipEndSec = Math.Max(0, totalDuration - atPosition);
+        _skipEndFired = false;
+        PersistSkip();
+        App.MainWindow?.ShowStatus($"已记住片尾：距结尾 {FormatTime(_skipEndSec)} 起自动下一集");
+    }
+
+    private void ClearSkipEnd()
+    {
+        _skipEndSec = 0;
+        PersistSkip();
+        App.MainWindow?.ShowStatus("已清除片尾");
+    }
+
+    private void PersistSkip()
+    {
+        AppPrefs.SetSkip(
+            _filmKey,
+            (int)Math.Round(_skipStartSec * 1000),
+            (int)Math.Round(_skipEndSec * 1000));
+        UpdateSkipChip();
     }
 
     private async void NextEpisode_Click(object sender, RoutedEventArgs e)
@@ -1506,7 +1861,25 @@ public sealed partial class PlayerPage : Page
 
     private void FullScreen_Click(object sender, RoutedEventArgs e)
     {
-        SetFullScreen(!_fullScreen);
+        if (_fullScreen)
+        {
+            // 点播页没有窗口态：全屏态下点「退出全屏 / 缩小」= 回影片详情页（小窗接管同一条 mpv 会话）。
+            Back_Click(sender, e);
+            return;
+        }
+        SetFullScreen(true);
+    }
+
+    /// <summary>
+    /// 全屏按钮随状态切换样式：全屏态显示「退出全屏 / 缩小」(E73F)，非全屏兜底显示「全屏」(E740)。
+    /// 全屏时底栏整体被搬到置顶叠加窗，但按钮是同一个实例，改字形/提示即刻生效。
+    /// </summary>
+    private void UpdateFullScreenButton()
+    {
+        FullScreenIcon.Glyph = _fullScreen ? "\uE73F" : "\uE740";
+        var tip = _fullScreen ? "退出全屏" : "全屏";
+        ToolTipService.SetToolTip(FullScreenButton, tip);
+        AutomationProperties.SetName(FullScreenButton, tip);
     }
 
     /// <summary>进入/退出系统全屏：视频铺满屏幕，顶/底控制栏迁到置顶暗色叠加窗，4 秒无操作自动隐藏。</summary>
@@ -1527,6 +1900,7 @@ public sealed partial class PlayerPage : Page
             }
             appWindow.SetPresenter(entering ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
             _fullScreen = entering;
+            UpdateFullScreenButton();
             App.MainWindow?.SetPlayerFullScreen(entering);
             // 只改一次 VideoHost 尺寸（进入/退出全屏），控制条显隐绝不再动它 ——
             // 频繁改尺寸会让 mpv 的 D3D11 swapchain 崩（0xc0000005 @ mpv-2.dll）。
@@ -1552,17 +1926,15 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>
-    /// 按当前状态调整视频区位置。
+    /// 点播视频区始终保持铺满整屏（只有全屏一种形态，没有窗口态留边）。
     /// <para><b>只在进入/退出全屏时调用</b>，绝不能在控制条显隐时调用：
     /// 改 VideoHost.Margin 会触发 MpvHost.UpdateBounds → SetWindowPos 改变 mpv 渲染窗口尺寸，
     /// 频繁变尺寸会让 mpv 的 D3D11 swapchain 崩溃（实测 0xc0000005 @ mpv-2.dll）。</para>
-    /// <para>全屏时视频铺满整个屏幕，控制条由独立置顶窗口叠加（不进 XAML 布局，不动 mpv 尺寸）。</para>
+    /// <para>控制条由独立置顶窗口叠加（不进 XAML 布局，不动 mpv 尺寸）。</para>
     /// </summary>
     private void ApplyPlayerLayout()
     {
-        VideoHost.Margin = _fullScreen
-            ? new Thickness(0)
-            : new Thickness(0, 78, 0, 122);
+        VideoHost.Margin = new Thickness(0);
     }
 
     private void ExitFullScreen()
@@ -2918,8 +3290,8 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>
-    /// 点播页左上角返回：无论是从小窗直达全屏、首页“播放正片/继续观看”、历史续播还是窗口态播放页进入，
-    /// 都回到当前影片的详情页（对齐 Android：全屏播放返回详情，而不是回首页）。
+    /// 点播页左上角返回（全屏态下也就是「退出全屏」）：无论是从小窗直达全屏、首页“播放正片/继续观看”、
+    /// 历史续播还是本地文件进入，都回到当前影片的详情页（对齐 Android：全屏播放返回详情，而不是回首页，也不经过窗口态播放页）。
     /// <para>上一层已经是这部片的详情页时直接 GoBack（保留详情滚动位置与状态）；
     /// 否则导航到该片详情，并把当前 PlayerPage 从返回栈移除——这样详情页再点返回会回到首页/历史等来源页，
     /// 不会又弹回播放器。</para>

@@ -202,7 +202,6 @@ public sealed partial class LocalFilesPage : Page
             Episode = 1,
             EpisodeName = "本地文件",
             SourceName = "本地文件",
-            StartFullScreen = true,
             Info = new PlayInfoDto
             {
                 Title = video.Title,

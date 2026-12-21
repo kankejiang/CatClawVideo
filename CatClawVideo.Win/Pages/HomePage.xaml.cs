@@ -1249,33 +1249,8 @@ public sealed partial class HomePage : Page
         return button;
     }
 
-    private void ResumeHistory(HistoryItemDto entry)
-    {
-        var film = new Film
-        {
-            Id = $"hist-{entry.SourceId}-{entry.ItemId}",
-            Title = entry.Title,
-            En = "CONTINUE",
-            Kind = "剧集",
-            KindEn = "SERIES",
-            SourceName = entry.SourceId,
-            RealSiteKey = entry.SourceId,
-            RealItemId = entry.ItemId,
-            RemotePosterUrl = entry.Cover,
-            CurrentEpisode = entry.EpisodeIndex + 1,
-        };
-        CatalogStore.Register(film);
-        App.MainWindow?.OpenPlayer(new PlayerRequest
-        {
-            Film = film,
-            Episode = entry.EpisodeIndex + 1,
-            EpisodeName = entry.EpisodeName,
-            SourceName = entry.SourceId,
-            LineIndex = entry.LineIndex,
-            EpisodeIndex = entry.EpisodeIndex,
-            StartFullScreen = true,
-        });
-    }
+    /// <summary>首页「继续观看」：进影片详情页并自动起播小窗（不再直达全屏播放页）。</summary>
+    private void ResumeHistory(HistoryItemDto entry) => PlaybackRowFactory.Resume(entry, Frame);
 
     private void ShowFilms()
     {
@@ -1944,14 +1919,14 @@ public sealed partial class HomePage : Page
             }
             return;
         }
-        App.MainWindow?.OpenPlayer(new PlayerRequest
+        // 首页推荐「播放正片」：与「继续观看」一致 → 进详情页自动起播内嵌小窗，不再直达全屏播放页。
+        AppServices.PendingDetailAutoPlay = new DetailAutoPlayRequest
         {
-            Film = film,
-            Episode = film.CurrentEpisode,
-            EpisodeName = film.Episodes > 0 ? $"第 {film.CurrentEpisode} 集" : "正片",
-            SourceName = film.SourceName,
-            StartFullScreen = true,
-        });
+            FilmId = film.Id,
+            LineIndex = 0,
+            EpisodeIndex = Math.Max(0, film.CurrentEpisode - 1),
+        };
+        Frame.Navigate(typeof(DetailPage), film.Id);
     }
 
     private async void HeroDetail_Click(object sender, RoutedEventArgs e)

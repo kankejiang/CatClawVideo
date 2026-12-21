@@ -1976,17 +1976,50 @@ public sealed class TvBoxRuntime : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// 比 ping 更真实的探活：让 guest 现场收集一份全线程栈并回包（不写 stderr）。
+    /// 需要 Java 侧线程调度 / 堆分配 / 应答写出都正常才会回包；卡死时 ping 可能还活着但它不回。
+    /// </summary>
+    private async Task<bool> ProbeGuestResponsiveAsync()
+    {
+        List<BridgeChannel> chs;
+        lock (_channelBindingLock)
+        {
+            chs = _channels.Where(c => c.Ready).ToList();
+        }
+        foreach (var ch in chs)
+        {
+            try
+            {
+                var payload = new JsonObject { ["op"] = "stackdump" };
+                var r = await RequestOnChannelAsync(ch, payload, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                if (r.TryGetProperty("ok", out var v) && v.ValueKind == JsonValueKind.True)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return false;
+    }
+
     /// <summary>超时后的自愈分诊：guest 活着 → force 重装载该站点（换锁）；ping 不通 → 重启 guest。</summary>
     private async Task RecoverAfterTimeoutAsync(string site)
     {
         try
         {
             var alive = await ProbeArtAliveAsync().ConfigureAwait(false);
-            if (alive)
+            // 2026-12-21：ping 只走主循环，不打日志、不抢 System.err 锁 —— 串口反压把 guest 卡死时
+            // ping 仍可能回 pong。补一条 stackdump 探活（只收集栈、不写 stderr）：它回包才说明
+            // guest 的线程调度/应答链路真活着；回不来就直接判卡死，别再白等 45s force 重装载。
+            var responsive = alive && await ProbeGuestResponsiveAsync().ConfigureAwait(false);
+            if (responsive)
             {
                 if (!string.IsNullOrEmpty(site))
                 {
-                    LoadLog($"ART 桥仍能应答 ping（guest 活着）→ 判定 site={site} 的卡死调用占住了站点锁 → force 重装载该站点");
+                    LoadLog($"ART 桥 ping/stackdump 都通（guest 活着）→ 判定 site={site} 的卡死调用占住了站点锁 → force 重装载该站点");
                     var reloaded = await ForceReloadSiteAsync(site).ConfigureAwait(false);
                     if (reloaded)
                     {
@@ -1999,14 +2032,16 @@ public sealed class TvBoxRuntime : IDisposable
                 }
                 else
                 {
-                    LoadLog("ART 桥仍能应答 ping → 不是 guest 卡死（只是某个调用慢），不重启");
+                    LoadLog("ART 桥仍能应答 ping/stackdump → 不是 guest 卡死（只是某个调用慢），不重启");
                     _artTimeoutStreak = 0;
                     return;
                 }
             }
             else
             {
-                LoadLog("ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
+                LoadLog(alive
+                    ? "ART 桥 ping 通但 stackdump 不回 → 判定 guest 已卡死（应答链路/线程调度停摆），自动重启 guest 自愈…"
+                    : "ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
             }
             _artReady = false;
             try

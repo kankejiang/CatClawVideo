@@ -136,6 +136,7 @@ public sealed partial class SettingsPage : Page
         SearchAllToggle.IsOn = prefs.SearchAllByDefault;
         DanmakuToggle.IsOn = prefs.DanmakuEnabled;
         DanmakuApiBox.Text = prefs.DanmakuApi;
+        DanmakuBlockBox.Text = prefs.DanmakuBlockWords;
         DanmakuOpacitySlider.Value = prefs.DanmakuOpacity;
         ApplyThemeVisual(prefs.Theme);
     }
@@ -266,6 +267,17 @@ public sealed partial class SettingsPage : Page
     {
         AppPrefs.Current.DanmakuApi = DanmakuApiBox.Text.Trim();
         Persist("弹幕接口");
+    }
+
+    private void DanmakuBlock_LostFocus(object sender, RoutedEventArgs e)
+    {
+        var text = DanmakuBlockBox.Text.Replace("\r\n", "\n").Trim();
+        if (AppPrefs.Current.DanmakuBlockWords == text)
+        {
+            return;
+        }
+        AppPrefs.Current.DanmakuBlockWords = text;
+        Persist("弹幕屏蔽词");
     }
 
     private void DanmakuSize_Changed(object sender, SelectionChangedEventArgs e)

@@ -21,6 +21,9 @@ public sealed class DanmakuBuildResult
     /// <summary>当前是第几段（0 起）。</summary>
     public int Chunk { get; init; }
 
+    /// <summary>被本机屏蔽词过滤掉的条数（0 = 没配屏蔽词或没命中）。</summary>
+    public int Blocked { get; init; }
+
     public string Message { get; init; } = "";
     public bool Ok => FilePath.Length > 0 && Count > 0;
 }
@@ -98,7 +101,9 @@ public static class DanmakuService
         var key = Key(film, episode);
         // 分片号：0,1,2…
         var chunk = Math.Max(0, (int)Math.Floor(positionSeconds / ChunkSeconds));
-        var assPath = Path.Combine(CacheDir(), $"{key}-c{chunk}.ass");
+        // 屏蔽词指纹进文件名：改了屏蔽词不复用旧 ASS 缓存（原始 cue 缓存不受影响）
+        var blockTag = BlockTag(prefs.DanmakuBlockWords);
+        var assPath = Path.Combine(CacheDir(), $"{key}-b{blockTag}-c{chunk}.ass");
         if (File.Exists(assPath))
         {
             var cached = ReadCachedAss(assPath);
@@ -171,20 +176,125 @@ public static class DanmakuService
             }
         }
 
+        // 本机屏蔽词：只过滤发给 mpv 的副本，CueCache 仍保留原始弹幕（改了屏蔽词不用重拉接口）
+        var blockRules = ParseBlockRules(prefs.DanmakuBlockWords);
+        var totalRaw = cues.Count;
+        var blocked = 0;
+        if (blockRules.Count > 0)
+        {
+            var kept = new List<DanmakuCue>(cues.Count);
+            foreach (var cue in cues)
+            {
+                if (IsBlocked(cue.Text, blockRules))
+                {
+                    blocked++;
+                }
+                else
+                {
+                    kept.Add(cue);
+                }
+            }
+            cues = kept;
+        }
+        if (cues.Count == 0)
+        {
+            return new DanmakuBuildResult
+            {
+                Blocked = blocked,
+                Message = $"弹幕全部被屏蔽词过滤（共 {blocked} 条）",
+            };
+        }
+
         var from = chunk * ChunkSeconds;
         var ass = BuildAss(cues, durationSeconds, prefs, from, ChunkSeconds);
         await File.WriteAllTextAsync(assPath, ass, new UTF8Encoding(false), cancellationToken)
             .ConfigureAwait(false);
         LastTrackPath = assPath;
         var inChunk = ass.Split('\n').Count(l => l.StartsWith("Dialogue:", StringComparison.Ordinal));
+        var blockedText = blocked > 0 ? $" · 已屏蔽 {blocked} 条" : "";
         return new DanmakuBuildResult
         {
             FilePath = assPath,
             Count = inChunk,
-            TotalCount = cues.Count,
+            TotalCount = totalRaw,
+            Blocked = blocked,
             Chunk = chunk,
-            Message = $"弹幕已生成（本段 {inChunk} 条 · 全片 {cues.Count} 条 · 第 {chunk + 1} 段）",
+            Message = $"弹幕已生成（本段 {inChunk} 条 · 全片 {totalRaw} 条{blockedText} · 第 {chunk + 1} 段）",
         };
+    }
+
+    // ── 本机屏蔽词（对齐 Android DanmakuFilter）────────────────────
+    // 每行一条：`/正则/` 按正则匹配（忽略大小写），其余按不区分大小写的包含匹配。
+    // 非法正则整条忽略，避免一条写错的规则让整份屏蔽词失效。
+
+    internal sealed record DanmakuBlockRule(bool IsRegex, string Pattern, Regex? Regex);
+
+    internal static List<DanmakuBlockRule> ParseBlockRules(string? text)
+    {
+        var rules = new List<DanmakuBlockRule>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return rules;
+        }
+        foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+            if (line.Length > 2 && line.StartsWith('/') && line.EndsWith('/'))
+            {
+                try
+                {
+                    var regex = new Regex(
+                        line[1..^1],
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                        TimeSpan.FromMilliseconds(120));
+                    rules.Add(new DanmakuBlockRule(true, line[1..^1], regex));
+                }
+                catch
+                {
+                    // 非法正则：整条忽略
+                }
+            }
+            else
+            {
+                rules.Add(new DanmakuBlockRule(false, line, null));
+            }
+        }
+        return rules;
+    }
+
+    internal static bool IsBlocked(string text, List<DanmakuBlockRule> rules)
+    {
+        foreach (var rule in rules)
+        {
+            try
+            {
+                var hit = rule.IsRegex
+                    ? rule.Regex!.IsMatch(text)
+                    : text.Contains(rule.Pattern, StringComparison.OrdinalIgnoreCase);
+                if (hit)
+                {
+                    return true;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // 病态正则超时按「没命中」处理，不能卡住整份弹幕生成
+            }
+        }
+        return false;
+    }
+
+    internal static string BlockTag(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return "0";
+        }
+        return Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(text.Trim())))[..8].ToLowerInvariant();
     }
 
     private static (int Count, string Path) ReadCachedAss(string path)
