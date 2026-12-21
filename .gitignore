@@ -542,3 +542,7 @@ artifacts/
 /QemuGuest/
 # desktop runtime state (Guard-encrypted cloud creds / wogg site cache)
 /data/
+
+# 签名密钥仅保留在本地，不纳入版本控制，也不上传到 GitHub
+/catclaw.keystore
+/catclaw-kt.keystore
