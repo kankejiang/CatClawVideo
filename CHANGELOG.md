@@ -1,5 +1,10 @@
 # 更新日志
 
+## 未发布 — 2026-12-21
+
+### Windows
+- **guest 卡死自愈补强**（2026-12-21 22:57 实测复现）：卡死时 guest 会先「静默」——verbose 日志停更、qemu 单核空转，但 ping 仍能应答；此时 `force 重装载` 的 load 也不回（原 120s 超时 + `RequestOnPinnedChannelAsync` 兜底重发 = 240s 才报失败）→ 光是换站点锁救不回来。现在 force 重装载超时压到 45s，失败即**升级为重启 guest**；并修掉指定通道失败后还会落到 `RequestAsync` 再发一遍的问题。
+
 ## 0.5.1 — 2026-12-21
 
 ### Android

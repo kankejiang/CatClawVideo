@@ -1415,7 +1415,8 @@ public sealed class TvBoxRuntime : IDisposable
     /// 壳站点装载到 ART guest：写文件（writefile 白名单 /data/cache/sharedb/）→ load。
     /// guest 里是真 ART，壳的 DexNative 会从 assets 抽 ARM64 so，经 binfmt 就地执行解壳。
     /// </summary>
-    private async Task LoadGuardSiteOnArtAsync(TvBoxSiteConfig site, string jar, bool force = false)
+    private async Task LoadGuardSiteOnArtAsync(TvBoxSiteConfig site, string jar, bool force = false,
+        TimeSpan? loadTimeout = null)
     {
         await EnsureArtAsync().ConfigureAwait(false);
 
@@ -1432,7 +1433,7 @@ public sealed class TvBoxRuntime : IDisposable
         await _guardLoadGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await LoadGuardSiteOnArtCoreAsync(site, jar, force).ConfigureAwait(false);
+            await LoadGuardSiteOnArtCoreAsync(site, jar, force, loadTimeout).ConfigureAwait(false);
         }
         finally
         {
@@ -1443,7 +1444,8 @@ public sealed class TvBoxRuntime : IDisposable
     /// <summary>壳站点装载必须串行（见 <see cref="LoadGuardSiteOnArtAsync"/> 的说明）。</summary>
     private readonly SemaphoreSlim _guardLoadGate = new(1, 1);
 
-    private async Task LoadGuardSiteOnArtCoreAsync(TvBoxSiteConfig site, string jar, bool force = false)
+    private async Task LoadGuardSiteOnArtCoreAsync(TvBoxSiteConfig site, string jar, bool force = false,
+        TimeSpan? loadTimeout = null)
     {        // ⚠ writefile 与 load 必须落在**同一条**通道：每条桥是独立 guest，
         // /data/cache 不共享。之前 writefile 走默认通道（主桥）、load 走 PickChannel
         // 选中的副桥，副桥里根本没有那个 jar → 写入方与读取方不是同一个 guest，
@@ -1509,7 +1511,7 @@ public sealed class TvBoxRuntime : IDisposable
         // force=true：Server.loadFull 会 SPIDERS.remove + SITE_LOCKS.remove → 换新锁/新实例，
         // 用于从「卡死的调用永久占住站点锁」里自愈（2026-12-20）。
         if (force) loadReq["force"] = true;
-        var response = await RequestOnPinnedChannelAsync(loadReq, TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true).ConfigureAwait(false);
+        var response = await RequestOnPinnedChannelAsync(loadReq, loadTimeout ?? TimeSpan.FromSeconds(120), channel, fallbackToPrimary: true).ConfigureAwait(false);
 
         if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
         {
@@ -1570,6 +1572,13 @@ public sealed class TvBoxRuntime : IDisposable
                 {
                     return await RequestOnChannelAsync(primary, payload, timeout).ConfigureAwait(false);
                 }
+            }
+            // 2026-12-21：指定通道已试过（含重试）还失败 → 直接把上次异常抛出去。
+            // 原来会继续落到下面的 RequestAsync(useArt:true) 再发一遍（siteKey 为空 → 可能换通道），
+            // 实测 force 重装载超时后又被 RequestAsync 重发一次 → 白白多等第二个 120s 才报失败。
+            if (last is not null)
+            {
+                throw last;
             }
         }
         return await RequestAsync(payload, timeout, useArt: true).ConfigureAwait(false);
@@ -1978,16 +1987,27 @@ public sealed class TvBoxRuntime : IDisposable
                 if (!string.IsNullOrEmpty(site))
                 {
                     LoadLog($"ART 桥仍能应答 ping（guest 活着）→ 判定 site={site} 的卡死调用占住了站点锁 → force 重装载该站点");
-                    await ForceReloadSiteAsync(site).ConfigureAwait(false);
+                    var reloaded = await ForceReloadSiteAsync(site).ConfigureAwait(false);
+                    if (reloaded)
+                    {
+                        _artTimeoutStreak = 0;
+                        return;
+                    }
+                    // 2026-12-21 22:57 实测：guest 卡死（qemu 空转 1 核、verbose 日志停更）时
+                    // force 重装载的 load 也不回 → 光换锁没用，必须升级成重启 guest。
+                    LoadLog("force 重装载没成功 → 升级为重启 guest 自愈…");
                 }
                 else
                 {
                     LoadLog("ART 桥仍能应答 ping → 不是 guest 卡死（只是某个调用慢），不重启");
+                    _artTimeoutStreak = 0;
+                    return;
                 }
-                _artTimeoutStreak = 0;
-                return;
             }
-            LoadLog("ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
+            else
+            {
+                LoadLog("ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
+            }
             _artReady = false;
             try
             {
@@ -2016,7 +2036,7 @@ public sealed class TvBoxRuntime : IDisposable
     /// （Server.loadFull 里的 force 分支：SITE_LOCKS.remove → 新锁），新调用用新锁 → 站点当场复活
     /// （那条卡死的旧线程只握旧对象，不再挡路）。
     /// </summary>
-    private async Task ForceReloadSiteAsync(string siteKey)
+    private async Task<bool> ForceReloadSiteAsync(string siteKey)
     {
         try
         {
@@ -2026,14 +2046,14 @@ public sealed class TvBoxRuntime : IDisposable
             if (site == null)
             {
                 LoadLog($"force 重装载：配置里找不到站点 {siteKey}");
-                return;
+                return false;
             }
             var jarSpec = site.Jar;
             if (string.IsNullOrWhiteSpace(jarSpec)) jarSpec = TvBoxConfigService.CurrentSpider;
             if (string.IsNullOrWhiteSpace(jarSpec))
             {
                 LoadLog($"force 重装载：{siteKey} 没有 jar 规格，跳过");
-                return;
+                return false;
             }
             var jar = await TvBoxJarCache.PrepareAsync(jarSpec).ConfigureAwait(false);
             if (TvBoxJarCache.LooksLikeNativeGuard(jar))
@@ -2041,16 +2061,22 @@ public sealed class TvBoxRuntime : IDisposable
                 var rawJar = TvBoxJarCache.RawPathOf(jarSpec) ?? jar;
                 if (TvBoxJarCache.HasDex(rawJar))
                 {
-                    await LoadGuardSiteOnArtAsync(site, rawJar, force: true).ConfigureAwait(false);
+                    // 45s：正常 force 重装载约 2~15s。2026-12-21 22:57 实测 guest 卡死时
+                    // load 一直不回（原 120s 超时 + RequestOnPinnedChannelAsync 的兜底重发 =
+                    // 要 240s 才报失败）→ 这里压到 45s，尽快失败并升级成重启 guest。
+                    await LoadGuardSiteOnArtAsync(site, rawJar, force: true,
+                        loadTimeout: TimeSpan.FromSeconds(45)).ConfigureAwait(false);
                     LoadLog($"force 重装载完成 site={siteKey}（已换新锁/新实例）");
-                    return;
+                    return true;
                 }
             }
             LoadLog($"force 重装载：{siteKey} 不是可 force 的 ART 壳站点，跳过");
+            return false;
         }
         catch (Exception ex)
         {
             LoadLog("force 重装载失败: " + ex.Message);
+            return false;
         }
     }
 
