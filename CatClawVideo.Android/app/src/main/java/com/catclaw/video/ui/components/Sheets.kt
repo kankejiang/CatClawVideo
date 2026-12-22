@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +92,7 @@ fun SitePickerSheet(
     sites: List<VodSite>,
     currentKey: String?,
     onPick: (VodSite) -> Unit,
+    onManageSources: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -115,12 +117,24 @@ fun SitePickerSheet(
                 .padding(horizontal = Space.screenH),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "切换片源",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = CatClaw.colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
+                // 标题即入口：点「切换片源」收起本站点列表，去源配置页管理/切换订阅片源。
+                if (onManageSources != null) {
+                    CatClawChip(
+                        text = "切换片源",
+                        selected = false,
+                        onClick = onManageSources,
+                        leadingIcon = Icons.Default.SwapHoriz,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Text(
+                        text = "切换片源",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CatClaw.colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
                     text = "${sites.count { it.playable }}/${sites.size} 可用",
                     style = MaterialTheme.typography.labelSmall,

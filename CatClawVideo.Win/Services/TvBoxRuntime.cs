@@ -42,7 +42,7 @@ public sealed class TvBoxSiteConfig
 public sealed class NativeGuardRequiredException : Exception
 {
     public NativeGuardRequiredException(string siteName)
-        : base($"「{siteName}」是 ftyguard 加固包（assets/*.guard + ARM64 so），需要 Android ART 运行时解壳，桌面端装不起来")
+        : base($"「{siteName}」是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「虚拟机方案」才能解壳运行")
     {
     }
 }
@@ -628,7 +628,7 @@ public static class TvBoxConfigService
         }
         var guarded = doc.Sites.Count(site => TvBoxJarCache.LooksLikeNativeGuard(site.Jar));
         return guarded == doc.Sites.Count
-            ? $"这 {guarded} 个站点都是 ftyguard 加固包（assets/*.guard + ARM64 so），需要 Android ART 运行时解壳"
+            ? $"这 {guarded} 个站点都是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「虚拟机方案」才能解壳运行"
             : null;
     }
 
@@ -687,7 +687,7 @@ public static class TvBoxConfigService
         }
 
         // 没有用户导入的订阅就没有片源：不回落到任何内置源。
-        throw new InvalidOperationException("还没有片源，先在「片源」里接入一个订阅");
+        throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅");
     }
 
     /// <summary>
@@ -936,6 +936,8 @@ public sealed class TvBoxRuntime : IDisposable
     // 站点按需分流：壳站点走 ART，普通站点仍走宿主 JRE（不必为轻量源付 VM 开销）。
     private readonly HashSet<string> _artSites = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _artGate = new(1, 1);
+    /// <summary>切换运行方案期间置位：阻止 EnsureArtAsync 在失败回退时再拉起新的 ART 宿主。</summary>
+    private volatile bool _artStopRequested;
     /// <summary>
     /// guest 里同一份 jar 的 load 会写 /data/cache/sharedb 并 dex2oat/解壳，
     /// 并发 load 不同站点会撞在一起（实测 NullPointerException）。
@@ -1360,6 +1362,10 @@ public sealed class TvBoxRuntime : IDisposable
             // 2026-11-29：不再直接拒绝 —— 交给 ART guest（真 ART 13 + arm64 binfmt 转译）。
             if (TvBoxJarCache.LooksLikeNativeGuard(jar))
             {
+                if (ArtUnavailableReason() is { } unavailable)
+                {
+                    throw new InvalidOperationException($"「{site.CleanName}」是加固（ftyguard）源，{unavailable}");
+                }
                 // ART 只吃 dex jar：jars-runtime 那份是 dex2jar 的 .class 包，必须换回 jars-http 原件。
                 var rawJar = TvBoxJarCache.RawPathOf(jarSpec) ?? jar;
                 // 换不回原件时（下载物被清理 / spec 变体算出不同 hash）绝不要把 class jar
@@ -1619,8 +1625,67 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// 当前运行方案能不能启动 ART 虚拟机；不能用时返回给用户看的操作指引（null = 可用）。
+    /// <para>轻量方案从不启动 QEMU（加固站点由调用方转成更具体的站点级提示）；
+    /// 虚拟机方案则在运行时还没下载时给出下载入口。</para>
+    /// </summary>
+    private static string? ArtUnavailableReason()
+    {
+        if (!SpiderRuntimeMode.UsesVirtualMachine)
+        {
+            return "当前是「轻量方案」，不启动 Android 虚拟机。请到「设置 → 运行方案」切换到虚拟机方案。";
+        }
+        if (QemuRuntimeService.ResolveRuntimeDir() is null &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME")))
+        {
+            return "虚拟机运行时尚未下载（解压后约 350 MB）。请到「设置 → 运行方案」下载后再试。";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 虚拟机方案的运行时预热：应用启动、向导选定虚拟机方案、运行时下载完成、切换到虚拟机方案后调用。
+    /// <para>在后台提前把 Android 虚拟机拉起来（即使当前还没添加订阅），这样后续导入订阅 / 打开片库 /
+    /// 搜索时不用再等 10~90 秒冷启动。不满足条件时直接返回；失败只写日志，不影响后续按需启动。</para>
+    /// </summary>
+    public Task PrewarmArtAsync()
+    {
+        var runtimeReady = QemuRuntimeService.ResolveRuntimeDir() is not null ||
+                           !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME"));
+        if (!SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.Current, runtimeReady))
+        {
+            return Task.CompletedTask;
+        }
+        if (_artReady && _artOut is not null && _artHost is { HasExited: false })
+        {
+            return Task.CompletedTask;
+        }
+        if (_artStopRequested)
+        {
+            return Task.CompletedTask;
+        }
+        return Task.Run(async () =>
+        {
+            try
+            {
+                LoadLog("PREWARM 开始：按虚拟机方案提前启动 Android 虚拟机");
+                await EnsureArtAsync().ConfigureAwait(false);
+                LoadLog("PREWARM 完成：Android 虚拟机已就绪");
+            }
+            catch (Exception ex)
+            {
+                LoadLog("PREWARM 失败（不阻塞，后续仍按需启动）：" + ShortenForLog(ex.Message, 200));
+            }
+        });
+    }
+
     private async Task EnsureArtAsync()
     {
+        if (ArtUnavailableReason() is { } unavailable)
+        {
+            throw new InvalidOperationException(unavailable);
+        }
         if (_artReady && _artOut is not null && _artHost is { HasExited: false })
         {
             return;
@@ -1909,6 +1974,102 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// 切换运行方案后调用：停掉不再需要的运行时，并让所有站点按新方案重新装载。
+    /// <para>虚拟机 → 轻量：立即结束 QEMU/ART 进程，释放内存（设置页切回轻量方案时调用）；
+    /// 轻量 → 虚拟机：清掉所有站点的装载/路由缓存，保证下次访问会重新走对应的通道。</para>
+    /// </summary>
+    public async Task ApplyRuntimeModeAsync()
+    {
+        _artStopRequested = true;
+        try
+        {
+            // 虚拟机可能正在启动（EnsureArtAsync 持锁等首行 PORT=，最长 4 分钟）。
+            // 先杀掉宿主打断等待（并阻止它回退 TCG 再起一个），再进锁做清理，避免设置页切换被启动过程拖住。
+            if (!await _artGate.WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false))
+            {
+                try
+                {
+                    if (_artHost is { HasExited: false })
+                    {
+                        _artHost.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                }
+                await _artGate.WaitAsync().ConfigureAwait(false);
+            }
+            try
+            {
+                // 两种方案下同一个站点是两个完全不同的运行时实例（JVM 的 Spider vs ART guest 的 Spider），
+                // 切换后必须重新装载，不能复用 _loaded / _artSites。
+                _loaded.Clear();
+                _artSites.Clear();
+                _searchSlowUntil.Clear();
+                _artTimeoutStreak = 0;
+                if (!SpiderRuntimeMode.UsesVirtualMachine)
+                {
+                    ShutdownArtLocked("已切换到轻量方案，停止 Android 虚拟机");
+                }
+            }
+            finally
+            {
+                _artGate.Release();
+            }
+        }
+        finally
+        {
+            _artStopRequested = false;
+        }
+        // 切到虚拟机方案（或重新确认虚拟机方案）且运行时已就绪时，后台提前把 VM 拉起来，
+        // 不用等用户下一次打开加固源才冷启动。
+        if (SpiderRuntimeMode.UsesVirtualMachine)
+        {
+            _ = PrewarmArtAsync();
+        }
+    }
+
+    /// <summary>停掉 ART 宿主与全部通道并清空 guest 相关缓存（调用方必须已持有 <see cref="_artGate"/>）。</summary>
+    private void ShutdownArtLocked(string reason)
+    {
+        FailAllPending(reason);
+        StopChannelHealthMonitor();
+        try
+        {
+            if (_artHost is { HasExited: false })
+            {
+                _artHost.Kill(entireProcessTree: true);
+                _artHost.WaitForExit(8000);
+            }
+        }
+        catch
+        {
+        }
+        foreach (var ch in _channels)
+        {
+            try { ch.Out?.Dispose(); } catch { }
+            try { ch.Reader?.Dispose(); } catch { }
+            try { ch.Client?.Dispose(); } catch { }
+        }
+        _channels.Clear();
+        lock (_channelBindingLock)
+        {
+            _channelBinding.Clear();
+            _channelBindCursor = 0;
+        }
+        try { _artClient?.Dispose(); } catch { }
+        try { _artOut?.Dispose(); } catch { }
+        _artHost = null;
+        _artClient = null;
+        _artOut = null;
+        _artReady = false;
+        _artProxyPort = 0;
+        _artGoProxyPort = 0;
+        _writtenJars.Clear();
+        SetArtStartupStatus("");
+    }
+
     private void SetArtStartupStatus(string text)
     {
         _artStartupStatus = text;
@@ -2122,6 +2283,11 @@ public sealed class TvBoxRuntime : IDisposable
     private async Task<int?> TryStartArtHostAttemptAsync(string exe, bool isRustHost, bool tcg,
         string startupStatus, bool fallback)
     {
+        if (_artStopRequested)
+        {
+            LoadLog("ART 启动已取消：正在切换运行方案");
+            return null;
+        }
         SetArtStartupStatus(startupStatus);
         var mode = !isRustHost ? ".NET" : tcg ? "TCG" : "WHPX";
         if (isRustHost)
@@ -2177,27 +2343,24 @@ public sealed class TvBoxRuntime : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        // 运行时目录优先级：显式 CATCLAW_ART_RUNTIME（排障）→ 用户数据目录下载的运行时
+        // → 旧版本随包的 QemuGuest。Rust 宿主的 cwd 不一定是安装目录，所以显式给 ART_RUNTIME_DIR。
         var runtimeDir = Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME");
-        if (!string.IsNullOrWhiteSpace(runtimeDir))
+        if (string.IsNullOrWhiteSpace(runtimeDir))
         {
-            psi.Environment["ART_RUNTIME_DIR"] = runtimeDir;
+            runtimeDir = QemuRuntimeService.ResolveRuntimeDir() ?? "";
         }
+        if (string.IsNullOrWhiteSpace(runtimeDir))
+        {
+            throw new InvalidOperationException(
+                "找不到虚拟机运行时（QemuGuest）。请到「设置 → 运行方案」下载后再试。");
+        }
+        psi.Environment["ART_RUNTIME_DIR"] = runtimeDir;
         psi.Environment["ART_MEM_MB"] = Environment.GetEnvironmentVariable("CATCLAW_ART_MEM_MB") ?? "8192";
         // 多桥：同一 VM 内并排 N 条 guest 桥，宿主按站点固定绑定到其中一条。
         // 聚合搜索 / 多站并发时才不会全部串在一条桥上排队。显式环境变量优先（排障时设 1）。
         var bridges = Environment.GetEnvironmentVariable("CATCLAW_BRIDGES");
         psi.Environment["CATCLAW_BRIDGES"] = string.IsNullOrWhiteSpace(bridges) ? "3" : bridges;
-
-        // 发布版：QemuGuest 与 exe 同目录。Rust 宿主的 cwd 不一定是安装目录，
-        // 所以显式给 ART_RUNTIME_DIR（显式 CATCLAW_ART_RUNTIME 优先）。
-        if (string.IsNullOrWhiteSpace(runtimeDir))
-        {
-            var bundledGuest = Path.Combine(AppContext.BaseDirectory, "QemuGuest");
-            if (Directory.Exists(bundledGuest))
-            {
-                psi.Environment["ART_RUNTIME_DIR"] = bundledGuest;
-            }
-        }
         psi.WorkingDirectory = AppContext.BaseDirectory;
 
         if (isRustHost)
@@ -2701,7 +2864,12 @@ public sealed class TvBoxRuntime : IDisposable
         int concurrency = 3,
         CancellationToken cancellationToken = default)
     {
-        await EnsureArtAsync().ConfigureAwait(false);
+        // 轻量方案没有 ART 虚拟机：站点全部走 JVM，装载/调用路径已由 LoadSiteAsync/CallWithTimeoutAsync 处理。
+        // 虚拟机方案但运行时还没下载时也不强拉 VM：普通站点照样走 JVM，加固站点会在装载时给出下载指引。
+        if (SpiderRuntimeMode.UsesVirtualMachine && QemuRuntimeService.IsInstalled)
+        {
+            await EnsureArtAsync().ConfigureAwait(false);
+        }
         var all = targets
             .Where(s => !string.IsNullOrWhiteSpace(s.Key) && !string.IsNullOrWhiteSpace(s.ClassName))
             .ToList();
@@ -2800,6 +2968,12 @@ public sealed class TvBoxRuntime : IDisposable
     {
         try
         {
+            // 预热只为摊薄加固站点在 ART 里解壳/装载的成本（约 1.1s/站）；
+            // 轻量方案走 JVM，装载很快，不做预热以免白占资源；虚拟机运行时没下载也不需要预热。
+            if (!SpiderRuntimeMode.UsesVirtualMachine || !QemuRuntimeService.IsInstalled)
+            {
+                return;
+            }
             await EnsureArtAsync().ConfigureAwait(false);
             var all = targets
                 .Where(s => !string.IsNullOrWhiteSpace(s.Key) && !string.IsNullOrWhiteSpace(s.ClassName))
@@ -3042,6 +3216,11 @@ public sealed class TvBoxRuntime : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        // dex2jar 产出的 .class 是 v50 且多数方法没有 StackMapTable；JDK 21 的分裂验证器
+        // 仍会在分支目标处要 stackmap frame（实测 sun.json 的 merge.c.c.e → VerifyError:
+        // Expecting a stackmap frame at branch target 11）。蜘蛛 jar 本就是不可信第三方代码，
+        // 字节码验证不是这里的安全边界，关掉验证让转换产物能跑（TVBox-on-JVM 通行做法）。
+        psi.ArgumentList.Add("-noverify");
         psi.ArgumentList.Add("-Dcatclaw.setfields=com.github.catvod.spider.merge.A.N1#q=1");
         // 诊断：用 agent 打印 spider 发出的 OkHttp 请求 URL（网盘转存/直链接口）。
         // FishGuard 的 jar 是加密 dex，运行时才解壳，只有 agent 能拦到最终字节码。

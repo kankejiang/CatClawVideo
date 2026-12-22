@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,9 +74,7 @@ import com.catclaw.video.ui.components.PosterCard
 import com.catclaw.video.ui.components.PrimaryButton
 import com.catclaw.video.ui.components.focusRing
 import com.catclaw.video.ui.theme.CatClaw
-import com.catclaw.video.ui.theme.CatClawShape
 import com.catclaw.video.ui.theme.Radius
-import com.catclaw.video.ui.theme.Sizes
 import com.catclaw.video.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,7 +96,6 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onGoHome: () -> Unit,
-    onSearchTitle: (String) -> Unit,
 ) {
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
@@ -111,15 +107,6 @@ fun LibraryScreen(
     var favorites by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    var doubanHot by remember { mutableStateOf<List<com.catclaw.video.data.douban.DoubanApi.HotVideo>>(emptyList()) }
-    var doubanLoading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        doubanLoading = true
-        doubanHot = com.catclaw.video.data.douban.DoubanApi.yearlyHot()
-        doubanLoading = false
-    }
-
     suspend fun reload() {
         history = container.watchHistory(200)
         favorites = withContext(Dispatchers.IO) {
@@ -198,13 +185,6 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = Space.xl),
                     verticalArrangement = Arrangement.spacedBy(Space.sm),
                 ) {
-                    item(key = "douban") {
-                        DoubanHotSection(
-                            videos = doubanHot,
-                            loading = doubanLoading,
-                            onPick = onSearchTitle,
-                        )
-                    }
                     libraryBodyItems(
                         tab = tab,
                         onTab = { tab = it },
@@ -242,13 +222,6 @@ fun LibraryScreen(
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
                         },
                     onAbout = onOpenAbout,
-                    )
-                }
-                item(key = "douban") {
-                    DoubanHotSection(
-                        videos = doubanHot,
-                        loading = doubanLoading,
-                        onPick = onSearchTitle,
                     )
                 }
                 libraryBodyItems(
@@ -668,72 +641,4 @@ private fun formatDuration(ms: Long): String {
     val m = (total % 3600) / 60
     val s = total % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
-}
-
-/**
- * 豆瓣年度热门（移植 TVBox UserFragment 的「年度热门」）。
- *
- * <p>海报来自豆瓣公开接口；点击不是直接播放，而是带着片名跳到搜索页，
- * 到本地订阅里找真正能播的源——和 TVBox 的行为一致。</p>
- */
-@Composable
-internal fun DoubanHotSection(
-    videos: List<com.catclaw.video.data.douban.DoubanApi.HotVideo>,
-    loading: Boolean,
-    onPick: (String) -> Unit,
-) {
-    if (!loading && videos.isEmpty()) return
-    val colors = CatClaw.colors
-    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = "豆瓣年度热门",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary,
-            )
-            Spacer(Modifier.width(Space.sm))
-            Text(
-                text = "DOUBAN",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = colors.textTertiary,
-            )
-            Spacer(Modifier.weight(1f))
-            if (loading) {
-                Text(
-                    text = "加载中…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textTertiary,
-                )
-            }
-        }
-        // 豆瓣接口偶发重复条目；url/标题当 Lazy key，重复会直接崩进程
-        val uniqueVideos = videos.distinctBy { it.url.ifBlank { it.title } }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-            if (uniqueVideos.isEmpty()) {
-                items(6) { index ->
-                    Box(
-                        modifier = Modifier
-                            .width(112.dp)
-                            .aspectRatio(Sizes.posterAspect)
-                            .clip(CatClawShape.card)
-                            .background(colors.surface),
-                    )
-                }
-            } else {
-                items(uniqueVideos, key = { it.url.ifBlank { it.title } }) { video ->
-                    PosterCard(
-                        item = VodItem(
-                            id = video.url.ifBlank { video.title },
-                            sourceKey = "douban",
-                            title = video.title,
-                            cover = video.cover,
-                            score = video.rate.toDoubleOrNull() ?: 0.0,
-                        ),
-                        onClick = { onPick(video.title) },
-                        modifier = Modifier.width(112.dp),
-                    )
-                }
-            }
-        }
-    }
 }

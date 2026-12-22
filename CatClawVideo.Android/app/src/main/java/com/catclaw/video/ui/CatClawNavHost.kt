@@ -3,9 +3,9 @@ package com.catclaw.video.ui
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -29,8 +29,8 @@ import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.model.VodPlaySource
 import com.catclaw.video.ui.components.CatClawBottomBar
+import com.catclaw.video.ui.components.CatClawSideRail
 import com.catclaw.video.ui.components.CatClawSnackbarState
-import com.catclaw.video.ui.components.CatClawTopNav
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.MainTab
 
@@ -38,7 +38,7 @@ import com.catclaw.video.ui.components.MainTab
  * 路由表。
  *
  * <p>结构：根图（main / detail / player / sourceconfig / settings / liveplayer）
- * + 主图（home / live / search / library）。竖屏底栏、横屏顶栏只属于主图；
+ * + 主图（home / live / search / library）。竖屏底栏、横屏左侧栏只属于主图；
  * 详情、播放、设置是全屏页，系统返回键自然回到对应标签页。</p>
  */
 object Routes {
@@ -318,7 +318,7 @@ fun CatClawNavHost() {
 }
 
 /**
- * 主图：竖屏四个标签共用底部导航；横屏换成 TVBox 原版顶部导航。
+ * 主图：竖屏四个标签共用底部导航；横屏换成对齐 Windows 端的左侧灯箱导航栏。
  *
  * <p>导航条由这里生成、作为参数传给各标签页 —— 每个页面仍然自己拥有顶栏与安全区，
  * 避免出现「外层一层 Scaffold、内层一层 Scaffold」的双重内边距。</p>
@@ -383,16 +383,16 @@ private fun MainShell(
         { CatClawBottomBar(selected = selected, onSelect = switchTab) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Row(modifier = Modifier.fillMaxSize()) {
         if (landscape) {
-            CatClawTopNav(
+            CatClawSideRail(
                 selected = selected,
                 onSelect = switchTab,
                 onSettings = { rootNav.navigate(Routes.SETTINGS) },
-                modifier = Modifier.statusBarsPadding(),
+                modifier = Modifier.fillMaxHeight(),
             )
         }
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             NavHost(
                 navController = tabNav,
                 startDestination = startRoute,
@@ -443,10 +443,6 @@ private fun MainShell(
                         onOpenSettings = { rootNav.navigate(Routes.SETTINGS) },
                         onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
                         onGoHome = { switchTab(MainTab.Home) },
-                        onSearchTitle = { title ->
-                            container.requestSearch(title)
-                            switchTab(MainTab.Search)
-                        },
                     )
                 }
             }

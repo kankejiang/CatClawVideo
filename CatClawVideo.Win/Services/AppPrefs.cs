@@ -138,6 +138,17 @@ public static class AppPrefs
             d.Theme = "theater";
         }
         d.StartPage = string.IsNullOrWhiteSpace(d.StartPage) ? "home" : d.StartPage.Trim().ToLowerInvariant();
+        // 旧版本的片源页已并入设置：以前存过 sources 的启动页迁移为 settings。
+        if (d.StartPage == "sources")
+        {
+            d.StartPage = "settings";
+        }
+        // 运行方案只认 lite / vm；空串表示旧版本还没选过，由 SpiderRuntimeMode.Current 按机器状态推断。
+        d.SpiderRuntime = (d.SpiderRuntime ?? "").Trim().ToLowerInvariant();
+        if (d.SpiderRuntime is not ("" or SpiderRuntimeMode.Lite or SpiderRuntimeMode.VirtualMachine))
+        {
+            d.SpiderRuntime = "";
+        }
         d.DefaultSpeed = Math.Clamp(d.DefaultSpeed <= 0 ? 1.0 : d.DefaultSpeed, 0.25, 4.0);
         d.SubtitleScale = Math.Clamp(d.SubtitleScale <= 0 ? 1.0 : d.SubtitleScale, 0.5, 4.0);
         d.SubtitleFontSize = Math.Clamp(d.SubtitleFontSize <= 0 ? 44 : d.SubtitleFontSize, 20, 120);
@@ -298,8 +309,14 @@ public sealed class PrefsData
     /// <summary>theater | black | warm（与 ThemeService 的色板键一致）</summary>
     public string Theme { get; set; } = "theater";
 
-    /// <summary>启动默认页：home | search | sources | live | library | settings</summary>
+    /// <summary>启动默认页：home | search | live | library | settings（旧值 sources 读取时迁移为 settings）</summary>
     public string StartPage { get; set; } = "home";
+
+    /// <summary>
+    /// 解析方案：lite（轻量方案：桌面 JVM）| vm（虚拟机方案：Android 13 ART）；
+    /// 空串 = 旧版本 prefs 还没选过，由 <see cref="SpiderRuntimeMode.Current"/> 按机器上是否已有运行时推断。
+    /// </summary>
+    public string SpiderRuntime { get; set; } = "";
 
     // ── 播放 ─────────────────────────────────────────────────────
     /// <summary>硬解：auto-safe / auto / no</summary>

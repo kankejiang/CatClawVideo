@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -45,6 +46,8 @@ public static class SelfTest
             TestPrefsClamp();
             TestPlaybackStoreRoundTrip();
             TestChannelAssignment();
+            TestRuntimePrefs();
+            TestRuntimeZipInstall();
         }
         catch (Exception ex)
         {
@@ -855,6 +858,8 @@ public static class SelfTest
         Check("偏好: 搜索站点数被夹到 >=1", clamped.SearchMaxSites >= 1, $"{clamped.SearchMaxSites}");
         Check("偏好: 未知主题回落合法色板",
             clamped.Theme is "theater" or "black" or "warm", clamped.Theme);
+        Check("偏好: 旧启动页 sources 迁移到设置",
+            AppPrefs.Clamp(new PrefsData { StartPage = "sources" }).StartPage == "settings");
 
         // 按影片记忆 / 弹幕屏蔽词：脏数据夹取（不落盘）
         var c2 = AppPrefs.Clamp(new PrefsData
@@ -886,5 +891,111 @@ public static class SelfTest
             c2.FilmPlayback["k#1"] is { Speed: 4.0, Aspect: null, AudioTrack: "off", SubTrack: null } &&
             c2.FilmPlayback["k#3"] is { Speed: 0.25, Aspect: "16:9" },
             string.Join("; ", c2.FilmPlayback.Select(kv => $"{kv.Key} s={kv.Value.Speed} a={kv.Value.Aspect} au={kv.Value.AudioTrack}")));
+    }
+
+    // ── 运行方案（轻量 / 虚拟机）──────────────────────────────────
+
+    private static void TestRuntimePrefs()
+    {
+        Check("运行方案: VM 归一化为 vm",
+            AppPrefs.Clamp(new PrefsData { SpiderRuntime = " VM " }).SpiderRuntime == SpiderRuntimeMode.VirtualMachine);
+        Check("运行方案: 非法值回落为空（交给推断）",
+            AppPrefs.Clamp(new PrefsData { SpiderRuntime = "native" }).SpiderRuntime == "");
+        Check("运行方案: 空值保持空",
+            AppPrefs.Clamp(new PrefsData { SpiderRuntime = "" }).SpiderRuntime == "");
+        Check("运行方案: 仅虚拟机且运行时就绪才预热",
+            SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.VirtualMachine, true) &&
+            !SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.VirtualMachine, false) &&
+            !SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.Lite, true));
+    }
+
+    private static void TestRuntimeZipInstall()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "catclaw-selftest-runtime-" + Guid.NewGuid().ToString("N")[..8]);
+        var previous = Environment.GetEnvironmentVariable("CATCLAW_RUNTIME_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("CATCLAW_RUNTIME_ROOT", root);
+            Directory.CreateDirectory(root);
+
+            var zip = Path.Combine(root, "runtime.zip");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "QemuGuest/qemu-system-x86_64.exe", "qemu");
+                AddZipEntry(archive, "QemuGuest/x86guest/art_initrd_x64.gz", "initrd");
+                AddZipEntry(archive, "QemuGuest/x86guest/vmlinuz-6.1.0-50-amd64", "kernel");
+                AddZipEntry(archive, "QemuGuest/share/readme.txt", "extra");
+            }
+            QemuRuntimeService.InstallFromZipAsync(zip).GetAwaiter().GetResult();
+            Check("运行时: zip 安装到用户数据目录",
+                QemuRuntimeService.IsInstalledInAppData &&
+                string.Equals(QemuRuntimeService.ResolveRuntimeDir(), QemuRuntimeService.InstallDir,
+                    StringComparison.OrdinalIgnoreCase),
+                "dir=" + QemuRuntimeService.ResolveRuntimeDir());
+            Check("运行时: QemuGuest/ 外层前缀被剥离",
+                File.Exists(Path.Combine(QemuRuntimeService.InstallDir, "x86guest", "vmlinuz-6.1.0-50-amd64")) &&
+                File.Exists(Path.Combine(QemuRuntimeService.InstallDir, "share", "readme.txt")));
+
+            // 平铺根目录结构 + 路径穿越条目：穿越应被忽略，必要文件齐全仍可安装
+            var zip2 = Path.Combine(root, "flat.zip");
+            using (var archive = ZipFile.Open(zip2, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "qemu-system-x86_64.exe", "qemu2");
+                AddZipEntry(archive, "x86guest/art_initrd_x64.gz", "initrd2");
+                AddZipEntry(archive, "x86guest/vmlinuz-6.1.0-50-amd64", "kernel2");
+                AddZipEntry(archive, "../escaped.txt", "evil");
+            }
+            QemuRuntimeService.InstallFromZipAsync(zip2).GetAwaiter().GetResult();
+            Check("运行时: 平铺 zip 安装成功", QemuRuntimeService.IsInstalledInAppData);
+            Check("运行时: 拒绝 zip-slip 路径",
+                !File.Exists(Path.Combine(root, "escaped.txt")) &&
+                !File.Exists(Path.Combine(QemuRuntimeService.InstallRoot, "escaped.txt")));
+
+            var bad = Path.Combine(root, "bad.zip");
+            using (var archive = ZipFile.Open(bad, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "readme.txt", "not runtime");
+            }
+            var rejected = false;
+            try
+            {
+                QemuRuntimeService.InstallFromZipAsync(bad).GetAwaiter().GetResult();
+            }
+            catch (Exception)
+            {
+                rejected = true;
+            }
+            Check("运行时: 非运行时压缩包被拒绝且保留原安装", rejected && QemuRuntimeService.IsInstalledInAppData);
+
+            QemuRuntimeService.RemoveInstalled();
+            Check("运行时: 删除后用户目录不再有安装",
+                !QemuRuntimeService.IsInstalledInAppData && !Directory.Exists(QemuRuntimeService.InstallDir));
+        }
+        catch (Exception ex)
+        {
+            Check("运行时: zip 安装自检异常", false, ex.ToString());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CATCLAW_RUNTIME_ROOT", previous);
+            try
+            {
+                if (Directory.Exists(root))
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void AddZipEntry(ZipArchive archive, string name, string content)
+    {
+        var entry = archive.CreateEntry(name, CompressionLevel.NoCompression);
+        using var stream = entry.Open();
+        var bytes = Encoding.UTF8.GetBytes(content);
+        stream.Write(bytes, 0, bytes.Length);
     }
 }

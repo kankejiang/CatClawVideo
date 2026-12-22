@@ -25,7 +25,7 @@ _Windows：WinUI 3 + Rust + libmpv · Android：Kotlin / Compose + Media3_
 ## 下载安装
 
 - **[最新发布（GitHub Releases）](https://github.com/kankejiang/CatClawVideo/releases/latest)**：每个版本同时附 Windows 安装包与 Android APK，更新说明见 [CHANGELOG.md](CHANGELOG.md)。
-- **Windows**（`catclaw.video-<版本>-Setup.exe`，0.5.1 约 417 MB）：Windows 10 1809 及以上 x64。建议安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带）用于 H5 播放页嗅探；开启 Windows 可选功能「Windows 虚拟机监控程序平台」（WHPX）可显著加速 jar 源，不可用时自动回退 TCG 软件模拟（较慢）。
+- **Windows**（`catclaw.video-<版本>-Setup.exe`，主安装包不再内置虚拟机运行时）：Windows 10 1809 及以上 x64。首次启动会在向导里让你选运行方案：**轻量方案**（桌面 JVM + dex2jar，安装即用、不能解析 ftyguard 加固源）或**虚拟机方案**（Android 13 ART，兼容加固源；运行时即 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) Release `vm-assets-v2` 的 `qemu-guest-win64.zip`（265.8 MB，解压后约 350 MB），在向导或「设置 → 运行方案」里按需下载，也可从本地 zip 安装；下载会自动经 gh-proxy / ghfast / ghproxy 镜像测速择优加速，失败自动换源）。建议安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带）用于 H5 播放页嗅探；虚拟机方案下开启 Windows 可选功能「Windows 虚拟机监控程序平台」（WHPX）可显著加速，不可用时自动回退 TCG 软件模拟（较慢）。
 - **Android**（`CatClawVideo-Android-v<版本>-release.apk`，0.5.1 约 77 MB）：Android 8.0 及以上（`minSdk 26`），`arm64-v8a` + `armeabi-v7a` 通用包，电视盒子也能装。
 
 首次使用：打开「源配置」添加订阅 / MacCMS 接口 / 猫爪源 → 等待片库加载 → 点海报进详情页（内嵌小窗自动起播）→ 点「全屏」进入全屏播放。点播只有**影片详情页**和**全屏播放页**两种形态；首页「继续观看」与「播放正片」都会先进详情页再自动起播。
@@ -43,7 +43,7 @@ Windows 与 Android 的功能大体对齐，差异项在下表中单独标出。
 | MacCMS 接口 | JSON | JSON + XML |
 | 猫爪源 v1（本地路径 / `file://` / HTTP JSON） | ✅ | ✅ |
 | 猫源 bundle（`index.js.md5`，内置 Node 24 运行时，多猫源共存） | ✅ | ✅ |
-| `type=3` spider jar、加固壳（FishGuard 等） | 真 Android 13 ART（QEMU/WHPX）+ `libndk_translation` 跑 ARM64 加固壳 + 宿主 JRE 桥 | 进程内 `DexClassLoader` |
+| `type=3` spider jar、加固壳（FishGuard 等） | 双方案：轻量（桌面 JVM + dex2jar，普通 jar 源）；虚拟机（Android 13 ART / QEMU + WHPX，`libndk_translation` 跑 ARM64 加固壳；运行时按需下载） | 进程内 `DexClassLoader` |
 | 内置快映（`csp_AppFox`）/ 马猴（`csp_App3Q`） | ✅ | ✅ |
 | Python / JS 脚本源 | — | Chaquopy 3.11 / QuickJS |
 | 网页播放页嗅探（`parse type=0` / `video://`） | 离屏 WebView2 监听媒体请求 | 静态正则嗅探（不执行 JS） |
@@ -103,7 +103,8 @@ CatClawVideo.Win 同时承载：
          · 1 主 + 2 副 ART 桥（TCP JSON 行协议）↔ JavaBridge（宿主 JRE + bridge.jar，Guard 解密 / UI 事件）
 ```
 
-- **WHPX / TCG 自适应**：启动前用 `WinHvPlatform.dll` 的 `WHvGetCapability` 探测；可用走 WHPX（默认 8 GB / 4 vCPU / 3 桥，Ryzen 5 5600 实测冷启到 3 桥就绪约 11 秒，见 [docs/ART-VM-性能优化.md](docs/ART-VM-性能优化.md)），不可用或启动失败自动回退 TCG（3 GB / 2 vCPU / 1 桥，等待上限 180 秒）。`CATCLAW_ART_ACCEL=whpx|tcg` 可强制指定，`CATCLAW_ART_MEM_MB` 改内存，`CATCLAW_ART_VERBOSE=1` 开 guest 串口日志。
+- **双运行方案**：首次启动向导里选择 —— 轻量方案只启动 JavaBridge 宿主 JVM（dex2jar 产物直接跑）；虚拟机方案才在遇到加固源时按需拉起 `catclaw-art-host.exe` + 已下载的 QemuGuest 运行时（默认装在 `%LOCALAPPDATA%\CatClawVideo\runtime\QemuGuest`，旧版本随包的 `QemuGuest/` 仍兼容识别，开发环境可用 `CATCLAW_ART_RUNTIME` 指向仓库里的 `QemuGuest/`）。选定虚拟机方案且运行时已安装时，**应用启动即在后台预热虚拟机（即使还没添加订阅）**，向导/设置里切到虚拟机方案或运行时装好后也会立刻预热，后续导入/解析源不再等冷启动；切回轻量会立刻停掉 QEMU 释放内存。
+- **WHPX / TCG 自适应**（虚拟机方案）：启动前用 `WinHvPlatform.dll` 的 `WHvGetCapability` 探测；可用走 WHPX（默认 8 GB / 4 vCPU / 3 桥，Ryzen 5 5600 实测冷启到 3 桥就绪约 11 秒，见 [docs/ART-VM-性能优化.md](docs/ART-VM-性能优化.md)），不可用或启动失败自动回退 TCG（3 GB / 2 vCPU / 1 桥，等待上限 180 秒）。`CATCLAW_ART_ACCEL=whpx|tcg` 可强制指定，`CATCLAW_ART_MEM_MB` 改内存，`CATCLAW_ART_VERBOSE=1` 开 guest 串口日志。
 - **JSON 信封**：所有 `catclaw_core` 调用都走 `{ "ok": true, "data": ... }` / `{ "ok": false, "error": { "code", "message" } }`；Rust 导出 `catclaw_create` / `catclaw_call` / `catclaw_free_string` / `catclaw_destroy` / `catclaw_version`。
 - **Android 端**不走虚拟化：Kotlin + Compose + Media3 ExoPlayer，`DexClassLoader` 进程内跑 jar 源（含加固包初始化流程），Chaquopy Python 3.11 与 QuickJS 跑脚本源，OkHttp + Media3 播放。详见 [CatClawVideo.Android/README.md](CatClawVideo.Android/README.md)。
 
@@ -122,10 +123,10 @@ WinUI 3 的 XAML 内容装在一个 `Microsoft.UI.Content.DesktopChildSiteBridge
 | 资产 | 大小 | 获取方式 |
 |---|---|---|
 | `native/mpv-2.dll` | 115.4 MB | `pwsh tools/fetch-assets.ps1`（取自本仓库 Release `assets-v1`，SHA-256 校验） |
-| `QemuGuest/`（QEMU + 内核 + slim2 initrd） | 155 个文件 / 345.9 MB | 同上：脚本转调兄弟仓库 `CatClaw.Qemu` 的 `tools/fetch-assets.ps1`，从 `vm-assets-v2` 解压 `qemu-guest-win64.zip`。需要把 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) 克隆到同级目录，或手动下载该 zip 解到 `QemuGuest/` |
+| `QemuGuest/`（QEMU + 内核 + slim2 initrd） | 155 个文件 / 345.9 MB | 同上：脚本转调兄弟仓库 `CatClaw.Qemu` 的 `tools/fetch-assets.ps1`，从 `vm-assets-v2` 解压 `qemu-guest-win64.zip`。需要把 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) 克隆到同级目录，或手动下载该 zip 解到 `QemuGuest/`。不再打进主安装包；应用内按需下载直接取 CatClaw.Qemu 的 `vm-assets-v2/qemu-guest-win64.zip`（带镜像加速） |
 | `JavaBridge/jre/`（宿主 JRE） | 60.9 MB | **不入 git，`fetch-assets.ps1` 也不含**。需自备一份 Windows x64 JRE（`bin\java.exe` 布局）放到 `JavaBridge/jre/`；只跑 MacCMS / 猫源 / 猫爪源时不依赖它，`type=3` jar 源的 `dex2jar` 转换与 Release 打包需要 |
 
-`JavaBridge/` 其余内容（`bridge.jar`、`vendor/`、源码等）在仓库内。0.5.1 发布目录实测 **842.1 MB / 935 个文件**：QemuGuest 345.9 MB、mpv-2.dll 115.4 MB、Node 24 89.8 MB、JavaBridge 85.1 MB，其余为 .NET / WinAppSDK 自包含文件与程序本体；Inno Setup 安装包约 417 MB。
+`JavaBridge/` 其余内容（`bridge.jar`、`vendor/`、源码等）在仓库内。0.5.1 发布目录实测 **842.1 MB / 935 个文件**：QemuGuest 345.9 MB、mpv-2.dll 115.4 MB、Node 24 89.8 MB、JavaBridge 85.1 MB，其余为 .NET / WinAppSDK 自包含文件与程序本体；Inno Setup 安装包约 417 MB。拆分虚拟机运行时为可选下载后，主安装包不再包含 QemuGuest；虚拟机方案运行时直接取自 CatClaw.Qemu 的 Release，无需本仓库另行打包上传。
 
 ### Windows
 
@@ -148,6 +149,7 @@ pwsh tools/fetch-assets.ps1
 .\build-win.ps1 -Run
 
 # Release 构建 + Inno Setup 安装包 → release\windows\catclaw.video-<版本>-Setup.exe
+# 虚拟机运行时不再随包（应用内按需从 CatClaw.Qemu Release 下载）
 .\build-win-release.ps1 -NoPause
 ```
 

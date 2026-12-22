@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -109,7 +110,7 @@ public static class RealCatalogService
                               || TvBoxConfigService.LoadImports().Any(x => File.Exists(x.CachePath));
         if (!hasUsableSource)
         {
-            throw new InvalidOperationException("还没有片源，先在「片源」里接入一个订阅");
+            throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅");
         }
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, siteKey) ??
@@ -559,16 +560,6 @@ public static class RealCatalogService
             var targets = config.Sites
                 .Where(s => !string.IsNullOrWhiteSpace(s.Key) && s.Type == 3 && s.Searchable)
                 .ToList();
-            var selected = AppPrefs.Current.SearchSiteKeys;
-            if (selected is { Count: > 0 })
-            {
-                var wanted = new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
-                var picked = targets.Where(s => wanted.Contains(s.Key)).ToList();
-                if (picked.Count > 0)
-                {
-                    targets = picked;
-                }
-            }
             await TvBoxRuntime.Instance
                 .WarmSearchSitesAsync(targets, AppPrefs.Current.SearchMaxSites, token)
                 .ConfigureAwait(false);
@@ -809,9 +800,20 @@ public static class RealCatalogService
         return film;
     }
 
+    /// <summary>海报 host 熔断：某 host 超时一次后本次运行内不再试它。</summary>
+    /// <para>踩过的坑（2026-12-22 七味|4K）：i1.vvmp4.com 走 IPv6 到 Cloudflare 时
+    /// TLS 能握手、响应头能到，但 body 永远不来；<c>Http.Timeout</c> 只管到响应头
+    /// （ResponseHeadersRead），<c>ReadAsByteArrayAsync</c> 无超时 → 5 个并发槽全被
+    /// 吊死，168 张海报的 Task.WhenAll 永不完成，首页切换卡在「正在加载」十几分钟。
+    /// 现在每张海报自带 20s 全链路取消，且超时 host 直接熔断跳过其余海报。</para>
+    private static readonly ConcurrentDictionary<string, byte> BadPosterHosts = new(StringComparer.OrdinalIgnoreCase);
+
     private static async Task DownloadPostersAsync(List<Film> films)
     {
         using var gate = new SemaphoreSlim(5);
+        // 海报总预算：慢 host（实测 vvmp4 单连接 ~8KB/s）不能把首页切换吊几分钟。
+        // 预算内下多少算多少，缺的海报 UI 走占位图；已落盘的下次访问直接命中缓存。
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var tasks = films.Select(async film =>
         {
             var url = film.RealItemId is null ? null : FindPic(film);
@@ -819,7 +821,19 @@ public static class RealCatalogService
             {
                 return;
             }
-            await gate.WaitAsync();
+            if (Uri.TryCreate(url, UriKind.Absolute, out var posterUri) &&
+                BadPosterHosts.ContainsKey(posterUri.Host))
+            {
+                return;
+            }
+            try
+            {
+                await gate.WaitAsync(budget.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
             try
             {
                 var path = Path.Combine(PosterDir(), Hash(url) + ".jpg");
@@ -827,20 +841,32 @@ public static class RealCatalogService
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Get, url);
                     request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36");
-                    using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                    // 全链路（连接 + 响应头 + body）20s 上限，body trickle 也能被取消。
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    cts.CancelAfter(TimeSpan.FromSeconds(20));
+                    using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                     if (!response.IsSuccessStatusCode)
                     {
                         return;
                     }
-                    var bytes = await response.Content.ReadAsByteArrayAsync();
+                    var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token);
                     if (bytes.Length < 1200)
                     {
                         return;
                     }
-                    await File.WriteAllBytesAsync(path, bytes);
+                    await File.WriteAllBytesAsync(path, bytes, cts.Token);
                 }
                 film.PosterPath = path;
                 film.BackdropPath = path;
+            }
+            catch (OperationCanceledException)
+            {
+                // 只有单张超时才熔断 host；总预算到期不算 host 的错。
+                if (!budget.IsCancellationRequested &&
+                    Uri.TryCreate(url, UriKind.Absolute, out var badUri))
+                {
+                    BadPosterHosts.TryAdd(badUri.Host, 0);
+                }
             }
             catch
             {

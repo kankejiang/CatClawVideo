@@ -46,6 +46,12 @@ public sealed partial class MainWindow : Window
     public void FinishOnboarding()
     {
         SetOnboardingMode(false);
+        // 直接跳过/旧版向导没有写运行方案时落到轻量方案（默认，免下载）。
+        var runtime = AppPrefs.Current.SpiderRuntime;
+        if (runtime != SpiderRuntimeMode.Lite && runtime != SpiderRuntimeMode.VirtualMachine)
+        {
+            AppPrefs.Current.SpiderRuntime = SpiderRuntimeMode.Lite;
+        }
         AppPrefs.Current.FirstRunDone = true;
         AppPrefs.Save();
         _lastRailPage = "home";
@@ -55,13 +61,15 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // 虚拟机运行时下载/安装完成（无论在向导还是设置页触发）后，若当前已选虚拟机方案，
+        // 立刻后台预热虚拟机，用户接着导入/解析源时不用再等冷启动。
+        QemuRuntimeService.Changed += OnQemuRuntimeChanged;
         RailVersionText.Text = "V " + ConfigBackupService.AppVersion;
         _railItems = new()
         {
             ["home"] = (RailHome, RailHomeIcon, RailHomeText),
-            ["search"] = (RailSearch, RailSearchIcon, RailSearchText),
-            ["sources"] = (RailSources, RailSourcesIcon, RailSourcesText),
             ["live"] = (RailLive, RailLiveIcon, RailLiveText),
+            ["search"] = (RailSearch, RailSearchIcon, RailSearchText),
             ["library"] = (RailLibrary, RailLibraryIcon, RailLibraryText),
             ["settings"] = (RailSettings, RailSettingsIcon, RailSettingsText),
         };
@@ -88,16 +96,42 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var startPage = prefs.StartPage is "search" or "sources" or "settings" or "live" or "library"
+        // 旧版本的「片源」已并入设置：旧的 StartPage=sources 自动落到设置页。
+        var startPage = prefs.StartPage is "search" or "settings" or "live" or "library"
             ? prefs.StartPage
             : "home";
         _lastRailPage = startPage;
         SetRailActive(startPage);
         NavigateRoot(startPage);
 
+        // 虚拟机方案：应用一启动就在后台预热 Android 虚拟机（即使还没添加订阅），
+        // 否则首次导入订阅、打开片库时要把 10~90 秒的虚拟机冷启动算进去。
+        // 轻量方案/运行时未下载/首次启动向导中：PrewarmArtAsync 内部直接返回。
+        _ = TvBoxRuntime.Instance.PrewarmArtAsync();
+
         if (prefs.CheckSourceOnStartup)
         {
             _ = ValidateSourceOnStartupAsync();
+        }
+    }
+
+    /// <summary>QemuRuntimeService.Changed 回调（可能在后台线程）：运行时装好后按需预热虚拟机。</summary>
+    private static void OnQemuRuntimeChanged()
+    {
+        try
+        {
+            if (QemuRuntimeService.Status.Stage != "idle" || !QemuRuntimeService.IsInstalled)
+            {
+                return;
+            }
+            if (!SpiderRuntimeMode.UsesVirtualMachine)
+            {
+                return;
+            }
+            _ = TvBoxRuntime.Instance.PrewarmArtAsync();
+        }
+        catch
+        {
         }
     }
 
@@ -171,16 +205,30 @@ public sealed partial class MainWindow : Window
 
     public void NavigateRoot(string page)
     {
+        // 「片源」不再是顶层导航：旧入口（首页弹层「切换片源」、详情页「查看片源」等）
+        // 直接进入设置下的片源管理子页，侧栏高亮「设置」，返回时回到设置首页。
+        if (page == "sources")
+        {
+            _lastRailPage = "settings";
+            SetRailActive("settings");
+            if (ContentFrame.CurrentSourcePageType == typeof(SourceConfigPage))
+            {
+                return;
+            }
+            // 先压入设置页作为返回目标，再进入片源管理子页。
+            ContentFrame.Navigate(typeof(SettingsPage));
+            ContentFrame.Navigate(typeof(SourceConfigPage));
+            return;
+        }
         var pageType = page switch
         {
             "search" => typeof(SearchPage),
-            "sources" => typeof(SourceConfigPage),
             "settings" => typeof(SettingsPage),
             "live" => typeof(LivePage),
             "library" => typeof(LibraryPage),
             _ => typeof(HomePage),
         };
-        _lastRailPage = page is "home" or "search" or "sources" or "settings" or "live" or "library"
+        _lastRailPage = page is "home" or "search" or "settings" or "live" or "library"
             ? page
             : _lastRailPage;
         SetRailActive(_lastRailPage);
@@ -213,18 +261,21 @@ public sealed partial class MainWindow : Window
 
     private void SetRailActive(string page)
     {
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
+        // 对齐安卓底部导航：选中项用品牌橙（图标 + 文字），未选中用弱化的次级文字色；
+        // 不再用整块亮色胶囊，避免侧栏比内容区还抢眼。
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
         var transparent = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
+        var activeSoft = new SolidColorBrush(ColorHelper.FromArgb(0x1F, 0xE7, 0xA2, 0x3E));
 
         foreach (var (key, (button, icon, text)) in _railItems)
         {
             var active = key == page;
-            button.Background = active ? paper : transparent;
-            button.Foreground = active ? darkInk : muted;
-            icon.Foreground = active ? darkInk : muted;
-            text.Foreground = active ? darkInk : muted;
+            button.Background = active ? activeSoft : transparent;
+            button.Foreground = active ? accent : muted;
+            icon.Foreground = active ? accent : muted;
+            text.Foreground = active ? accent : muted;
+            text.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
         }
     }
 
@@ -271,8 +322,7 @@ public sealed partial class MainWindow : Window
         }
 
         var page = pageType == typeof(SearchPage) ? "search"
-            : pageType == typeof(SourceConfigPage) ? "sources"
-            : pageType == typeof(SettingsPage) ? "settings"
+            : pageType == typeof(SettingsPage) || pageType == typeof(SourceConfigPage) ? "settings"
             : pageType == typeof(LivePage) ? "live"
             : pageType == typeof(LibraryPage) ? "library"
             : "home";
@@ -280,12 +330,11 @@ public sealed partial class MainWindow : Window
         SetRailActive(page);
         TitleSection.Text = page switch
         {
-            "search" => "检索 / SEARCH",
-            "sources" => "片源 / SOURCES",
+            "search" => "搜索 / SEARCH",
             "settings" => "设置 / SETTINGS",
             "live" => "直播 / LIVE",
             "library" => "我的 / LIBRARY",
-            _ => "片库 / LIBRARY",
+            _ => "首页 / HOME",
         };
     }
 }

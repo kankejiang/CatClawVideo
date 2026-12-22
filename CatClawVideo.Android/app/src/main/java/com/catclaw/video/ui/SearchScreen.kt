@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.douban.DoubanApi
 import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.prefs.Prefs
@@ -97,7 +98,7 @@ import kotlinx.coroutines.withContext
 /**
  * 搜索页：跨源检索。
  *
- * <p>空查询时是「搜索历史 + 可搜索站点」；回车即搜，结果按行卡片展示，
+ * <p>空查询时是「热门搜索 + 搜索历史 + 豆瓣年度热门」；回车即搜，结果按行卡片展示，
  * 并标出来源站点（同名片在多源下必须能区分）。</p>
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -136,32 +137,11 @@ fun SearchScreen(
     }
     // 电视盒子通常没有触摸屏/输入法：默认展开内置键盘，保证遥控器能输入
     var showBuiltInKeyboard by remember { mutableStateOf(!hasTouchScreen) }
-    // 参与搜索的站点：可在「可搜索站点」里点选过滤（对齐 TVBox SOURCES_FOR_SEARCH）
-    val allSearchableSites = remember(sites) {
+    // 参与搜索的站点：固定为当前订阅里声明可搜索的可用站点（不再提供站点点选过滤）
+    val searchableSites = remember(sites) {
         sites.filter { it.playable && it.declaredSearch }
     }
-    var selectedSiteKeys by remember { mutableStateOf(Prefs.searchSiteKeys(context)) }
-    val searchableSites = remember(allSearchableSites, selectedSiteKeys) {
-        if (selectedSiteKeys.isEmpty()) {
-            allSearchableSites
-        } else {
-            allSearchableSites.filter { it.key in selectedSiteKeys }
-                .ifEmpty { allSearchableSites }
-        }
-    }
     val siteNameByKey = remember(sites) { sites.associate { it.key to it.name } }
-
-    fun toggleSearchSite(key: String) {
-        val all = allSearchableSites.mapTo(HashSet()) { it.key }
-        val current = if (selectedSiteKeys.isEmpty()) all else selectedSiteKeys
-        val next = if (key in current) current - key else current + key
-        if (next.isEmpty()) {
-            snackbar.show("至少保留一个搜索站点")
-            return
-        }
-        selectedSiteKeys = if (next == all) emptySet() else next
-        Prefs.setSearchSiteKeys(context, selectedSiteKeys)
-    }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -273,10 +253,17 @@ fun SearchScreen(
     }
 
     var hotWords by remember { mutableStateOf<List<String>>(emptyList()) }
+    var doubanHot by remember { mutableStateOf<List<DoubanApi.HotVideo>>(emptyList()) }
+    var doubanLoading by remember { mutableStateOf(true) }
     val emptyListState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         hotWords = com.catclaw.video.data.douban.DoubanApi.hotWords()
+    }
+    LaunchedEffect(Unit) {
+        doubanLoading = true
+        doubanHot = runCatching { DoubanApi.yearlyHot() }.getOrDefault(emptyList())
+        doubanLoading = false
     }
     // 热词是异步插入到列表顶部的：LazyColumn 会保持「搜索历史」锚点不动，
     // 结果就是热词藏在可视区上方。加载完成后回到顶部。
@@ -464,83 +451,12 @@ fun SearchScreen(
                             }
                         }
 
-                        item(key = "sites-head") {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    text = "可搜索站点",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = CatClaw.colors.textPrimary,
-                                )
-                                Spacer(Modifier.width(Space.sm))
-                                Text(
-                                    text = if (selectedSiteKeys.isEmpty()) {
-                                        "${allSearchableSites.size} SOURCES"
-                                    } else {
-                                        "${searchableSites.size}/${allSearchableSites.size} SOURCES"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
-                                    color = CatClaw.colors.textTertiary,
-                                )
-                                Spacer(Modifier.weight(1f))
-                                if (selectedSiteKeys.isNotEmpty()) {
-                                    GhostButton(text = "全选", onClick = {
-                                        selectedSiteKeys = emptySet()
-                                        Prefs.setSearchSiteKeys(context, emptySet())
-                                    })
-                                }
-                            }
-                        }
-                        item(key = "sites-tags") {
-                            if (allSearchableSites.isEmpty()) {
-                                Text(
-                                    text = "当前订阅没有声明站内搜索接口，仍可尝试搜索（部分站点会兜底检索）。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = CatClaw.colors.textTertiary,
-                                )
-                            } else {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                                    verticalArrangement = Arrangement.spacedBy(Space.sm),
-                                ) {
-                                    allSearchableSites.take(16).forEach { site ->
-                                        val active = selectedSiteKeys.isEmpty() || site.key in selectedSiteKeys
-                                        Text(
-                                            text = site.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) {
-                                                CatClaw.colors.textPrimary
-                                            } else {
-                                                CatClaw.colors.textTertiary
-                                            },
-                                            maxLines = 1,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    if (active) {
-                                                        CatClaw.colors.surfaceElevated
-                                                    } else {
-                                                        CatClaw.colors.surface
-                                                    }
-                                                )
-                                                .border(
-                                                    1.dp,
-                                                    if (active) CatClaw.colors.brand.copy(alpha = 0.5f)
-                                                    else CatClaw.colors.hairline,
-                                                    RoundedCornerShape(6.dp),
-                                                )
-                                                .focusRing(RoundedCornerShape(6.dp), scaleOnFocus = false)
-                                                .clickableNoRipple { toggleSearchSite(site.key) }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(Space.xs))
-                                Text(
-                                    text = "点击站点可切换是否参与本次搜索",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CatClaw.colors.textTertiary,
+                        if (doubanLoading || doubanHot.isNotEmpty()) {
+                            item(key = "douban-hot") {
+                                DoubanHotSection(
+                                    videos = doubanHot,
+                                    loading = doubanLoading,
+                                    onPick = { title -> doSearch(title) },
                                 )
                             }
                         }
@@ -550,7 +466,7 @@ fun SearchScreen(
                                     icon = Icons.Default.Search,
                                     title = "搜索全站影视",
                                     description = if (searchableSites.isNotEmpty()) {
-                                        "已接入 ${searchableSites.size} 个可搜索站点，输入片名开始"
+                                        "已接入 ${searchableSites.size} 个站点，输入片名开始"
                                     } else {
                                         "先在源配置里添加 TVBox / 影视仓订阅"
                                     },

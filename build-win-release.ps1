@@ -114,20 +114,11 @@ if (-not (Test-Path $pri)) {
 }
 
 Write-Host ""
-Write-Host "[2.5/3] 拷贝安卓运行时（QemuGuest）与 JavaBridge…" -ForegroundColor Yellow
-$guestSrc = Join-Path $root "QemuGuest"
+Write-Host "[2.5/3] 打包 JavaBridge…" -ForegroundColor Yellow
 $javaSrc = Join-Path $root "JavaBridge"
-$guestRequired = @(
-    "qemu-system-x86_64.exe",
-    "x86guest\art_initrd_x64.gz",
-    "x86guest\vmlinuz-6.1.0-50-amd64"
-)
-foreach ($rel in $guestRequired) {
-    if (-not (Test-Path (Join-Path $guestSrc $rel))) {
-        Write-Host "缺少安卓运行时文件：QemuGuest\$rel" -ForegroundColor Red
-        Pause-And-Exit 1
-    }
-}
+# 虚拟机运行时（约 350 MB）不再进主安装包，也不再由本仓库打包：应用在用户选「虚拟机方案」时
+# 直接从兄弟仓库 CatClaw.Qemu 的 Release vm-assets-v2/qemu-guest-win64.zip 按需下载（带镜像加速）。
+# 主安装包只保留轻量方案所需的 JavaBridge。
 $javaRequired = @(
     "jre\bin\java.exe",
     "bridge.jar",
@@ -145,18 +136,15 @@ if (-not (Test-Path (Join-Path $publishDir "catclaw-art-host.exe"))) {
     Pause-And-Exit 1
 }
 
+# 清掉 publish 里可能残留的旧版 QemuGuest（0.5.1 及更早由本脚本拷进去过），
+# 避免 Inno 把整份 350 MB 运行时又打进主安装包。
 $guestDst = Join-Path $publishDir "QemuGuest"
 if (Test-Path $guestDst) {
     Remove-Item $guestDst -Recurse -Force -ErrorAction SilentlyContinue
 }
-# 只带运行时，不带开发期的日志/缓存/initrd 备份；QemuGuest 里现在只有 qemu + share + x86guest。
-# 2026-12-18：历史上遗留的 art_initrd_x64.gz.pre-verifier.bak（389.6MB）曾被一起打进安装包，
-# 被排除后 QemuGuest 为 155 个文件 / 524.1MB，与 PROVENANCE.md 一致。
-Invoke-Native { & robocopy $guestSrc $guestDst /MIR /NFL /NDL /NJH /NJS /NP /XF "*.bak" "*.pre-*" } | Out-Null
-if ($LASTEXITCODE -ge 8) {
-    Write-Host "拷贝 QemuGuest 失败（robocopy exit=$LASTEXITCODE）" -ForegroundColor Red
-    Pause-And-Exit 1
-}
+
+$releaseDir = Join-Path $root "release\windows"
+New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 
 $javaDst = Join-Path $publishDir "JavaBridge"
 if (Test-Path $javaDst) {
@@ -170,7 +158,7 @@ Invoke-Native { & robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "ve
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
 
 $pubSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
-Write-Host ("  发布目录: {0} MB（含 QemuGuest + JavaBridge）" -f [math]::Round($pubSize / 1MB, 1))
+Write-Host ("  发布目录: {0} MB（含 JavaBridge，不含可选虚拟机运行时）" -f [math]::Round($pubSize / 1MB, 1))
 
 Write-Host ""
 Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
@@ -184,8 +172,9 @@ if (Test-Path $setup) {
     $f = Get-Item $setup
     Write-Host ""
     Write-Host "=== 打包完成 ===" -ForegroundColor Green
-    Write-Host "  安装包: $($f.FullName)"
+    Write-Host "  安装包（轻量方案，不含虚拟机运行时）: $($f.FullName)"
     Write-Host "  大小: $([math]::Round($f.Length / 1MB, 2)) MB"
+    Write-Host "  虚拟机方案运行时由应用从 CatClaw.Qemu Release vm-assets-v2/qemu-guest-win64.zip 按需下载，无需另行打包上传"
 } else {
     Write-Host "未找到 $setup，请检查 release\windows 目录。" -ForegroundColor Yellow
 }

@@ -203,13 +203,14 @@ public sealed partial class HomePage : Page
             SourcePillCount.Text = "0 部";
             App.MainWindow?.SetStatus(noSource ? "NO SOURCE" : "LIVE · OFFLINE");
             HomeIntro.Text = noSource
-                ? "还没有接入任何订阅源，去「片源」页添加一个。"
+                ? "还没有接入任何订阅源，点「添加订阅源」快速接入一个。"
                 : timedOut
-                    ? "订阅源首页 180 秒内没有响应，点「重新加载」再试一次，或去「片源」页重新检测。"
-                    : "订阅源暂时连不上，点「重新加载」再试一次，或去「片源」页重新检测。";
+                    ? "订阅源首页 180 秒内没有响应，点「重新加载」再试一次，或去「设置 → 片源管理」重新检测。"
+                    : "订阅源暂时连不上，点「重新加载」再试一次，或去「设置 → 片源管理」重新检测。";
             ClearHero();
             ShowFilms();
-            HomeRetryButton.Visibility = Visibility.Visible;
+            // 没有片源时「重新加载」没有意义：主操作改为「添加订阅源」按钮（ShowFilms 里控制显隐）。
+            HomeRetryButton.Visibility = noSource ? Visibility.Collapsed : Visibility.Visible;
         }
         finally
         {
@@ -272,6 +273,7 @@ public sealed partial class HomePage : Page
         _waitFinishing = false;
         UpdateHomeHeadline();
         HomeRetryButton.Visibility = Visibility.Collapsed;
+        HomeAddSourceButton.Visibility = Visibility.Collapsed;
         _waitPct = 0;
         _waitStartTicks = Stopwatch.GetTimestamp();
         _waitStageStartTicks = _waitStartTicks;
@@ -631,6 +633,10 @@ public sealed partial class HomePage : Page
         if (HomeRetryButton is not null)
         {
             HomeRetryButton.Visibility = Visibility.Collapsed;
+        }
+        if (HomeAddSourceButton is not null)
+        {
+            HomeAddSourceButton.Visibility = Visibility.Collapsed;
         }
         if (append)
         {
@@ -1261,6 +1267,12 @@ public sealed partial class HomePage : Page
         HomeCount.Text = $"{films.Count} 部";
         // 等待片库时用骨架卡占位，别把「这个分类暂时没有片子」的空态提前亮出来。
         HomeEmpty.Visibility = films.Count == 0 && !_waiting ? Visibility.Visible : Visibility.Collapsed;
+        // 无片源空态：主操作是「添加订阅源」（首页主视觉按钮 + 空态区按钮），隐藏无意义的播放入口。
+        var noSourceEmpty = films.Count == 0 && !_waiting && _homeLoadFailed && _homeNoSource;
+        HomeAddSourceButton.Visibility = noSourceEmpty ? Visibility.Visible : Visibility.Collapsed;
+        HomeEmptyAddSourceButton.Visibility = noSourceEmpty ? Visibility.Visible : Visibility.Collapsed;
+        HeroPlayButton.Visibility = noSourceEmpty ? Visibility.Collapsed : Visibility.Visible;
+        HeroDetailButton.Visibility = noSourceEmpty ? Visibility.Collapsed : Visibility.Visible;
         if (films.Count == 0)
         {
             SourcePillName.Text = string.IsNullOrWhiteSpace(CatalogStore.SiteName)
@@ -1274,7 +1286,7 @@ public sealed partial class HomePage : Page
                 {
                     HomeEmptyTitle.Text = _homeNoSource ? "还没有可用片源" : "片库还没有加载出来";
                     HomeEmptySub.Text = _homeNoSource
-                        ? "去「片源」页添加一个订阅源，再回来重新加载。"
+                        ? "点下方「添加订阅源」接入一个订阅源，接好后回到首页即可加载片库。"
                         : "订阅源响应超时或连接失败，点上方「重新加载」再试一次。";
                 }
                 else
@@ -1286,6 +1298,10 @@ public sealed partial class HomePage : Page
         }
         UpdateHomeHeadline();
     }
+
+    /// <summary>无片源空态 / 首页主视觉的「添加订阅源」：快捷进入片源管理页。</summary>
+    private void HomeAddSource_Click(object sender, RoutedEventArgs e)
+        => App.MainWindow?.NavigateRoot("sources");
 
     /// <summary>
     /// 首页大标题不再写死「今晚」等时段/场景文案：
@@ -1338,7 +1354,7 @@ public sealed partial class HomePage : Page
         HeroDuration.Text = "—";
         HeroQuote.Text = _homeLoadFailed
             ? (_homeNoSource
-                ? "还没有接入订阅源，去「片源」页添加一个订阅源。"
+                ? "还没有接入订阅源，点「添加订阅源」接入一个订阅源。"
                 : "订阅源暂时没有响应，点「重新加载」再试一次。")
             : "从订阅源加载片库后，这里会显示当前站点推荐。";
         HeroQuote.Visibility = Visibility.Visible;
@@ -1859,6 +1875,17 @@ public sealed partial class HomePage : Page
 
     private void SiteOverlayDismiss_Click(object sender, RoutedEventArgs e)
         => CloseSiteOverlay();
+
+    /// <summary>弹层左上角「切换片源」：收起站点列表，去片源页管理/切换订阅片源。</summary>
+    private void SiteSwitchSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (_siteSwitching)
+        {
+            return;
+        }
+        SiteOverlay.Visibility = Visibility.Collapsed;
+        App.MainWindow?.NavigateRoot("sources");
+    }
 
     private void SiteClose_Click(object sender, RoutedEventArgs e)
         => CloseSiteOverlay();

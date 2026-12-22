@@ -22,6 +22,7 @@ public sealed partial class SettingsPage : Page
     {
         InitializeComponent();
         Loaded += SettingsPage_Loaded;
+        Unloaded += (_, _) => QemuRuntimeService.Changed -= OnRuntimeChanged;
     }
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
@@ -38,7 +39,38 @@ public sealed partial class SettingsPage : Page
             _loading = false;
         }
         RefreshLiveText();
+        RefreshSourceText();
         RefreshCacheSize();
+
+        // 运行方案：订阅下载/解压进度，页面离开时在 Unloaded 里取消。
+        QemuRuntimeService.Changed -= OnRuntimeChanged;
+        QemuRuntimeService.Changed += OnRuntimeChanged;
+        RefreshRuntimeUi();
+    }
+
+    private void RefreshSourceText()
+    {
+        try
+        {
+            var imports = TvBoxConfigService.LoadImports();
+            var path = TvBoxConfigService.CurrentImportPath;
+            var active = string.IsNullOrWhiteSpace(path)
+                ? null
+                : imports.FirstOrDefault(x => string.Equals(x.CachePath, path, StringComparison.OrdinalIgnoreCase));
+            if (imports.Count == 0)
+            {
+                SourceSummaryText.Text = "尚未接入片源";
+            }
+            else
+            {
+                var name = active?.Name ?? TvBoxConfigService.ActiveSourceLabel;
+                SourceSummaryText.Text = $"{imports.Count} 个已接入片源 · 当前：{name}";
+            }
+        }
+        catch
+        {
+            SourceSummaryText.Text = "片源状态未知";
+        }
     }
 
     /// <summary>下拉项：显示 Label，保存 Value。</summary>
@@ -78,7 +110,7 @@ public sealed partial class SettingsPage : Page
     private void BuildOptions()
     {
         Fill(StartPageCombo,
-            new Option("片库", "home"), new Option("检索", "search"),
+            new Option("首页", "home"), new Option("搜索", "search"),
             new Option("直播", "live"), new Option("我的", "library"), new Option("设置", "settings"));
         Fill(DecoderCombo,
             new Option("自动（硬解优先）", "auto-safe"), new Option("强制硬解", "auto"),
@@ -467,7 +499,7 @@ public sealed partial class SettingsPage : Page
         var dialog = new ContentDialog
         {
             Title = "恢复默认设置？",
-            Content = "偏好会回到出厂值；订阅、历史与收藏不受影响。",
+            Content = "偏好会回到出厂值（运行方案回到轻量方案，已下载的运行时保留）；订阅、历史与收藏不受影响。",
             PrimaryButtonText = "恢复",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -477,12 +509,25 @@ public sealed partial class SettingsPage : Page
         {
             return;
         }
-        AppPrefs.Replace(new PrefsData());
+        var wasVirtualMachine = SpiderRuntimeMode.UsesVirtualMachine;
+        AppPrefs.Replace(new PrefsData { SpiderRuntime = SpiderRuntimeMode.Lite });
+        if (wasVirtualMachine)
+        {
+            try
+            {
+                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
+            }
+            catch
+            {
+            }
+        }
         ThemeService.Apply(AppPrefs.Current.Theme);
         _loading = true;
         LoadValues();
         _loading = false;
         RefreshLiveText();
+        RefreshSourceText();
+        RefreshRuntimeUi();
         SavedLabel.Text = "已恢复默认设置 · " + DateTime.Now.ToString("HH:mm:ss");
     }
 
@@ -511,8 +556,219 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    // ── 运行方案（轻量 JVM / Android 虚拟机）─────────────────────
+
+    private static Microsoft.UI.Xaml.Media.Brush ResourceBrush(string key)
+        => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[key];
+
+    private void OnRuntimeChanged()
+    {
+        try
+        {
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (XamlRoot is not null)
+                {
+                    RefreshRuntimeUi();
+                }
+            });
+        }
+        catch
+        {
+        }
+    }
+
+    private async void RuntimeMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not string mode)
+        {
+            return;
+        }
+        if (mode != SpiderRuntimeMode.VirtualMachine)
+        {
+            mode = SpiderRuntimeMode.Lite;
+        }
+        var previous = SpiderRuntimeMode.Current;
+        SpiderRuntimeMode.Set(mode);
+        if (previous != mode)
+        {
+            try
+            {
+                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
+            }
+            catch (Exception ex)
+            {
+                SavedLabel.Text = "切换运行方案失败：" + ex.Message;
+                return;
+            }
+        }
+        RefreshRuntimeUi();
+        var suffix = mode == SpiderRuntimeMode.VirtualMachine && !QemuRuntimeService.IsInstalled
+            ? "（运行时未下载）"
+            : "";
+        Persist("运行方案：" + SpiderRuntimeMode.DisplayName(mode) + suffix);
+    }
+
+    private void RefreshRuntimeUi()
+    {
+        var current = SpiderRuntimeMode.Current;
+        var isVm = current == SpiderRuntimeMode.VirtualMachine;
+        var paper = ResourceBrush("PaperBrush");
+        var muted = ResourceBrush("MutedBrush");
+        var ok = ResourceBrush("OkBrush");
+        var bad = ResourceBrush("BadBrush");
+
+        RuntimeLiteText.Foreground = isVm ? muted : paper;
+        RuntimeVmText.Foreground = isVm ? paper : muted;
+
+        RuntimeModeSummaryText.Text = isVm
+            ? "虚拟机方案 · Android 13 ART 虚拟机，兼容加固源"
+            : "轻量方案 · 桌面 JVM 直接解析，安装即用";
+        RuntimeModeDetailText.Text = isVm
+            ? "优点：兼容性最好，能解析 ftyguard 加固源。\n缺点：要额外下载约 350 MB 运行时；首次解析要等虚拟机启动（约 10~40 秒）；占用较多内存。"
+            : "优点：不占额外空间、启动快、占内存少、不依赖硬件虚拟化。\n缺点：无法解析 ftyguard 加固源（真实代码在加密包 + ARM64 原生库中）。";
+
+        var whpx = ArtAcceleratorProbe.IsWhpxAvailable();
+        RuntimeWhpxHint.Visibility = isVm && !whpx ? Visibility.Visible : Visibility.Collapsed;
+        if (RuntimeWhpxHint.Visibility == Visibility.Visible)
+        {
+            RuntimeWhpxHint.Text = "未检测到 Windows 虚拟机平台（WHPX）：虚拟机模式会改用 TCG 软件模拟，启动和解析明显更慢。";
+        }
+
+        var status = QemuRuntimeService.Status;
+        var busy = status.IsBusy;
+        var installedDir = QemuRuntimeService.ResolveRuntimeDir();
+        var installed = installedDir is not null;
+
+        VmProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (busy)
+        {
+            VmDownloadBar.IsIndeterminate = status.Stage == "downloading" && status.TotalBytes <= 0;
+            if (!VmDownloadBar.IsIndeterminate)
+            {
+                VmDownloadBar.Value = status.Percent;
+            }
+            var source = string.IsNullOrWhiteSpace(status.Source) ? "" : " · " + status.Source;
+            VmDownloadText.Text = status.Stage == "downloading"
+                ? (status.TotalBytes > 0
+                    ? $"{QemuRuntimeService.FormatBytes(status.BytesReceived)} / {QemuRuntimeService.FormatBytes(status.TotalBytes)} · {status.Percent:0}%{source}"
+                    : (status.BytesReceived <= 0
+                        ? (string.IsNullOrWhiteSpace(status.Message) ? "正在连接下载服务器…" : status.Message) + source
+                        : $"已下载 {QemuRuntimeService.FormatBytes(status.BytesReceived)}…{source}"))
+                : (status.TotalBytes > 0 ? $"正在解压… {status.Percent:0}%" : "正在解压…");
+        }
+
+        VmDownloadButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
+        VmCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        VmLocalButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
+        VmRemoveButton.Visibility = !busy && QemuRuntimeService.IsInstalledInAppData
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        VmDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
+
+        if (busy)
+        {
+            VmRuntimeStateText.Text = status.Stage == "downloading" ? "下载中…" : "正在解压…";
+            VmRuntimeStateText.Foreground = muted;
+            return;
+        }
+        if (installed)
+        {
+            var where = string.Equals(installedDir, QemuRuntimeService.InstallDir, StringComparison.OrdinalIgnoreCase)
+                ? "用户数据目录"
+                : "程序安装目录";
+            VmRuntimeStateText.Text =
+                $"已就绪 · 占用 {QemuRuntimeService.FormatBytes(QemuRuntimeService.InstalledSizeBytes)} · {where}";
+            VmRuntimeStateText.Foreground = ok;
+            return;
+        }
+        if (status.Stage == "failed")
+        {
+            VmRuntimeStateText.Text = "下载失败：" + status.Message;
+            VmRuntimeStateText.Foreground = bad;
+            return;
+        }
+        VmRuntimeStateText.Text = "未下载 · 解压后约 350 MB";
+        VmRuntimeStateText.Foreground = muted;
+    }
+
+    private void VmDownload_Click(object sender, RoutedEventArgs e)
+    {
+        _ = QemuRuntimeService.StartDownloadAsync();
+        RefreshRuntimeUi();
+    }
+
+    private void VmCancel_Click(object sender, RoutedEventArgs e)
+    {
+        QemuRuntimeService.CancelDownload();
+        RefreshRuntimeUi();
+    }
+
+    private async void VmLocalInstall_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker
+            {
+                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads,
+            };
+            picker.FileTypeFilter.Add(".zip");
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!));
+            var file = await picker.PickSingleFileAsync();
+            if (file is null)
+            {
+                return;
+            }
+            await QemuRuntimeService.InstallFromZipAsync(file.Path);
+        }
+        catch
+        {
+            // 失败原因已经写进 QemuRuntimeService.Status，由 RefreshRuntimeUi 展示
+        }
+        RefreshRuntimeUi();
+    }
+
+    private async void VmRemove_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "删除虚拟机运行时？",
+            Content = "会删除已下载的 QEMU / Android 虚拟机运行时；之后加固源需要在「运行方案」里重新下载约 350 MB。",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+        try
+        {
+            if (SpiderRuntimeMode.UsesVirtualMachine)
+            {
+                SpiderRuntimeMode.Set(SpiderRuntimeMode.Lite);
+                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
+            }
+            QemuRuntimeService.RemoveInstalled();
+            RefreshRuntimeUi();
+            SavedLabel.Text = "已删除虚拟机运行时 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch (Exception ex)
+        {
+            RefreshRuntimeUi();
+            SavedLabel.Text = "删除失败：" + ex.Message;
+        }
+    }
+
     private void About_Click(object sender, RoutedEventArgs e)
     {
         Frame.Navigate(typeof(AboutPage));
+    }
+
+    private void OpenSources_Click(object sender, RoutedEventArgs e)
+    {
+        Frame.Navigate(typeof(SourceConfigPage));
     }
 }

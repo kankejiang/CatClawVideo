@@ -56,7 +56,9 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}(&R)";
 [InstallDelete]
 ; 从旧 MAUI 版升级时清掉旧入口；用户数据在 %LOCALAPPDATA%\CatClawVideo，不在这里。
 Type: files; Name: "{app}\CatClawVideo.Maui.*"
-Type: filesandordirs; Name: "{app}\QemuGuest"
+; 新版起虚拟机运行时（QemuGuest）不再进主安装包，由用户在应用内按需下载到
+; %LOCALAPPDATA%\CatClawVideo\runtime\QemuGuest；这里不删旧版留下的 {app}\QemuGuest，
+; 以便旧用户升级后仍能识别为已安装（免去重新下载 350 MB）。
 Type: filesandordirs; Name: "{app}\JavaBridge"
 
 ; ⚠ 旧 .NET MAUI 版（0.3.4 及更早）留下的 resources.pri 会被 WinUI 3 的资源加载优先读到，

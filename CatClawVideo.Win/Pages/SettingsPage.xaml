@@ -37,6 +37,139 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Spacing="16">
+                    <!-- 片源管理（从侧栏迁入设置）：点卡片进入原有片源页，子页可返回设置 -->
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18">
+                        <StackPanel>
+                            <TextBlock Text="SOURCES / 片源管理" Style="{StaticResource EyebrowText}" />
+                            <Border Margin="0,12,0,0" Padding="0,13,0,0" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,0">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="片源与站点" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="管理已接入的订阅片源，切换当前站点。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
+                                        <TextBlock x:Name="SourceSummaryText" Text="尚未接入片源"
+                                                   Style="{StaticResource MonoFaintText}" Margin="0,7,140,0"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Button x:Name="OpenSourcesButton" Style="{StaticResource SmallGhostButtonStyle}"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Click="OpenSources_Click" AutomationProperties.Name="管理片源"
+                                            ToolTipService.ToolTip="进入片源页接入、启用或移除订阅">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8F7;"
+                                                      FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                                            <TextBlock Text="管理片源" FontSize="11.5"
+                                                       Foreground="{StaticResource PaperBrush}" />
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;"
+                                                      FontSize="9" Foreground="{StaticResource MutedBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 运行方案（spider 运行时）：轻量 JVM / Android 虚拟机按需切换，虚拟机运行时可选下载 -->
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="22,20,22,18">
+                        <StackPanel>
+                            <TextBlock Text="RUNTIME / 运行方案" Style="{StaticResource EyebrowText}" />
+                            <Border Margin="0,12,0,0" Padding="0,13,0,0" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,0">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="解析方案" FontSize="13.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PaperBrush}" />
+                                            <TextBlock Text="决定订阅里的 jar 爬虫用哪种运行时解析；切换立刻生效，站点会在下次访问时按新方案重新装载。"
+                                                       Style="{StaticResource BodyMutedText}" FontSize="11.5"
+                                                       Margin="0,3,0,0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                                    VerticalAlignment="Center">
+                                            <Button x:Name="RuntimeLiteButton" Style="{StaticResource GhostButtonStyle}"
+                                                    Height="32" Padding="10,0" CornerRadius="8" Tag="lite"
+                                                    Click="RuntimeMode_Click"
+                                                    AutomationProperties.Name="使用轻量方案">
+                                                <TextBlock x:Name="RuntimeLiteText" Text="轻量方案" FontSize="11.5"
+                                                           Foreground="{StaticResource PaperBrush}" />
+                                            </Button>
+                                            <Button x:Name="RuntimeVmButton" Style="{StaticResource GhostButtonStyle}"
+                                                    Height="32" Padding="10,0" CornerRadius="8" Tag="vm"
+                                                    Click="RuntimeMode_Click"
+                                                    AutomationProperties.Name="使用虚拟机方案">
+                                                <TextBlock x:Name="RuntimeVmText" Text="虚拟机方案" FontSize="11.5"
+                                                           Foreground="{StaticResource MutedBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Background="{StaticResource BgBrush}" CornerRadius="8" Padding="13,10">
+                                        <StackPanel Spacing="3">
+                                            <TextBlock x:Name="RuntimeModeSummaryText"
+                                                       Text="轻量方案 · 桌面 JVM 直接解析，安装即用"
+                                                       FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                                            <TextBlock x:Name="RuntimeModeDetailText" Text=""
+                                                       Style="{StaticResource BodyMutedText}" FontSize="11.5"
+                                                       TextWrapping="Wrap" LineHeight="18" />
+                                            <TextBlock x:Name="RuntimeWhpxHint" Text=""
+                                                       Style="{StaticResource MonoFaintText}" FontSize="10"
+                                                       TextWrapping="Wrap" Margin="0,3,0,0"
+                                                       Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Padding="0,4,0,0">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="虚拟机运行时" FontSize="12.5" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource PaperBrush}" />
+                                                <TextBlock x:Name="VmRuntimeStateText"
+                                                           Text="未下载 · 解压后约 350 MB"
+                                                           Style="{StaticResource MonoFaintText}" Margin="0,3,0,0"
+                                                           TextWrapping="Wrap" />
+                                                <TextBlock Text="下载自动经 GitHub 镜像加速（gh-proxy / ghfast / ghproxy），失败自动切换。"
+                                                           Style="{StaticResource MonoFaintText}" FontSize="10"
+                                                           TextWrapping="Wrap" Margin="0,3,0,0" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                                        VerticalAlignment="Center">
+                                                <Button x:Name="VmDownloadButton"
+                                                        Style="{StaticResource SmallGhostButtonStyle}"
+                                                        Click="VmDownload_Click" Content="下载运行时" />
+                                                <Button x:Name="VmCancelButton"
+                                                        Style="{StaticResource SmallGhostButtonStyle}"
+                                                        Click="VmCancel_Click" Content="取消下载"
+                                                        Visibility="Collapsed" />
+                                                <Button x:Name="VmLocalButton"
+                                                        Style="{StaticResource SmallGhostButtonStyle}"
+                                                        Click="VmLocalInstall_Click" Content="本地包…" />
+                                                <Button x:Name="VmRemoveButton"
+                                                        Style="{StaticResource SmallGhostButtonStyle}"
+                                                        Click="VmRemove_Click" Content="删除运行时"
+                                                        Visibility="Collapsed" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel x:Name="VmProgressPanel" Spacing="5" Visibility="Collapsed">
+                                        <ProgressBar x:Name="VmDownloadBar" Height="4" Minimum="0" Maximum="100" />
+                                        <TextBlock x:Name="VmDownloadText" Style="{StaticResource BodyMutedText}"
+                                                   FontSize="11" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 外观与启动 -->
                     <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
                             BorderThickness="1" CornerRadius="14" Padding="22,20,22,18">

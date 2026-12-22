@@ -47,6 +47,8 @@ object Radius {
 object Sizes {
     val topBar: Dp = 56.dp
     val bottomBar: Dp = 60.dp
+    /** 横屏左侧导航栏宽度（对齐 Windows 端 88px 灯箱栏）。 */
+    val rail: Dp = 88.dp
     val button: Dp = 40.dp
     val buttonSmall: Dp = 34.dp
     val chip: Dp = 32.dp

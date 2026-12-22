@@ -35,6 +35,19 @@ public sealed partial class SourceConfigPage : Page
         SetTypeActive(TypeAuto, true);
     }
 
+    /// <summary>片源页已收进「设置」：点返回时回到设置页；没有上一页时也回设置。</summary>
+    private void Back_Click(object sender, RoutedEventArgs e)
+    {
+        if (Frame.CanGoBack)
+        {
+            Frame.GoBack();
+        }
+        else
+        {
+            App.MainWindow?.NavigateRoot("settings");
+        }
+    }
+
     /// <summary>
     /// 把上次导入过的订阅补进源列表。之前这些行只在内存里，应用一重启就消失，
     /// 用户看到的就是「导入过却什么都没留下」。
@@ -56,7 +69,7 @@ public sealed partial class SourceConfigPage : Page
             _sources.Add(row.WithStatus($"已导入 · {item.SiteCount} 个站点", true,
                 count: item.SiteCount, countUnit: "个站点", canSwitchSite: true,
                 kind: TvBoxConfigService.SnapshotNeedsArt(item.CachePath)
-                    ? "tvbox · ftyguard 加固（需 ART）"
+                    ? "tvbox · ftyguard 加固（需虚拟机方案）"
                     : "tvbox · 已导入"));
         }
     }
@@ -421,7 +434,7 @@ public sealed partial class SourceConfigPage : Page
             _sources[index] = row.WithStatus(label, true,
                 count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
                 cachePath: saved?.CachePath ?? "",
-                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
+                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需虚拟机方案）");
         }
         catch (Exception ex)
         {
@@ -454,7 +467,7 @@ public sealed partial class SourceConfigPage : Page
                 $"已导入 · {config.Sites.Count} 个站点", true,
                 count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
                 cachePath: saved?.CachePath ?? "",
-                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 ART）");
+                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需虚拟机方案）");
         }
         catch (Exception ex)
         {

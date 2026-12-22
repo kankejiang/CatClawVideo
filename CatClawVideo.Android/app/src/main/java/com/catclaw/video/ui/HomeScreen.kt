@@ -550,6 +550,10 @@ fun HomeScreen(
                         container.selectSiteAsync(site)
                     }
                 },
+                onManageSources = {
+                    showSitePicker = false
+                    onOpenSources()
+                },
                 onDismiss = { showSitePicker = false },
             )
         }

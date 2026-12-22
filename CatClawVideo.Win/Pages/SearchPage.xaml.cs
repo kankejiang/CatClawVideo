@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.System;
 
@@ -14,7 +15,7 @@ namespace CatClawVideo.Win.Pages;
 
 /// <summary>
 /// 搜索页：对齐安卓 SearchScreen 的 UI 与功能。
-/// 空查询是「豆瓣热门搜索 + 搜索历史 + 可搜索站点」；回车即跨源搜索，
+/// 空查询是「热门搜索 + 搜索历史 + 豆瓣年度热门」；回车即跨源搜索，
 /// 结果支持站点筛选、列表/缩略图切换（记住偏好），folder/cover 条目可进目录，action 条目执行原生动作。
 /// </summary>
 public sealed partial class SearchPage : Page
@@ -37,11 +38,11 @@ public sealed partial class SearchPage : Page
 
     private static string _hotWordsDay = "";
     private static IReadOnlyList<string> _hotWordsCache = Array.Empty<string>();
+    private static string _doubanHotDay = "";
+    private static IReadOnlyList<DoubanHotVideo> _doubanHotCache = Array.Empty<DoubanHotVideo>();
 
     private readonly List<SearchSiteOption> _allSearchableSites = new();
-    private readonly HashSet<string> _selectedSiteKeys = new(StringComparer.OrdinalIgnoreCase);
     private int _configuredSiteCount;
-    private bool _configuredStateLoaded;
 
     private string _keyword = "";
     private string _submittedKeyword = "";
@@ -55,6 +56,8 @@ public sealed partial class SearchPage : Page
     private string _message = "";
     private string? _pendingQuery;
     private IReadOnlyList<string> _hotWords = Array.Empty<string>();
+    private IReadOnlyList<DoubanHotVideo> _doubanHot = Array.Empty<DoubanHotVideo>();
+    private bool _doubanHotLoading;
 
     private readonly List<Film> _folderTrail = new();
     private List<Film> _folderItems = new();
@@ -99,6 +102,7 @@ public sealed partial class SearchPage : Page
         DispatcherQueue.TryEnqueue(() => CollapseBuiltInClear(SearchBox));
         _ = LoadSearchableSitesAsync();
         _ = LoadHotWordsAsync();
+        _ = LoadDoubanHotAsync();
         if (!string.IsNullOrWhiteSpace(_pendingQuery))
         {
             var query = _pendingQuery;
@@ -187,7 +191,7 @@ public sealed partial class SearchPage : Page
         ShowToast("直接输入片名，按回车搜索");
     }
 
-    // ── 可搜索站点（对齐安卓 playable && declaredSearch + search.siteKeys 偏好）──
+    // ── 可搜索站点（对齐安卓 playable && declaredSearch；不再提供站点点选过滤）──
     private async Task LoadSearchableSitesAsync()
     {
         try
@@ -201,29 +205,8 @@ public sealed partial class SearchPage : Page
             DispatcherQueue.TryEnqueue(() =>
             {
                 _configuredSiteCount = config.Sites.Count;
-                _configuredStateLoaded = true;
                 _allSearchableSites.Clear();
                 _allSearchableSites.AddRange(list);
-                var allKeys = _allSearchableSites.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                _selectedSiteKeys.Clear();
-                foreach (var key in AppPrefs.Current.SearchSiteKeys)
-                {
-                    if (allKeys.Contains(key))
-                    {
-                        _selectedSiteKeys.Add(key);
-                    }
-                }
-                if (_selectedSiteKeys.Count >= allKeys.Count && allKeys.Count > 0)
-                {
-                    _selectedSiteKeys.Clear();
-                    AppPrefs.Current.SearchSiteKeys = new List<string>();
-                    AppPrefs.Save();
-                }
-                else if (!_selectedSiteKeys.SetEquals(AppPrefs.Current.SearchSiteKeys))
-                {
-                    AppPrefs.Current.SearchSiteKeys = _selectedSiteKeys.ToList();
-                    AppPrefs.Save();
-                }
                 UpdateSearchState();
             });
         }
@@ -232,9 +215,7 @@ public sealed partial class SearchPage : Page
             DispatcherQueue.TryEnqueue(() =>
             {
                 _configuredSiteCount = 0;
-                _configuredStateLoaded = true;
                 _allSearchableSites.Clear();
-                _selectedSiteKeys.Clear();
                 UpdateSearchState();
             });
         }
@@ -242,56 +223,7 @@ public sealed partial class SearchPage : Page
 
     private List<SearchSiteOption> ActiveSearchableSites()
     {
-        if (_selectedSiteKeys.Count == 0)
-        {
-            return _allSearchableSites.ToList();
-        }
-        var picked = _allSearchableSites.Where(s => _selectedSiteKeys.Contains(s.Key)).ToList();
-        return picked.Count > 0 ? picked : _allSearchableSites.ToList();
-    }
-
-    private void ToggleSearchSite(string key)
-    {
-        if (_allSearchableSites.Count == 0)
-        {
-            return;
-        }
-        var allKeys = _allSearchableSites.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var current = _selectedSiteKeys.Count == 0
-            ? new HashSet<string>(allKeys, StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(_selectedSiteKeys.Where(allKeys.Contains), StringComparer.OrdinalIgnoreCase);
-        if (!current.Add(key))
-        {
-            current.Remove(key);
-        }
-        if (current.Count == 0)
-        {
-            ShowToast("至少保留一个搜索站点");
-            return;
-        }
-        _selectedSiteKeys.Clear();
-        if (current.Count == allKeys.Count)
-        {
-            AppPrefs.Current.SearchSiteKeys = new List<string>();
-        }
-        else
-        {
-            foreach (var k in current)
-            {
-                _selectedSiteKeys.Add(k);
-            }
-            AppPrefs.Current.SearchSiteKeys = _selectedSiteKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
-        }
-        AppPrefs.Save();
-        RefreshDiscovery();
-    }
-
-    private void SelectAllSites_Click(object sender, RoutedEventArgs e)
-    {
-        _selectedSiteKeys.Clear();
-        AppPrefs.Current.SearchSiteKeys = new List<string>();
-        AppPrefs.Save();
-        RefreshDiscovery();
+        return _allSearchableSites.ToList();
     }
 
     // ── 豆瓣热词（对齐安卓 DoubanApi.hotWords：取 subjects[].title，失败用 TVBox 兜底词）──
@@ -351,6 +283,36 @@ public sealed partial class SearchPage : Page
             // 热词接口失败不打断搜索，直接用 TVBox 内置兜底词。
         }
         _hotWords = words;
+        DispatcherQueue.TryEnqueue(RefreshDiscovery);
+    }
+
+    // ── 豆瓣年度热门（对齐安卓 DoubanApi.yearlyHot；从「我的」页迁到搜索页）──
+    private async Task LoadDoubanHotAsync()
+    {
+        var today = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        if (_doubanHotDay == today && _doubanHotCache.Count > 0)
+        {
+            _doubanHot = _doubanHotCache;
+            _doubanHotLoading = false;
+            DispatcherQueue.TryEnqueue(RefreshDiscovery);
+            return;
+        }
+        _doubanHotLoading = true;
+        DispatcherQueue.TryEnqueue(RefreshDiscovery);
+        try
+        {
+            _doubanHot = await DoubanHotService.YearlyHotAsync();
+            if (_doubanHot.Count > 0)
+            {
+                _doubanHotCache = _doubanHot;
+                _doubanHotDay = today;
+            }
+        }
+        catch
+        {
+            _doubanHot = _doubanHotCache;
+        }
+        _doubanHotLoading = false;
         DispatcherQueue.TryEnqueue(RefreshDiscovery);
     }
 
@@ -480,7 +442,7 @@ public sealed partial class SearchPage : Page
                 onSiteDone: null,
                 cancellationToken: token,
                 onSiteReport: null,
-                selectedSiteKeys: _selectedSiteKeys.Count == 0 ? null : _selectedSiteKeys.ToList(),
+                selectedSiteKeys: null,
                 onPostersReady: _ =>
                 {
                     if (token.IsCancellationRequested)
@@ -787,51 +749,21 @@ public sealed partial class SearchPage : Page
             });
         }
 
-        // 可搜索站点（点击切换是否参与搜索；所选集合等于全部时存空 = 全选）
-        var active = ActiveSearchableSites();
-        SitesSection.Visibility = _configuredStateLoaded ? Visibility.Visible : Visibility.Collapsed;
-        SearchableSitesCount.Text = _selectedSiteKeys.Count == 0
-            ? $"{_allSearchableSites.Count} SOURCES"
-            : $"{active.Count}/{_allSearchableSites.Count} SOURCES";
-        SearchableSitesCount.FontFamily = mono;
-        SelectAllSitesButton.Visibility = _selectedSiteKeys.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        SearchSitesPanel.Children.Clear();
-        var activeBorder = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x99, 0xFF, 0x6B, 0x35));
-        // 与安卓一致：站点多时不铺整面 chip 墙，最多展示前 16 个。
-        foreach (var site in _allSearchableSites.Take(16))
+        // 豆瓣年度热门（从「我的」页迁到搜索页）
+        DoubanHotPanel.Children.Clear();
+        var showDouban = _doubanHotLoading || _doubanHot.Count > 0;
+        DoubanHotSection.Visibility = showDouban ? Visibility.Visible : Visibility.Collapsed;
+        DoubanHotLoadingText.Visibility = _doubanHotLoading ? Visibility.Visible : Visibility.Collapsed;
+        if (showDouban)
         {
-            var key = site.Key;
-            var isActive = _selectedSiteKeys.Count == 0 || _selectedSiteKeys.Contains(key);
-            var chip = new Button
-            {
-                Content = AndroidSiteName(site.Name),
-                FontFamily = sans,
-                FontSize = 10.5,
-                Foreground = isActive ? paper : faint,
-                Background = isActive ? surface2 : surface,
-                BorderBrush = isActive ? activeBorder : line,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(9, 5, 9, 5),
-                MinHeight = 0,
-            };
-            chip.Click += (_, _) => ToggleSearchSite(key);
-            SearchSitesPanel.Children.Add(chip);
-        }
-        if (_allSearchableSites.Count == 0)
-        {
-            SitesHintText.Text = "当前订阅没有声明站内搜索接口，仍可尝试搜索（部分站点会兜底检索）。";
-        }
-        else
-        {
-            SitesHintText.Text = "点击站点可切换是否参与本次搜索";
+            RenderDoubanHot();
         }
 
         // 没有历史时的引导空态
         DiscoveryEmpty.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (active.Count > 0)
+        if (_allSearchableSites.Count > 0)
         {
-            DiscoveryEmptyText.Text = $"已接入 {active.Count} 个可搜索站点，输入片名开始";
+            DiscoveryEmptyText.Text = $"已接入 {_allSearchableSites.Count} 个站点，输入片名开始";
         }
         else if (_configuredSiteCount == 0)
         {
@@ -840,6 +772,96 @@ public sealed partial class SearchPage : Page
         else
         {
             DiscoveryEmptyText.Text = "当前没有可搜索的站点，请先在源配置里添加订阅";
+        }
+    }
+
+    /// <summary>渲染豆瓣年度热门横向海报：点击片名立即跨源搜索。</summary>
+    private void RenderDoubanHot()
+    {
+        var paper = (Brush)Resources["AndroidTextPrimaryBrush"];
+        var muted = (Brush)Resources["AndroidTextSecondaryBrush"];
+        var surface2 = (Brush)Resources["AndroidSurfaceElevatedBrush"];
+        var line = (Brush)Resources["AndroidHairlineBrush"];
+        var sans = (FontFamily)Application.Current.Resources["SansFont"];
+        var mono = (FontFamily)Application.Current.Resources["MonoFont"];
+        DoubanHotPanel.Children.Clear();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var video in _doubanHot)
+        {
+            if (!seen.Add(string.IsNullOrWhiteSpace(video.Url) ? video.Title : video.Url)) continue;
+            var title = video.Title;
+            var button = new Button
+            {
+                Width = 108,
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0)),
+                BorderThickness = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Top,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Top,
+            };
+            AutomationProperties.SetName(button, title);
+            var stack = new StackPanel { Spacing = 6 };
+            var cover = new Grid { Height = 160 };
+            cover.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Background = surface2,
+                BorderBrush = line,
+                BorderThickness = new Thickness(1),
+            });
+            var imageSource = LoadLocalPoster(video.PosterPath);
+            if (imageSource is not null)
+            {
+                cover.Children.Add(new Image
+                {
+                    Source = imageSource,
+                    Stretch = Stretch.UniformToFill,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                });
+            }
+            stack.Children.Add(cover);
+            stack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontFamily = sans,
+                FontSize = 12,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = paper,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.NoWrap,
+            });
+            if (!string.IsNullOrWhiteSpace(video.Rate))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = video.Rate,
+                    FontFamily = mono,
+                    FontSize = 10,
+                    Foreground = muted,
+                });
+            }
+            button.Content = stack;
+            button.Click += (_, _) =>
+            {
+                SearchBox.Text = title;
+                DoSearch(title);
+            };
+            DoubanHotPanel.Children.Add(button);
+        }
+    }
+
+    private static ImageSource? LoadLocalPoster(string? path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            return new BitmapImage { UriSource = new Uri(path, UriKind.Absolute), DecodePixelWidth = 216 };
+        }
+        catch
+        {
+            return null;
         }
     }
 

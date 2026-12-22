@@ -75,14 +75,24 @@
                             <TextBlock Text="一个地址，一张目录。接入后会自动识别 CatClaw、MacCMS 与 TVBox 明文订阅。"
                                        Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
-                        <Button Grid.Column="1" Style="{StaticResource PrimaryButtonStyle}" Height="42"
-                                VerticalAlignment="Bottom" Margin="0,0,0,3" Click="OpenAdd_Click">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE710;" FontSize="16"
-                                          Foreground="{StaticResource DarkInkBrush}" />
-                                <TextBlock Text="接入片源" FontSize="13" Foreground="{StaticResource DarkInkBrush}" />
-                            </StackPanel>
-                        </Button>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                    VerticalAlignment="Bottom" Margin="0,0,0,3">
+                            <Button Style="{StaticResource GhostButtonStyle}" Height="36" Padding="12,0"
+                                    CornerRadius="8" Click="Back_Click" AutomationProperties.Name="返回设置">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72B;" FontSize="12"
+                                              Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="返回设置" FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="OpenAdd_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE710;" FontSize="16"
+                                              Foreground="{StaticResource DarkInkBrush}" />
+                                    <TextBlock Text="接入片源" FontSize="13" Foreground="{StaticResource DarkInkBrush}" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Grid>
                 </Border>
 

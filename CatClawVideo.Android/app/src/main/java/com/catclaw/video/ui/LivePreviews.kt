@@ -3,13 +3,15 @@ package com.catclaw.video.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.catclaw.video.data.live.EpgItem
 import com.catclaw.video.ui.components.CatClawBottomBar
-import com.catclaw.video.ui.components.CatClawTopNav
+import com.catclaw.video.ui.components.CatClawSideRail
 import com.catclaw.video.ui.components.MainTab
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.CatClawTheme
@@ -143,9 +145,14 @@ private fun PhoneFrame(content: @Composable () -> Unit) {
 @Composable
 private fun TvFrame(content: @Composable () -> Unit) {
     CatClawTheme {
-        Column(modifier = Modifier.fillMaxSize().background(CatClaw.colors.background)) {
-            CatClawTopNav(selected = MainTab.Live, onSelect = {}, onSettings = {})
-            Box(modifier = Modifier.weight(1f)) { content() }
+        Row(modifier = Modifier.fillMaxSize().background(CatClaw.colors.background)) {
+            CatClawSideRail(
+                selected = MainTab.Live,
+                onSelect = {},
+                onSettings = {},
+                modifier = Modifier.fillMaxHeight(),
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { content() }
         }
     }
 }

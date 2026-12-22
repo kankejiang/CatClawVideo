@@ -5,26 +5,34 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -32,32 +40,24 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.catclaw.video.BuildConfig
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Sizes
 import com.catclaw.video.ui.theme.Space
-import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * 页面骨架。
@@ -229,132 +229,142 @@ fun CatClawBottomBar(
 }
 
 /**
- * 横屏顶栏（TVBox 原版式）：品牌 + 四个导航项 + 时钟 + 设置。
+ * 横屏左侧导航栏（灯箱栏）：样式对齐 Windows 端 Rail。
+ *
+ * <p>88dp 宽、下沉底色 + 右侧 1dp 发丝边；导航项 64×58、圆角 8dp，图标在上文字在下
+ * （图标 20dp、文字 11sp），选中项品牌软底 + 品牌色图标/文字并加粗；底部固定「设置」
+ * 与版本号。矮屏手机横屏时自动压缩项高与间距，避免底部设置/版本被挤出屏幕。</p>
  */
 @Composable
-fun CatClawTopNav(
+fun CatClawSideRail(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = CatClaw.colors
-    var clock by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        while (true) {
-            clock = fmt.format(Date())
-            delay(20_000)
-        }
-    }
-
-    Row(
+    // 横屏时挖孔/刘海通常落在左侧边缘：背景延伸到挖孔区，导航内容整体右移进 88dp 安全区，
+    // 否则在带挖孔的手机上 88dp 会被吃掉近一半（实测 128px/49dp），项宽被压扁、版本号被截断。
+    val cutoutStart = WindowInsets.displayCutout.asPaddingValues()
+        .calculateStartPadding(LocalLayoutDirection.current)
+    BoxWithConstraints(
         modifier = modifier
-            .fillMaxWidth()
-            .height(Sizes.topBar)
-            .background(colors.surface.copy(alpha = 0.92f))
+            .width(Sizes.rail + cutoutStart)
+            .fillMaxHeight()
+            .background(colors.surfaceSunken)
             .drawBehind {
                 drawLine(
                     color = colors.hairline,
-                    start = Offset(0f, size.height),
+                    start = Offset(size.width, 0f),
                     end = Offset(size.width, size.height),
                     strokeWidth = 1.dp.toPx(),
                 )
-            }
-            .padding(horizontal = Space.lg),
-        verticalAlignment = Alignment.CenterVertically,
+            },
     ) {
-        // 品牌
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Brush.linearGradient(listOf(colors.brandSecondary, colors.brand))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Default.Pets,
-                    contentDescription = null,
-                    tint = colors.onBrand,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Spacer(Modifier.width(Space.sm))
-            Text(
-                text = "猫爪影视",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = colors.textPrimary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "CATCLAW",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 2.sp,
+        // 横屏手机高度通常只有 360~400dp，沿用 PC 的 58dp 项高会顶掉底部设置/版本。
+        val compact = maxHeight < 430.dp
+        val showVersion = !compact || maxHeight >= 350.dp
+        val itemSpacing = if (compact) 4.dp else Space.sm
+        val bottomSpacing = if (compact) Space.sm else 14.dp
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(Sizes.rail)
+                .fillMaxHeight()
+                // 只避让系统栏；不用 safeDrawing，避免横屏搜片弹输入法时整条导航被顶上去
+                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))
+                .padding(
+                    top = if (compact) 10.dp else 18.dp,
+                    bottom = if (compact) 10.dp else 16.dp,
                 ),
-                color = colors.textTertiary,
-                modifier = Modifier.padding(bottom = 2.dp),
-            )
-        }
-
-        Spacer(Modifier.width(Space.xl))
-
-        MainTab.entries.forEach { tab ->
-            val active = tab == selected
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .focusRing(RoundedCornerShape(Radius.sm), scaleOnFocus = false)
-                    .clickable { onSelect(tab) },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = Space.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = null,
-                        tint = if (active) colors.brand else colors.textSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        color = if (active) colors.textPrimary else colors.textSecondary,
+                MainTab.entries.forEach { tab ->
+                    RailNavItem(
+                        label = tab.label,
+                        icon = tab.icon,
+                        active = tab == selected,
+                        compact = compact,
+                        onClick = { onSelect(tab) },
                     )
                 }
-                if (active) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(0.62f)
-                            .height(2.dp)
-                            .background(Brush.horizontalGradient(listOf(colors.brand, colors.brandSecondary))),
+            }
+            Spacer(Modifier.weight(1f))
+            Column(
+                verticalArrangement = Arrangement.spacedBy(bottomSpacing),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                RailNavItem(
+                    label = "设置",
+                    icon = Icons.Default.Settings,
+                    active = false,
+                    compact = compact,
+                    onClick = onSettings,
+                )
+                // 极矮的横屏（分屏/小屏）优先保证按钮可点，版本号让位。
+                if (showVersion) {
+                    Text(
+                        text = "V ${BuildConfig.VERSION_NAME.substringBefore('-')}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.sp,
+                            lineHeight = 12.sp,
+                            letterSpacing = 0.8.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = colors.textTertiary,
+                        maxLines = 1,
                     )
                 }
             }
         }
+    }
+}
 
-        Spacer(Modifier.weight(1f))
-
-        Text(
-            text = clock,
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-            color = colors.textSecondary,
-            modifier = Modifier.padding(end = Space.sm),
+/** 侧栏单个导航项：图标在上、文字在下；选中态软底 + 品牌色 + SemiBold（对齐 PC RailButtonStyle）。 */
+@Composable
+private fun RailNavItem(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = CatClaw.colors
+    val tint = if (active) colors.brand else colors.textSecondary
+    val shape = RoundedCornerShape(Space.sm)
+    Column(
+        modifier = Modifier
+            .size(width = 64.dp, height = if (compact) 48.dp else 58.dp)
+            .clip(shape)
+            .background(if (active) colors.brandSoft else Color.Transparent)
+            .focusRing(shape, scaleOnFocus = false)
+            .clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(if (compact) 19.dp else 20.dp),
         )
-        IconButton(
-            onClick = onSettings,
-            modifier = Modifier.focusRing(RoundedCornerShape(Radius.pill)),
-        ) {
-            Icon(Icons.Default.Settings, contentDescription = "设置", tint = colors.textSecondary)
-        }
+        Spacer(Modifier.height(if (compact) 2.dp else Space.xs))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 10.sp else 11.sp,
+                lineHeight = if (compact) 13.sp else 14.sp,
+                letterSpacing = 0.6.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 

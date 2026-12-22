@@ -395,14 +395,14 @@
                                            Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
                                            MaxLines="2" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" />
                                 <StackPanel Orientation="Horizontal" Spacing="13" Margin="0,20,0,0">
-                                    <Button Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="HeroPlay_Click">
+                                    <Button x:Name="HeroPlayButton" Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="HeroPlay_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="15"
                                                       Foreground="{StaticResource DarkInkBrush}" />
                                             <TextBlock Text="播放正片" FontSize="12.5" Foreground="{StaticResource DarkInkBrush}" />
                                         </StackPanel>
                                     </Button>
-                                    <Button Style="{StaticResource TextButtonStyle}" Click="HeroDetail_Click">
+                                    <Button x:Name="HeroDetailButton" Style="{StaticResource TextButtonStyle}" Click="HeroDetail_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <TextBlock Text="影片详情" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
@@ -416,6 +416,16 @@
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="13"
                                                       Foreground="{StaticResource PaperBrush}" />
                                             <TextBlock Text="重新加载" FontSize="12.5" Foreground="{StaticResource PaperBrush}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <!-- 没有片源时的主操作：一键进入「设置 → 片源管理」添加订阅源 -->
+                                    <Button x:Name="HomeAddSourceButton" Style="{StaticResource PrimaryButtonStyle}" Height="42"
+                                            Padding="16,0" Click="HomeAddSource_Click" Visibility="Collapsed"
+                                            AutomationProperties.Name="添加订阅源">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE710;" FontSize="13"
+                                                      Foreground="{StaticResource DarkInkBrush}" />
+                                            <TextBlock Text="添加订阅源" FontSize="12.5" Foreground="{StaticResource DarkInkBrush}" />
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
@@ -656,6 +666,17 @@
                            Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
                 <TextBlock x:Name="HomeEmptySub" Text="换个类型，或者去检索页找找。" Style="{StaticResource BodyMutedText}"
                            HorizontalAlignment="Center" Margin="0,6,0,0" />
+                <!-- 无片源空态的快捷入口：点按钮直接进入片源管理页 -->
+                <Button x:Name="HomeEmptyAddSourceButton" Style="{StaticResource PrimaryButtonStyle}" Height="40"
+                        Padding="18,0" Margin="0,16,0,0" HorizontalAlignment="Center"
+                        Click="HomeAddSource_Click" Visibility="Collapsed"
+                        AutomationProperties.Name="添加订阅源">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE710;" FontSize="13"
+                                  Foreground="{StaticResource DarkInkBrush}" />
+                        <TextBlock Text="添加订阅源" FontSize="12.5" Foreground="{StaticResource DarkInkBrush}" />
+                    </StackPanel>
+                </Button>
             </StackPanel>
         </StackPanel>
         </ScrollViewer>
@@ -674,8 +695,17 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="切换站点" FontFamily="{StaticResource SerifFont}" FontSize="20"
-                                   FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}" />
+                        <!-- 标题即入口：点「切换片源」收起本站点列表，去片源页管理/切换订阅片源。 -->
+                        <Button x:Name="SiteSwitchSourceButton" Style="{StaticResource GhostButtonStyle}"
+                                Height="34" Padding="12,0" CornerRadius="8" HorizontalAlignment="Left"
+                                AutomationProperties.Name="切换片源" Click="SiteSwitchSource_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8AB;" FontSize="13"
+                                          Foreground="{StaticResource AccentBrush}" />
+                                <TextBlock Text="切换片源" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaperBrush}" />
+                            </StackPanel>
+                        </Button>
                         <Button Grid.Column="1" Width="30" Height="30" Padding="0"
                                 Background="Transparent" BorderThickness="0" Click="SiteClose_Click">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="13"

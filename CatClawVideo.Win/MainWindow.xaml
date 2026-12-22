@@ -31,7 +31,7 @@
             </StackPanel>
 
             <Grid x:Name="DragRegion" Grid.Column="1" Background="Transparent">
-                <TextBlock x:Name="TitleSection" Text="片库 / LIBRARY"
+                <TextBlock x:Name="TitleSection" Text="首页 / HOME"
                            FontFamily="{StaticResource MonoFont}" FontSize="10"
                            CharacterSpacing="160" Foreground="{StaticResource FaintBrush}"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -68,29 +68,11 @@
 
                     <StackPanel Grid.Row="1" Spacing="8" HorizontalAlignment="Center">
                         <Button x:Name="RailHome" Style="{StaticResource RailButtonStyle}" Tag="home"
-                                Click="Rail_Click" ToolTipService.ToolTip="片库">
+                                Click="Rail_Click" ToolTipService.ToolTip="首页">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon x:Name="RailHomeIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE80F;" FontSize="19" />
-                                <TextBlock x:Name="RailHomeText" Text="片库" FontSize="11"
-                                           CharacterSpacing="60" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="RailSearch" Style="{StaticResource RailButtonStyle}" Tag="search"
-                                Click="Rail_Click" ToolTipService.ToolTip="检索">
-                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon x:Name="RailSearchIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE721;" FontSize="19" />
-                                <TextBlock x:Name="RailSearchText" Text="检索" FontSize="11"
-                                           CharacterSpacing="60" HorizontalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="RailSources" Style="{StaticResource RailButtonStyle}" Tag="sources"
-                                Click="Rail_Click" ToolTipService.ToolTip="片源">
-                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon x:Name="RailSourcesIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE8F7;" FontSize="19" />
-                                <TextBlock x:Name="RailSourcesText" Text="片源" FontSize="11"
+                                          Glyph="&#xE80F;" FontSize="20" />
+                                <TextBlock x:Name="RailHomeText" Text="首页" FontSize="11"
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
@@ -98,8 +80,17 @@
                                 Click="Rail_Click" ToolTipService.ToolTip="直播">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon x:Name="RailLiveIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE7F4;" FontSize="19" />
+                                          Glyph="&#xE7F4;" FontSize="20" />
                                 <TextBlock x:Name="RailLiveText" Text="直播" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RailSearch" Style="{StaticResource RailButtonStyle}" Tag="search"
+                                Click="Rail_Click" ToolTipService.ToolTip="搜索">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailSearchIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE721;" FontSize="20" />
+                                <TextBlock x:Name="RailSearchText" Text="搜索" FontSize="11"
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
@@ -107,7 +98,7 @@
                                 Click="Rail_Click" ToolTipService.ToolTip="我的">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon x:Name="RailLibraryIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE8F1;" FontSize="19" />
+                                          Glyph="&#xE8F1;" FontSize="20" />
                                 <TextBlock x:Name="RailLibraryText" Text="我的" FontSize="11"
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
@@ -119,7 +110,7 @@
                                 Click="Rail_Click" ToolTipService.ToolTip="设置">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon x:Name="RailSettingsIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE713;" FontSize="19" />
+                                          Glyph="&#xE713;" FontSize="20" />
                                 <TextBlock x:Name="RailSettingsText" Text="设置" FontSize="11"
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>

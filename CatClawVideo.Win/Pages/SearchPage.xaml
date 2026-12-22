@@ -155,7 +155,7 @@
         <!-- 内容区：空查询发现 / 搜索中 / 结果（左站点栏 + 右结果）/ 空结果 / 文件夹目录 -->
         <Grid Grid.Row="2">
 
-            <!-- 空查询：热门搜索 + 搜索历史 + 可搜索站点 -->
+            <!-- 空查询：热门搜索 + 搜索历史 + 豆瓣年度热门 -->
             <ScrollViewer x:Name="DiscoveryScroll" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="24,8,24,28">
@@ -180,21 +180,21 @@
                         <controls:WrapPanel x:Name="HistoryPanel" Margin="0,10,0,0" />
                     </StackPanel>
 
-                    <StackPanel x:Name="SitesSection" Visibility="Collapsed" Margin="0,20,0,0">
-                        <Grid>
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="可搜索站点" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{StaticResource AndroidTextPrimaryBrush}" />
-                                <TextBlock x:Name="SearchableSitesCount" FontFamily="{StaticResource MonoFont}"
-                                           FontSize="8.5" Foreground="{StaticResource AndroidTextTertiaryBrush}" VerticalAlignment="Center" />
-                            </StackPanel>
-                            <Button x:Name="SelectAllSitesButton" Content="全选" HorizontalAlignment="Right"
-                                    Style="{StaticResource AndroidFlatButtonStyle}" Height="28" Padding="8,0"
-                                    Click="SelectAllSites_Click" Visibility="Collapsed" />
-                        </Grid>
-                        <controls:WrapPanel x:Name="SearchSitesPanel" Margin="0,10,0,0" />
-                        <TextBlock x:Name="SitesHintText" Text="点击站点可切换是否参与本次搜索" FontSize="10"
-                                   Foreground="{StaticResource AndroidTextTertiaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                    <!-- 豆瓣年度热门（从「我的」页迁来）：横向海报，点击片名立即跨源搜索 -->
+                    <StackPanel x:Name="DoubanHotSection" Visibility="Collapsed" Margin="0,20,0,0">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="豆瓣年度热门" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{StaticResource AndroidTextPrimaryBrush}" VerticalAlignment="Bottom" />
+                            <TextBlock Text="DOUBAN" FontFamily="{StaticResource MonoFont}" FontSize="8.5"
+                                       Foreground="{StaticResource AndroidTextTertiaryBrush}" VerticalAlignment="Bottom" Margin="0,0,0,1" />
+                            <TextBlock x:Name="DoubanHotLoadingText" Text="加载中…" FontSize="10"
+                                       Foreground="{StaticResource AndroidTextTertiaryBrush}" VerticalAlignment="Bottom"
+                                       Visibility="Collapsed" />
+                        </StackPanel>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                      Margin="0,10,0,0">
+                            <StackPanel x:Name="DoubanHotPanel" Orientation="Horizontal" Spacing="10" />
+                        </ScrollViewer>
                     </StackPanel>
 
                     <StackPanel x:Name="DiscoveryEmpty" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,56,0,0">
