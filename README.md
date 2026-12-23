@@ -18,7 +18,7 @@ _Windows：WinUI 3 + Rust + libmpv · Android：Kotlin / Compose + Media3_
 
 ---
 
-**猫爪影视（CatClawVideo）是一个双端原生的影视聚合播放器壳**：Windows 与 Android 各自独立实现、同版本线发布（当前 `0.5.1`），不共享跨平台运行时。它不内置任何片源，由你自行添加 TVBox / 影视仓订阅、MacCMS 接口或猫爪源；内置播放器、弹幕、字幕、直播与 EPG，并带「跨源找回」——收藏失效后自动在当前订阅里找回同名影片，连播放进度一起搬过去。
+**猫爪影视（CatClawVideo）是一个双端原生的影视聚合播放器壳**：Windows 与 Android 各自独立实现、同版本线发布（当前 `0.5.2`），不共享跨平台运行时。它不内置任何片源，由你自行添加 TVBox / 影视仓订阅、MacCMS 接口或猫爪源；内置播放器、弹幕、字幕、直播与 EPG，并带「跨源找回」——收藏失效后自动在当前订阅里找回同名影片，连播放进度一起搬过去。
 
 > 本项目仅为播放器壳，不内置任何片源，也不提供、不存储、不上传任何影视内容。所有源均由用户自行配置，用户需对所添加的源及观看内容承担全部责任。本项目与 TVBox / 影视仓及其他第三方源无隶属关系。
 
@@ -26,7 +26,7 @@ _Windows：WinUI 3 + Rust + libmpv · Android：Kotlin / Compose + Media3_
 
 - **[最新发布（GitHub Releases）](https://github.com/kankejiang/CatClawVideo/releases/latest)**：每个版本同时附 Windows 安装包与 Android APK，更新说明见 [CHANGELOG.md](CHANGELOG.md)。
 - **Windows**（`catclaw.video-<版本>-Setup.exe`，主安装包不再内置虚拟机运行时）：Windows 10 1809 及以上 x64。首次启动会在向导里让你选运行方案：**轻量方案**（桌面 JVM + dex2jar，安装即用、不能解析 ftyguard 加固源）或**虚拟机方案**（Android 13 ART，兼容加固源；运行时即 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) Release `vm-assets-v2` 的 `qemu-guest-win64.zip`（265.8 MB，解压后约 350 MB），在向导或「设置 → 运行方案」里按需下载，也可从本地 zip 安装；下载会自动经 gh-proxy / ghfast / ghproxy 镜像测速择优加速，失败自动换源）。建议安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带）用于 H5 播放页嗅探；虚拟机方案下开启 Windows 可选功能「Windows 虚拟机监控程序平台」（WHPX）可显著加速，不可用时自动回退 TCG 软件模拟（较慢）。
-- **Android**（`CatClawVideo-Android-v<版本>-release.apk`，0.5.1 约 77 MB）：Android 8.0 及以上（`minSdk 26`），`arm64-v8a` + `armeabi-v7a` 通用包，电视盒子也能装。
+- **Android**（`CatClawVideo-Android-v<版本>-release.apk`，0.5.2 约 77 MB）：Android 8.0 及以上（`minSdk 26`），`arm64-v8a` + `armeabi-v7a` 通用包，电视盒子也能装。
 
 首次使用：打开「源配置」添加订阅 / MacCMS 接口 / 猫爪源 → 等待片库加载 → 点海报进详情页（内嵌小窗自动起播）→ 点「全屏」进入全屏播放。点播只有**影片详情页**和**全屏播放页**两种形态；首页「继续观看」与「播放正片」都会先进详情页再自动起播。
 

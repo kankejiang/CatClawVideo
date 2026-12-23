@@ -160,6 +160,10 @@ https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg
 - **点全屏不重新起播**：详情页把已经解析好、正在播的 ExoPlayer 直接交接给全屏页
   （`PlayerHandoff`），不重跑 `playerContent`、不重建播放器、不重新缓冲；
   只有外挂字幕 / 软解这类改了解码链的情况才回退成重建 + seek 续播
+- **详情页悬浮小窗**（`DetailScreen.kt` + `DetailMiniPlayer.kt`）：竖屏详情页的播放窗口是列表之上的常驻浮层，
+  向上滑动浏览选集、窗口滚出超过一半时缩成右上角 16:9 小窗继续播放（不再随 LazyGrid 项被回收、
+  跟着 release 断播）；滑回顶部自动放大回原位，点小窗回到顶部，把小窗拖走（位移 ≥ 72dp）则
+  **停止并释放播放器（不是暂停）**。内嵌预览固定用 TextureView，保证圆角裁剪与浮层移动正常
 - **横滑固定量程**：整屏宽度 = 1 分钟（`SeekFullWidthMs`），不随片长放大。
   按片长比例的写法在两小时的片子上划一下就是一两个小时，手指一抖就飞过头
 

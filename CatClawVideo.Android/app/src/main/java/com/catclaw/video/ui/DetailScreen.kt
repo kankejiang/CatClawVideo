@@ -1,9 +1,15 @@
 package com.catclaw.video.ui
 
 import android.content.res.Configuration
+import android.view.LayoutInflater
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -46,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -56,16 +65,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -83,6 +99,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import com.catclaw.video.R
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.player.PlaybackRules
 import com.catclaw.video.data.db.VideoDatabase
@@ -118,6 +135,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * 详情页：大图头部 + 线路 + 剧集。
@@ -406,8 +424,36 @@ internal fun DetailContentScreen(
                         onRecover = onRecover,
                     )
                 } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    // 竖屏：播放窗口改为浮在列表之上的常驻层（不再是 LazyGrid 的普通项）。
+                    // 以前它跟着列表项一起滚出屏幕 → 被 Lazy 回收 → 播放器 release，选个集就断播；
+                    // 现在向上滑动浏览选集时窗口缩到右上角小窗继续播，列表里只留一个等高占位项。
+                    val showPreview = Prefs.showPreview(context)
+                    val gridState = rememberLazyGridState()
+                    val density = LocalDensity.current
+                    val config = LocalConfiguration.current
+                    val screenW = config.screenWidthDp.dp
+                    /** 播放窗口占位高度：DetailPlayer 实测后回填（竖屏视频会比 16:9 更高）。 */
+                    var slotHeight by remember { mutableStateOf<Dp?>(null) }
+                    /** DetailPlayer 当前是否持有可播放的播放器（没起播/已停止时不做小窗）。 */
+                    var playerActive by remember { mutableStateOf(false) }
+                    val slotHeightDp = slotHeight ?: if (wide) 340.dp else screenW * 9f / 16f
+                    val slotHeightPx = with(density) { slotHeightDp.roundToPx() }
+                    val scrolledPastPlayer by remember(slotHeightPx) {
+                        derivedStateOf {
+                            DetailMiniPlayerRules.isScrolledPastPlayer(
+                                firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                                firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
+                                playerHeightPx = slotHeightPx,
+                            )
+                        }
+                    }
+                    val mini = showPreview && scrolledPastPlayer && playerActive
+                    Box(
+                        modifier = Modifier.fillMaxSize().clipToBounds(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(columns),
                             modifier = Modifier.widthIn(max = 1200.dp).fillMaxWidth(),
                             contentPadding = PaddingValues(bottom = Space.xxl),
@@ -415,27 +461,10 @@ internal fun DetailContentScreen(
                             verticalArrangement = Arrangement.spacedBy(Space.sm),
                         ) {
                             // TVBox SHOW_PREVIEW：关闭后详情页不再加载/显示内嵌播放器
-                            if (Prefs.showPreview(context)) {
+                            if (showPreview) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "player") {
-                                    DetailPlayer(
-                                        container = container,
-                                        item = item,
-                                        source = source,
-                                        sourceIndex = selectedSourceIndex,
-                                        episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
-                                        playSignal = playSignal,
-                                        startPositionMs = startPos,
-                                        wide = wide,
-                                        autoNextSignal = autoNextSignal,
-                                        onFullscreen = onFullscreen,
-                                        onRecover = onRecover,
-                                        onEnded = {
-                                            // 自动连播：交给父层判断有没有下一集
-                                            if (selectedEpisodeIndex + 1 < episodes.size) {
-                                                playSelected(selectedEpisodeIndex + 1, autoNext = true)
-                                            }
-                                        },
-                                    )
+                                    // 只占住原来的窗口位置；真正的播放窗口是下面那个常驻浮层
+                                    Box(modifier = Modifier.fillMaxWidth().height(slotHeightDp))
                                 }
                             }
 
@@ -482,6 +511,56 @@ internal fun DetailContentScreen(
                                     )
                                 }
                             }
+                        }
+
+                        if (showPreview) {
+                            val miniWidth = DetailMiniPlayerRules.miniWidthDp(screenW.value).dp
+                            val miniHeight = DetailMiniPlayerRules.miniHeightDp(screenW.value).dp
+                            DetailPlayer(
+                                container = container,
+                                item = item,
+                                source = source,
+                                sourceIndex = selectedSourceIndex,
+                                episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                                playSignal = playSignal,
+                                startPositionMs = startPos,
+                                wide = wide,
+                                autoNextSignal = autoNextSignal,
+                                onFullscreen = onFullscreen,
+                                onRecover = onRecover,
+                                onEnded = {
+                                    // 自动连播：交给父层判断有没有下一集
+                                    if (selectedEpisodeIndex + 1 < episodes.size) {
+                                        playSelected(selectedEpisodeIndex + 1, autoNext = true)
+                                    }
+                                },
+                                modifier = if (mini) {
+                                    // 悬浮小窗：右上角 16:9 小窗（拖动/点击手势在 DetailPlayer 内部处理）
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = Space.md, end = Space.md)
+                                        .size(miniWidth, miniHeight)
+                                } else {
+                                    // 大窗：跟着列表一起滚（占位项滚多少，窗口上移多少），
+                                    // 滚动由 offset lambda 在布局阶段读取，不触发重组。
+                                    Modifier
+                                        .align(Alignment.TopCenter)
+                                        .offset {
+                                            val y = if (gridState.firstVisibleItemIndex == 0) {
+                                                -gridState.firstVisibleItemScrollOffset
+                                            } else {
+                                                -slotHeightPx
+                                            }
+                                            IntOffset(0, y)
+                                        }
+                                        .widthIn(max = 1200.dp)
+                                        .fillMaxWidth()
+                                },
+                                mini = mini,
+                                onMiniTap = { scope.launch { gridState.animateScrollToItem(0) } },
+                                onActiveChanged = { playerActive = it },
+                                onFrameHeightChanged = { slotHeight = it },
+                            )
                         }
                     }
                 }
@@ -928,6 +1007,9 @@ private fun SourceDropdown(
 
 /**
  * 详情页内嵌播放窗口：竖屏 16:9，横屏降低高度铺满，控制条支持进度/暂停/全屏。
+ *
+ * <p>竖屏详情页里它还是「悬浮小窗」本体：向上滑动看选集时由父层缩成右上角小窗，
+ * 点击小窗回到顶部放大，把 小窗拖走则停止并释放播放器（不是暂停）。</p>
  */
 @Composable
 private fun DetailPlayer(
@@ -946,6 +1028,16 @@ private fun DetailPlayer(
     onRecover: (() -> Unit)? = null,
     /** 当前集播完时的回调（父层决定是否有下一集；是否连播由 Prefs.autoNext 控制）。 */
     onEnded: () -> Unit,
+    /** 父层给的定位/尺寸修饰（竖屏浮层用：大窗跟随滚动、小窗钉在右上角）。 */
+    modifier: Modifier = Modifier,
+    /** true = 已缩成悬浮小窗：隐藏大窗控制层，点击回到大窗，拖动可滑走。 */
+    mini: Boolean = false,
+    /** 小窗被点击（回到顶部把播放窗口放大回原位）。 */
+    onMiniTap: () -> Unit = {},
+    /** 播放器是否存在发生变化（父层据此判断能不能进小窗）。 */
+    onActiveChanged: (Boolean) -> Unit = {},
+    /** 大窗实测高度（父层用等高占位项撑住列表版面）。 */
+    onFrameHeightChanged: (Dp) -> Unit = {},
 ) {
     val colors = CatClaw.colors
     val context = LocalContext.current
@@ -994,6 +1086,40 @@ private fun DetailPlayer(
     val subtitleScale = remember { Prefs.subtitleScale(context) }
     val subtitlePosition = remember { Prefs.subtitlePosition(context) }
     val subtitleStyle = remember { Prefs.subtitleStyle(context) }
+    val density = LocalDensity.current
+    val playerScope = rememberCoroutineScope()
+    val dismissThresholdPx = with(density) { DetailMiniPlayerRules.DISMISS_DP.dp.toPx() }
+    /** 小窗被拖动时的位移（像素）；松手未达阈值弹回原位。 */
+    val dragOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+
+    // 有没有播放器通知父层：只有确实持有播放器（在播 / 暂停 / 缓冲）才允许缩成小窗
+    LaunchedEffect(player != null) { onActiveChanged(player != null) }
+    // 每次进入 / 离开小窗都把拖动位移清零，避免带着上次的偏移回来
+    LaunchedEffect(mini) { dragOffset.snapTo(Offset.Zero) }
+
+    /**
+     * 小窗被滑走：停止并释放播放器（不是暂停），回到未起播的封面态。
+     * 之后点列表里的集数（或大窗中央的播放键）会重新解析起播。
+     */
+    fun stopPlaybackOnDismiss() {
+        val p = player
+        previewListener?.let { old -> runCatching { p?.removeListener(old) } }
+        previewListener = null
+        playerView?.player = null
+        if (p != null) {
+            runCatching { p.stop() }
+            runCatching { p.release() }
+        }
+        player = null
+        preparedKey = null
+        preparedReq = null
+        playing = false
+        resolving = false
+        error = null
+        positionMs = 0L
+        durationMs = 0L
+        controlsVisible = true
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1184,10 +1310,12 @@ private fun DetailPlayer(
     val screenW = config.screenWidthDp.dp
     val screenH = config.screenHeightDp.dp
     val aspect = videoAspect
-    val adaptFrame = config.orientation == Configuration.ORIENTATION_PORTRAIT &&
+    val adaptFrame = !mini && config.orientation == Configuration.ORIENTATION_PORTRAIT &&
         aspect != null && aspect < 16f / 9f
     val frame = when {
-        adaptFrame && aspect != null -> {
+        mini -> Modifier.fillMaxSize()
+        adaptFrame -> {
+            // adaptFrame 成立时 aspect 已非空
             val h = minOf(screenH * 0.62f, screenW / aspect)
             Modifier.height(h)
         }
@@ -1195,16 +1323,34 @@ private fun DetailPlayer(
         else -> Modifier.aspectRatio(16f / 9f)
     }
 
-    Box(
-        modifier = Modifier
+    val miniShape = RoundedCornerShape(Radius.sm)
+    val rootModifier = if (mini) {
+        modifier
+            .offset {
+                IntOffset(dragOffset.value.x.roundToInt(), dragOffset.value.y.roundToInt())
+            }
+            .shadow(6.dp, miniShape)
+            .clip(miniShape)
+            .background(Color.Black)
+            .border(1.dp, Color.White.copy(alpha = 0.18f), miniShape)
+    } else {
+        modifier
             .fillMaxWidth()
             .then(frame)
-            .background(Color.Black),
-    ) {
+            .background(Color.Black)
+            .onSizeChanged { size ->
+                // 实测高度回填给父层的等高占位项（竖屏视频比 16:9 更高）；小窗尺寸不参与占位
+                if (size.height > 0) onFrameHeightChanged(with(density) { size.height.toDp() })
+            }
+    }
+
+    Box(modifier = rootModifier) {
         if (player != null) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    // 预览固定用 TextureView：要跟着列表移动 / 缩成圆角悬浮小窗，
+                    // SurfaceView 的独立图层做不了可靠的裁剪与叠层。
+                    (LayoutInflater.from(ctx).inflate(R.layout.view_player_texture, null, false) as PlayerView).apply {
                         useController = false
                         // 预览播放期间保持屏幕常亮（外层应用窗口同样带 KEEP_SCREEN_ON）。
                         keepScreenOn = true
@@ -1236,8 +1382,48 @@ private fun DetailPlayer(
             )
         }
 
-        // 点击视频区域显隐控制条
-        Box(
+        if (mini) {
+            // 小窗手势层压在画面之上（AndroidView 是真实 View，触摸统一由 Compose 这层接）：
+            // 点一下 = 回到顶部放大回大窗；拖动跟手，松手没到阈值就弹回，
+            // 拖得够远 = 滑走 → 停止并释放播放器（不是暂停）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                playerScope.launch { dragOffset.snapTo(dragOffset.value + dragAmount) }
+                            },
+                            onDragEnd = {
+                                val offset = dragOffset.value
+                                if (DetailMiniPlayerRules.shouldDismiss(offset.getDistance(), dismissThresholdPx)) {
+                                    playerScope.launch {
+                                        val distance = offset.getDistance()
+                                        val dir = if (distance > 0f) {
+                                            Offset(offset.x / distance, offset.y / distance)
+                                        } else {
+                                            Offset(1f, 0f)
+                                        }
+                                        dragOffset.animateTo(dir * 1600f, tween(140))
+                                        stopPlaybackOnDismiss()
+                                        dragOffset.snapTo(Offset.Zero)
+                                    }
+                                } else {
+                                    playerScope.launch { dragOffset.animateTo(Offset.Zero, spring()) }
+                                }
+                            },
+                            onDragCancel = {
+                                playerScope.launch { dragOffset.animateTo(Offset.Zero, spring()) }
+                            },
+                        )
+                    }
+                    .clickableNoRipple { onMiniTap() },
+            )
+        }
+
+        // 点击视频区域显隐控制条（小窗形态没有大窗控制层：点小窗 = 回到大窗）
+        if (!mini) Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickableNoRipple { controlsVisible = !controlsVisible },
@@ -1246,7 +1432,7 @@ private fun DetailPlayer(
         // 顶部信息条跟着控制条一起显示隐藏：播放中只留画面，
         // 触摸一下画面（或暂停）才出现，避免一直挂着挡画面。
         // 全屏入口只保留底部控制条右侧那一个，这里不再重复放「全屏」按钮。
-        if (episode != null && (controlsVisible || !playing)) {
+        if (!mini && episode != null && (controlsVisible || !playing)) {
             Text(
                 text = "${source.name} · ${episode.name}",
                 style = MaterialTheme.typography.labelSmall,
@@ -1267,6 +1453,15 @@ private fun DetailPlayer(
         }
 
         when {
+            // 小窗形态不叠加大窗控制层：只留画面（换集解析中转个小圈）
+            mini -> if (resolving) {
+                CircularProgressIndicator(
+                    color = colors.brand,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.align(Alignment.Center).size(22.dp),
+                )
+            }
+
             resolving -> CircularProgressIndicator(
                 color = colors.brand,
                 modifier = Modifier.align(Alignment.Center).size(34.dp),
@@ -1323,7 +1518,7 @@ private fun DetailPlayer(
             )
         }
 
-        if (controlsVisible || !playing) {
+        if (!mini && (controlsVisible || !playing)) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

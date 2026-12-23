@@ -30,8 +30,8 @@ android {
         applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.5.1"
+        versionCode = 15
+        versionName = "0.5.2"
         // 老电视/盒子多为 32 位系统（即使芯片是 64 位，Android 也可能跑 32 位）：
         // 必须同时带 armeabi-v7a，否则 32 位设备安装时会报「安装包无效」。
         // arm64-v8a 保持为主力；两套 ABI 一起打进通用包（ChaquoPy 3.11 与 QuickJS 都支持 armeabi-v7a）。
