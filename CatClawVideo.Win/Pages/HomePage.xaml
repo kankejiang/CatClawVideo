@@ -144,6 +144,10 @@
                                     Background="{StaticResource Surface2Brush}"
                                     BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
                                 <Grid>
+                                    <!-- 缺海报时的中性占位：真实图加载后盖住它；不再用内置插画顶替 -->
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B2;" FontSize="38"
+                                              Foreground="{StaticResource FaintBrush}" Opacity="0.5"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Image x:Name="HeroPoster" Stretch="UniformToFill" />
                                     <!-- 等待片库：海报槽占位（胶片齿孔 + 旋转片盘 + 流光），等待态显示 -->
                                     <Grid x:Name="HeroPosterSkeleton" Visibility="Collapsed" Background="#FF1C1713">
@@ -583,6 +587,10 @@
                             <StackPanel Spacing="11">
                                 <Border Height="360" CornerRadius="2" Background="{StaticResource Surface2Brush}">
                                     <Grid>
+                                        <!-- 缺海报时的中性占位（胶片图标）；有真海报时被 Image 盖住 -->
+                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B2;" FontSize="42"
+                                                  Foreground="{StaticResource FaintBrush}" Opacity="0.4"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                                         <Border Background="#330A0806" VerticalAlignment="Bottom" Height="56" />
                                         <Border Background="#5A0A0806" BorderBrush="{StaticResource LineStrongBrush}"

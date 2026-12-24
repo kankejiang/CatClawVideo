@@ -67,12 +67,6 @@ public static class RealCatalogService
         Timeout = TimeSpan.FromSeconds(10),
     };
 
-    private static readonly string[] FallbackPosters =
-    {
-        "poster-night.jpg", "poster-spring.jpg", "poster-orbit.jpg", "poster-letter.jpg",
-        "poster-deep.jpg", "poster-market.jpg", "poster-field.jpg",
-    };
-
     private static string PosterDir()
     {
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -162,7 +156,7 @@ public static class RealCatalogService
                 var films = all
                     .GroupBy(x => GetString(x, "vod_id"))
                     .Select(g => g.First())
-                    .Select((item, index) => MapFilm(candidate, chosen?.Name ?? "", item, index))
+                    .Select(item => MapFilm(candidate, chosen?.Name ?? "", item))
                     .ToList();
                 var filterGroups = ReadFilters(homeDoc, chosen?.Id ?? "");
                 if (films.Count > 0)
@@ -644,7 +638,7 @@ public static class RealCatalogService
             var siteFilms = new List<Film>();
             foreach (var item in list.EnumerateArray())
             {
-                var film = MapFilm(site ?? new TvBoxSiteConfig { Key = siteKey, Name = name }, "", item, count);
+                var film = MapFilm(site ?? new TvBoxSiteConfig { Key = siteKey, Name = name }, "", item);
                 count++;
                 lock (gate)
                 {
@@ -704,8 +698,8 @@ public static class RealCatalogService
             Writer = "CatClaw",
             Cast = "测试卡",
             Note = "HLS · 公开测试流",
-            PosterFile = "poster-night.jpg",
-            BackdropFile = "hero-night.jpg",
+            PosterFile = "",
+            BackdropFile = "",
             SourceName = "放映机自检",
             PlayLines = new List<PlayLineDto>
             {
@@ -750,7 +744,7 @@ public static class RealCatalogService
         return result;
     }
 
-    private static Film MapFilm(TvBoxSiteConfig site, string category, JsonElement item, int index)
+    private static Film MapFilm(TvBoxSiteConfig site, string category, JsonElement item)
     {
         var id = GetString(item, "vod_id");
         var title = GetString(item, "vod_name");
@@ -782,8 +776,10 @@ public static class RealCatalogService
             Tag = GetString(item, "vod_tag"),
             Score = double.TryParse(GetString(item, "vod_score"), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var parsedScore) ? parsedScore : 0,
-            PosterFile = action.Length > 0 ? "poster-settings.jpg" : FallbackPosters[index % FallbackPosters.Length],
-            BackdropFile = action.Length > 0 ? "poster-settings.jpg" : "hero-night.jpg",
+            // 2026-12-24：真实条目缺海报时不再轮播内置的 poster-*.jpg（那批假海报会把不同片子贴成同一张图）。
+            // 缺海报 → PosterSource 返回 null → 页面显示中性胶片占位；只有「动作卡」（如登录/设置）才用齿轮图。
+            PosterFile = action.Length > 0 ? "poster-settings.jpg" : "",
+            BackdropFile = action.Length > 0 ? "poster-settings.jpg" : "",
             SourceName = site.CleanName,
             RealSiteKey = site.Key,
             RealItemId = id,

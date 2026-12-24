@@ -1223,7 +1223,7 @@ public sealed class SearchResultVm
     }
 
     public Film Film { get; }
-    public ImageSource Cover { get; }
+    public ImageSource? Cover { get; }
     public string Title { get; }
     public string Meta { get; }
     public Visibility MetaVisibility { get; }

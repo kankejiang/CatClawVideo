@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace CatClawVideo.Win.Services;
 
 /// <summary>
-/// 本地静态图资源。这里只负责真实条目缺图时的占位图，不包含任何内置影片数据。
+/// 本地静态图资源。只给 UI 自身用（动作卡的齿轮图等）。
+/// 2026-12-24：不再拿内置插画（poster-*.jpg / hero-night.jpg）顶替缺海报的影片 ——
+/// 真实条目没有海报就返回 null，由页面显示中性占位（胶片图标），不会再把同一批假海报轮着贴给不同片子。
 /// </summary>
 public static class ImageAssets
 {
@@ -67,10 +69,10 @@ public sealed class Film
     public string? PlayNote { get; set; }
     public bool IsReal => !string.IsNullOrEmpty(RealItemId);
 
-    public ImageSource PosterSource => ImageFor(PosterPath, PosterFile, 420);
-    public ImageSource BackdropSource => ImageFor(BackdropPath ?? PosterPath, BackdropFile, 1600);
+    public ImageSource? PosterSource => ImageFor(PosterPath, PosterFile, 420);
+    public ImageSource? BackdropSource => ImageFor(BackdropPath ?? PosterPath, BackdropFile, 1600);
 
-    private static ImageSource ImageFor(string? absolutePath, string fallbackFile, int width)
+    private static ImageSource? ImageFor(string? absolutePath, string fallbackFile, int width)
     {
         if (!string.IsNullOrWhiteSpace(absolutePath) && File.Exists(absolutePath))
         {
@@ -79,6 +81,10 @@ public sealed class Film
                 DecodePixelWidth = width,
                 UriSource = new Uri(absolutePath, UriKind.Absolute),
             };
+        }
+        if (string.IsNullOrWhiteSpace(fallbackFile))
+        {
+            return null;                    // 没真海报 → 页面显示中性占位，不再用内置插画顶替
         }
         return ImageAssets.Poster(fallbackFile, width);
     }
@@ -106,7 +112,7 @@ public sealed class PosterVm
 
     public Film Film { get; }
     public int No { get; }
-    public ImageSource Cover { get; }
+    public ImageSource? Cover { get; }
     public string Title => Film.Title;
     public string TypeLabel => Film.TypeLabel;
     public string Year => Film.Year.ToString();
@@ -124,7 +130,7 @@ public sealed class ResultVm
 
     public Film Film { get; }
     public string NoText { get; }
-    public ImageSource Cover { get; }
+    public ImageSource? Cover { get; }
     public string Title => Film.Title;
     public string Sub => $"{Film.Year} · {Film.Genres} · {(Film.Episodes > 0 ? $"全 {Film.Episodes} 集" : Film.Duration)}";
     public string LineName => Film.LineName;

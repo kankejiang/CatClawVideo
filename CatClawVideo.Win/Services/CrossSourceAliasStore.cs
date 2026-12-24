@@ -38,8 +38,8 @@ public sealed class CrossSourceAlias
         RealItemId = TargetItemId,
         RemotePosterUrl = string.IsNullOrWhiteSpace(TargetCover) ? null : TargetCover,
         Score = TargetScore,
-        PosterFile = "poster-field.jpg",
-        BackdropFile = "hero-night.jpg",
+        PosterFile = "",
+        BackdropFile = "",
     };
 }
 
