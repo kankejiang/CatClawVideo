@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="#FF0C0A08" IsTabStop="True" UseSystemFocusVisuals="False">
 
-    <Grid PointerMoved="PlayerRoot_PointerMoved">
+    <Grid PointerMoved="PlayerRoot_PointerMoved" PointerWheelChanged="PlayerRoot_PointerWheelChanged">
         <Image x:Name="PlayerMedia" Stretch="UniformToFill" HorizontalAlignment="Center"
                VerticalAlignment="Center" />
         <Grid x:Name="VideoHost" Margin="0" Background="Transparent" Visibility="Collapsed" />
@@ -144,10 +144,18 @@
                                   FontSize="19" Foreground="{StaticResource PaperBrush}" />
                     </Button>
                     <Button x:Name="VolumeButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
-                            Click="Volume_Click" ToolTipService.ToolTip="静音" AutomationProperties.Name="静音">
+                            Click="Volume_Click" ToolTipService.ToolTip="静音（M）" AutomationProperties.Name="静音">
                         <FontIcon x:Name="VolumeIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE995;"
                                   FontSize="16" Foreground="{StaticResource PaperBrush}" />
                     </Button>
+                    <!-- 音量细调：0–100，滚轮 / ↑↓ 每次 ±5 -->
+                    <Slider x:Name="VolumeSlider" Width="92" Minimum="0" Maximum="100" Value="100"
+                            StepFrequency="5" SmallChange="5" LargeChange="10"
+                            Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
+                            Height="22" VerticalAlignment="Center" Margin="2,0,0,0"
+                            ValueChanged="VolumeSlider_ValueChanged"
+                            ToolTipService.ToolTip="音量（↑/↓ 或滚轮）"
+                            AutomationProperties.Name="音量" />
                 </StackPanel>
 
                 <!-- 能力胶囊：倍速 / 画面比例 / 音轨 / 字幕 / 弹幕 -->
@@ -209,6 +217,11 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                    <Button x:Name="ScreenshotButton" Style="{StaticResource PlayerControlButtonStyle}" Click="Screenshot_Click"
+                            ToolTipService.ToolTip="截图（S）" AutomationProperties.Name="截图">
+                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE722;" FontSize="16"
+                                  Foreground="{StaticResource PaperBrush}" />
+                    </Button>
                     <Button x:Name="NextButton" Style="{StaticResource PlayerChipButtonStyle}" Click="NextEpisode_Click"
                             ToolTipService.ToolTip="下一集" AutomationProperties.Name="下一集">
                         <StackPanel Orientation="Horizontal" Spacing="5">

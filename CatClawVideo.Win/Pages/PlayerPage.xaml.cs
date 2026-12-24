@@ -51,12 +51,87 @@ public sealed partial class PlayerPage : Page
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
+    [DllImport("user32.dll")]
+    private static extern short GetKeyState(int nVirtKey);
+
+    private const int VkShift = 0x10;
+
+    // ── 全屏滚轮调音量：播放时视频被 mpv 子窗 / 独立控制条窗盖住，XAML 的 PointerWheelChanged 收不到，
+    //    所以挂一个仅在前台是本进程时才生效的低级鼠标钩子（只拦 WM_MOUSEWHEEL）。
+    private const int WhMouseLl = 14;
+    private const int WmMouseWheel = 0x020A;
+
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MsllHookStruct
+    {
+        public Point32 pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+    private LowLevelMouseProc? _mouseHookProc;
+    private IntPtr _mouseHook;
+
+    // ── 点播全屏键盘快捷键：WinUI 在没有控件聚焦时不会把 KeyDown 冒泡给 Page（全屏控制条还是独立置顶窗），
+    //    所以用低级键盘钩子兜底：仅当前台是本进程、且在点播播放页时接管映射过的按键。
+    private const int WhKeyboardLl = 13;
+    private const int WmKeyDown = 0x0100;
+    private const int WmSysKeyDown = 0x0104;
+    private const int VkControl = 0x11;
+    private const int VkMenu = 0x12;
+    private const int VkLWin = 0x5B;
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KbdLlHookStruct
+    {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "SetWindowsHookExW")]
+    private static extern IntPtr SetWindowsHookExKb(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    private LowLevelKeyboardProc? _keyboardHookProc;
+    private IntPtr _keyboardHook;
+
     private PlayerRequest _request = new();
     private DispatcherTimer? _timer;
     private double _duration;
     private double _position;
     private bool _playing;
     private bool _muted;
+    /// <summary>当前音量 0–100（非静音态）；由音量滑块 / ↑↓ / 滚轮 / mpv 状态回读共同维护。</summary>
+    private double _volume = 100;
+    private double _lastVolume = 100;
+    private bool _suppressVolume;
+    private DateTime _lastScreenshotAt = DateTime.MinValue;
     private bool _suppressSeek;
     private bool _ready;
     private bool _real;
@@ -115,6 +190,8 @@ public sealed partial class PlayerPage : Page
         _aspect = AppPrefs.Current.VideoAspect;
         _subScale = AppPrefs.Current.SubtitleScale;
         _danmakuOn = AppPrefs.Current.DanmakuEnabled;
+        _volume = 100;
+        _lastVolume = 100;
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -159,10 +236,18 @@ public sealed partial class PlayerPage : Page
         UpdateMeta();
         if (!_request.IsLive)
         {
+            InstallVodWheelHook();
+            InstallVodKeyboardHook();
             // 点播播放页只有系统全屏一种形态（没有带标题栏的窗口态）：
             // 详情页小窗的全屏 / 本地文件直达满屏（首页「播放正片」/「继续播放」先进详情页自动起播小窗，再从小窗全屏）。
             // 必须等本帧 Loaded 返回后再切 presenter：在导航/Loaded 里同步 SetPresenter 会重入挂死 UI 线程（已实测）。
-            DispatcherQueue.TryEnqueue(() => SetFullScreen(true));
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                SetFullScreen(true);
+                // 全屏控制条窗口的 Activate 会拿走前台焦点，还给主窗口（控制条窗口是 HWND_TOPMOST，仍盖在主窗上面）。
+                App.MainWindow?.Activate();
+                Focus(FocusState.Programmatic);
+            });
         }
 
         if (_request.IsLive)
@@ -818,6 +903,8 @@ public sealed partial class PlayerPage : Page
         }
         _subDelay = state.SubDelay;
         _subScale = state.SubScale > 0 ? state.SubScale : _subScale;
+        // 音量是 mpv 全局属性：可能被滚轮/按键绑定改掉，2 秒内回读到滑块与图标
+        SyncVolumeFromState(state.Volume);
     }
 
     /// <summary>EOF：自动连播（3 秒倒计时，可被用户操作打断）。</summary>
@@ -876,7 +963,9 @@ public sealed partial class PlayerPage : Page
         PlayToggleIcon.Glyph = _playing ? "\uE769" : "\uE768";
     }
 
-    private async void PlayToggle_Click(object sender, RoutedEventArgs e)
+    private async void PlayToggle_Click(object sender, RoutedEventArgs e) => await TogglePlayAsync();
+
+    private async Task TogglePlayAsync()
     {
         if (!_ready)
         {
@@ -933,21 +1022,258 @@ public sealed partial class PlayerPage : Page
         }
     }
 
-    private async void Volume_Click(object sender, RoutedEventArgs e)
+    private async void Volume_Click(object sender, RoutedEventArgs e) => await ToggleMuteAsync();
+
+    private async void VolumeSlider_ValueChanged(object sender,
+        Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        _muted = !_muted;
-        VolumeIcon.Glyph = _muted ? "\uE74F" : "\uE995";
-        VolumeIcon.Opacity = _muted ? 0.55 : 1;
-        if (_real)
+        if (_suppressVolume || !_ready)
+        {
+            return;
+        }
+        await SetVolumeAsync(e.NewValue);
+        App.MainWindow?.ShowStatus(_muted ? "已静音" : $"音量 {Math.Round(_volume):0}%");
+    }
+
+    /// <summary>滚轮调音量：每次 ±5。XAML 层接不到的（mpv 子窗 / 独立控制条窗）由
+    /// InstallVodWheelHook 的低级鼠标钩子兜底。</summary>
+    private void PlayerRoot_PointerWheelChanged(object sender, PointerRoutedEventArgs e) => HandleVolumeWheel(e);
+
+    private void HandleVolumeWheel(PointerRoutedEventArgs e)
+    {
+        if (_request.IsLive || !_ready)
+        {
+            return;
+        }
+        int delta;
+        try
+        {
+            delta = e.GetCurrentPoint(null).Properties.MouseWheelDelta;
+        }
+        catch
+        {
+            return;
+        }
+        if (delta == 0)
+        {
+            return;
+        }
+        e.Handled = true;
+        _ = AdjustVolumeAsync(delta > 0 ? 5 : -5);
+    }
+
+    private void InstallVodWheelHook()
+    {
+        if (_mouseHook != IntPtr.Zero || _request.IsLive)
+        {
+            return;
+        }
+        try
+        {
+            _mouseHookProc = MouseHookProc;    // 持有引用，防 GC
+            _mouseHook = SetWindowsHookEx(WhMouseLl, _mouseHookProc, GetModuleHandle(null), 0);
+        }
+        catch
+        {
+            _mouseHook = IntPtr.Zero;
+        }
+    }
+
+    private void RemoveVodWheelHook()
+    {
+        if (_mouseHook != IntPtr.Zero)
         {
             try
             {
-                await AppServices.Core.CallAsync("player.volume", new JsonObject { ["volume"] = _muted ? 0 : 100 });
+                UnhookWindowsHookEx(_mouseHook);
+            }
+            catch
+            {
+            }
+            _mouseHook = IntPtr.Zero;
+        }
+        _mouseHookProc = null;
+    }
+
+    private IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        // 只处理「前台是本进程窗口」的滚轮：别的程序、本程序其它页面一律放行
+        if (nCode >= 0 && wParam == (IntPtr)WmMouseWheel && _ready && !_shutdown && !_request.IsLive)
+        {
+            try
+            {
+                var fg = GetForegroundWindow();
+                GetWindowThreadProcessId(fg, out var fgPid);
+                if (fgPid == (uint)Environment.ProcessId)
+                {
+                    var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+                    var delta = (short)((info.mouseData >> 16) & 0xFFFF);
+                    if (delta != 0)
+                    {
+                        var step = delta > 0 ? 5 : -5;
+                        _ = DispatcherQueue.TryEnqueue(() => _ = AdjustVolumeAsync(step));
+                        return (IntPtr)1;      // 吞掉：别让 mpv 默认绑定拿去 seek
+                    }
+                }
             }
             catch
             {
             }
         }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private void InstallVodKeyboardHook()
+    {
+        if (_keyboardHook != IntPtr.Zero || _request.IsLive)
+        {
+            return;
+        }
+        try
+        {
+            _keyboardHookProc = VodKeyboardHookProc;
+            _keyboardHook = SetWindowsHookExKb(WhKeyboardLl, _keyboardHookProc, GetModuleHandle(null), 0);
+        }
+        catch
+        {
+            _keyboardHook = IntPtr.Zero;
+        }
+    }
+
+    private void RemoveVodKeyboardHook()
+    {
+        if (_keyboardHook != IntPtr.Zero)
+        {
+            try
+            {
+                UnhookWindowsHookEx(_keyboardHook);
+            }
+            catch
+            {
+            }
+            _keyboardHook = IntPtr.Zero;
+        }
+        _keyboardHookProc = null;
+    }
+
+    private IntPtr VodKeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && (wParam == (IntPtr)WmKeyDown || wParam == (IntPtr)WmSysKeyDown) &&
+            _ready && !_shutdown && !_request.IsLive && _fullScreen)
+        {
+            try
+            {
+                GetWindowThreadProcessId(GetForegroundWindow(), out var fgPid);
+                if (fgPid == (uint)Environment.ProcessId)
+                {
+                    // Ctrl / Alt / Win 组合键留给系统与其它功能
+                    if ((GetKeyState(VkControl) & 0x8000) == 0 &&
+                        (GetKeyState(VkMenu) & 0x8000) == 0 &&
+                        (GetKeyState(VkLWin) & 0x8000) == 0)
+                    {
+                        var info = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
+                        var key = (Windows.System.VirtualKey)info.vkCode;
+                        if (IsVodShortcut(key))
+                        {
+                            var shift = (GetKeyState(VkShift) & 0x8000) != 0;
+                            _ = DispatcherQueue.TryEnqueue(() => ApplyVodShortcut(key, shift));
+                            return (IntPtr)1;      // 吞掉，避免和 XAML 层 / 聚焦按钮重复响应
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+        return CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+    }
+
+    private async Task AdjustVolumeAsync(double delta)
+    {
+        if (!_ready)
+        {
+            return;
+        }
+        await SetVolumeAsync(_volume + delta);
+        App.MainWindow?.ShowStatus(_muted ? "已静音" : $"音量 {Math.Round(_volume):0}%");
+    }
+
+    private async Task ToggleMuteAsync()
+    {
+        if (!_ready)
+        {
+            return;
+        }
+        if (_muted || _volume <= 0)
+        {
+            await SetVolumeAsync(_lastVolume > 0 ? _lastVolume : 100);
+        }
+        else
+        {
+            _lastVolume = _volume;
+            await SetVolumeAsync(0);
+        }
+        App.MainWindow?.ShowStatus(_muted ? "已静音" : $"音量 {Math.Round(_volume):0}%");
+    }
+
+    private async Task SetVolumeAsync(double volume)
+    {
+        var target = Math.Clamp(Math.Round(volume), 0, 100);
+        _volume = target;
+        _muted = target <= 0;
+        if (target > 0)
+        {
+            _lastVolume = target;
+        }
+        UpdateVolumeUi();
+        if (!_real)
+        {
+            return;
+        }
+        try
+        {
+            await AppServices.Core.CallAsync("player.volume", new JsonObject { ["volume"] = target });
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("设置音量失败：" + ex.Message);
+        }
+    }
+
+    private void UpdateVolumeUi()
+    {
+        _suppressVolume = true;
+        try
+        {
+            if (Math.Abs(VolumeSlider.Value - _volume) > 0.01)
+            {
+                VolumeSlider.Value = _volume;
+            }
+        }
+        finally
+        {
+            _suppressVolume = false;
+        }
+        VolumeIcon.Glyph = _muted ? "\uE74F" : "\uE995";
+        VolumeIcon.Opacity = _muted ? 0.55 : 1;
+    }
+
+    /// <summary>状态回读：mpv 自己改过音量（如滚轮 / 按键绑定）后，滑块和图标跟上。</summary>
+    private void SyncVolumeFromState(double volume)
+    {
+        var v = Math.Clamp(Math.Round(volume), 0, 100);
+        if (Math.Abs(v - _volume) < 0.5)
+        {
+            return;
+        }
+        _volume = v;
+        _muted = v <= 0;
+        if (v > 0)
+        {
+            _lastVolume = v;
+        }
+        UpdateVolumeUi();
     }
 
     // ── 播放能力菜单──────────────────────────────────────────────
@@ -992,6 +1318,130 @@ public sealed partial class PlayerPage : Page
         {
             App.MainWindow?.ShowStatus("设置倍速失败：" + ex.Message);
         }
+    }
+
+    /// <summary>[ / ] 步进倍速：沿用倍速菜单的档位（0.5 → 3.0）。</summary>
+    private async Task StepSpeedAsync(int direction)
+    {
+        var steps = new[] { 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0 };
+        var idx = 0;
+        var best = double.MaxValue;
+        for (var i = 0; i < steps.Length; i++)
+        {
+            var d = Math.Abs(steps[i] - _speed);
+            if (d < best)
+            {
+                best = d;
+                idx = i;
+            }
+        }
+        idx = Math.Clamp(idx + Math.Sign(direction), 0, steps.Length - 1);
+        if (Math.Abs(steps[idx] - _speed) < 0.001)
+        {
+            App.MainWindow?.ShowStatus($"倍速 {_speed:0.##}×（已到{(direction > 0 ? "最高" : "最低")}档）");
+            return;
+        }
+        await SetSpeedAsync(steps[idx]);
+        App.MainWindow?.ShowStatus($"倍速 {_speed:0.##}×");
+    }
+
+    /// <summary>键盘快进/快退 / 数字键跳进度共用的跳转（同步滑块与时间标签）。</summary>
+    private async Task SeekToAsync(double target, string? status = null)
+    {
+        if (!_ready || _duration <= 0.5)
+        {
+            return;
+        }
+        target = Math.Clamp(target, 0, Math.Max(0, _duration - 0.2));
+        _position = target;
+        _suppressSeek = true;
+        try
+        {
+            SeekSlider.Value = Math.Clamp(target, 0, Math.Max(1, _duration));
+        }
+        finally
+        {
+            _suppressSeek = false;
+        }
+        CurTime.Text = FormatTime(target);
+        if (_real)
+        {
+            try
+            {
+                await AppServices.Core.CallAsync("player.seek", new JsonObject { ["seconds"] = target });
+            }
+            catch
+            {
+            }
+        }
+        if (status is not null)
+        {
+            App.MainWindow?.ShowStatus($"{status} → {FormatTime(target)}");
+        }
+    }
+
+    /// <summary>S 截图：mpv screenshot-to-file 到 图片\CatClawVideo\，文件名带片名 + 时间。</summary>
+    private async Task SaveScreenshotAsync()
+    {
+        if (!_real || !_coreReady)
+        {
+            App.MainWindow?.ShowStatus("还没开始播放，无法截图");
+            return;
+        }
+        if ((DateTime.Now - _lastScreenshotAt).TotalMilliseconds < 600)
+        {
+            return;
+        }
+        _lastScreenshotAt = DateTime.Now;
+        try
+        {
+            var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+            if (string.IsNullOrWhiteSpace(pictures))
+            {
+                pictures = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+            var dir = Path.Combine(pictures, "CatClawVideo");
+            Directory.CreateDirectory(dir);
+            // 片名 + 可选集名，去掉文件名非法字符
+            var title = SanitizeFilePart(_request.Film.Title);
+            if (_request.Episode > 0 && _request.Film.Episodes > 0)
+            {
+                title += $"_E{_request.Episode:00}";
+            }
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var path = Path.Combine(dir, $"{title}_{stamp}.png");
+            for (var n = 2; File.Exists(path); n++)
+            {
+                path = Path.Combine(dir, $"{title}_{stamp}_{n}.png");
+            }
+            await AppServices.Core.CallAsync("player.screenshot", new JsonObject { ["path"] = path });
+            App.MainWindow?.ShowStatus($"截图已保存：{path}");
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("截图失败：" + ex.Message);
+        }
+    }
+
+    private async void Screenshot_Click(object sender, RoutedEventArgs e) => await SaveScreenshotAsync();
+
+    private static string SanitizeFilePart(string? raw)
+    {
+        var s = (raw ?? "").Trim();
+        foreach (var c in Path.GetInvalidFileNameChars())
+        {
+            s = s.Replace(c, '_');
+        }
+        s = s.Replace(' ', '_');
+        if (s.Length == 0)
+        {
+            s = "screenshot";
+        }
+        if (s.Length > 48)
+        {
+            s = s[..48];
+        }
+        return s;
     }
 
     private void Aspect_Click(object sender, RoutedEventArgs e)
@@ -1428,7 +1878,9 @@ public sealed partial class PlayerPage : Page
         }
     }
 
-    private async void Danmaku_Click(object sender, RoutedEventArgs e)
+    private async void Danmaku_Click(object sender, RoutedEventArgs e) => await ToggleDanmakuAsync();
+
+    private async Task ToggleDanmakuAsync()
     {
         _danmakuOn = !_danmakuOn;
         AppPrefs.Current.DanmakuEnabled = _danmakuOn;
@@ -1983,6 +2435,9 @@ public sealed partial class PlayerPage : Page
             };
             BottomControls.Opacity = 1;
             host.Children.Add(BottomControls);
+            // 控制条在独立置顶窗里：点过控制条后键盘焦点会落在这个窗口，所以同样挂一套快捷键 + 滚轮音量
+            host.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
+            host.PointerWheelChanged += (_, pe) => HandleVolumeWheel(pe);
             _fullScreenControlsWindow = new Window { Content = host };
             RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
 
@@ -1996,6 +2451,8 @@ public sealed partial class PlayerPage : Page
             };
             VodTopBar.Opacity = 1;
             topHost.Children.Add(VodTopBar);
+            topHost.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
+            topHost.PointerWheelChanged += (_, pe) => HandleVolumeWheel(pe);
             _fullScreenTopWindow = new Window { Content = topHost };
             var topHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenTopWindow);
             RemoveWindowFrame(topHwnd);
@@ -2988,6 +3445,7 @@ public sealed partial class PlayerPage : Page
     {
         if (!_request.IsLive)
         {
+            HandleVodKeyDown(e);
             return;
         }
         if (LivePanelHost.Visibility == Visibility.Visible)
@@ -3055,6 +3513,175 @@ public sealed partial class PlayerPage : Page
                 e.Handled = true;
                 break;
         }
+    }
+
+    /// <summary>
+    /// 点播全屏的键盘映射（对齐 PotPlayer / mpv 常用键位）：
+    /// 空格 / K 播放暂停 · ←→ 快退 / 快进 5s（Shift 30s）· ↑↓ 音量 ±5 · M 静音 · S 截图 ·
+    /// N / PageDown 下一集 · D 弹幕 · [ ] 倍速 · 0–9 跳到百分比 · Esc 返回详情。
+    /// 焦点在按钮上时空格仍交给按钮；焦点在滑块上时方向键交给滑块。
+    /// </summary>
+    private void HandleVodKeyDown(KeyRoutedEventArgs e)
+    {
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Windows.System.VirtualKey.Escape)
+            {
+                CloseEpisodePicker();
+                e.Handled = true;
+            }
+            return; // 面板里的方向键 / 回车交给列表
+        }
+
+        // 事件来自别的窗口（全屏控制条是独立置顶窗）时，OriginalSource 更准；取不到再看主窗口焦点。
+        var src = e.OriginalSource ?? FocusManager.GetFocusedElement(XamlRoot);
+        var onButton = IsInsideButton(src);
+        var onSlider = IsInsideSlider(src);
+        if (onButton && e.Key == Windows.System.VirtualKey.Space)
+        {
+            return; // 空格交给聚焦的按钮（播放器里正常用鼠标操作按钮）
+        }
+        if (onSlider && e.Key is Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Right
+                or Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down)
+        {
+            return;        // 方向键交给已聚焦的滑块（进度条 / 音量条）
+        }
+
+        var shift = (GetKeyState(VkShift) & 0x8000) != 0;
+        if (ApplyVodShortcut(e.Key, shift))
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>点播快捷键判断（给低级键盘钩子用：先看是不是我们处理的键）。</summary>
+    private bool IsVodShortcut(Windows.System.VirtualKey key)
+    {
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
+            return key == Windows.System.VirtualKey.Escape;
+        }
+        switch (key)
+        {
+            case Windows.System.VirtualKey.Space:
+            case Windows.System.VirtualKey.K:
+            case Windows.System.VirtualKey.Left:
+            case Windows.System.VirtualKey.Right:
+            case Windows.System.VirtualKey.Up:
+            case Windows.System.VirtualKey.Down:
+            case Windows.System.VirtualKey.M:
+            case Windows.System.VirtualKey.S:
+            case Windows.System.VirtualKey.N:
+            case Windows.System.VirtualKey.PageDown:
+            case Windows.System.VirtualKey.D:
+            case Windows.System.VirtualKey.Escape:
+            case (Windows.System.VirtualKey)219: // [
+            case (Windows.System.VirtualKey)221: // ]
+                return true;
+            default:
+                var num = (int)key;
+                return num >= (int)Windows.System.VirtualKey.Number0 && num <= (int)Windows.System.VirtualKey.Number9;
+        }
+    }
+
+    /// <summary>执行点播快捷键；返回 true 表示已处理。</summary>
+    private bool ApplyVodShortcut(Windows.System.VirtualKey key, bool shift)
+    {
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
+            if (key == Windows.System.VirtualKey.Escape)
+            {
+                CloseEpisodePicker();
+                return true;
+            }
+            return false;
+        }
+        switch (key)
+        {
+            case Windows.System.VirtualKey.Space:
+            case Windows.System.VirtualKey.K:
+                _ = TogglePlayAsync();
+                return true;
+            case Windows.System.VirtualKey.Left:
+                _ = SeekToAsync(_position - (shift ? 30 : 5), shift ? "快退 30s" : "快退 5s");
+                return true;
+            case Windows.System.VirtualKey.Right:
+                _ = SeekToAsync(_position + (shift ? 30 : 5), shift ? "快进 30s" : "快进 5s");
+                return true;
+            case Windows.System.VirtualKey.Up:
+                _ = AdjustVolumeAsync(5);
+                return true;
+            case Windows.System.VirtualKey.Down:
+                _ = AdjustVolumeAsync(-5);
+                return true;
+            case Windows.System.VirtualKey.M:
+                _ = ToggleMuteAsync();
+                return true;
+            case Windows.System.VirtualKey.S:
+                _ = SaveScreenshotAsync();
+                return true;
+            case Windows.System.VirtualKey.N:
+            case Windows.System.VirtualKey.PageDown:
+                if (HasNextEpisode())
+                {
+                    _autoNextPending = false;
+                    _ = GoToNextEpisodeAsync();
+                }
+                else
+                {
+                    App.MainWindow?.ShowStatus("已是最后一集");
+                }
+                return true;
+            case Windows.System.VirtualKey.D:
+                _ = ToggleDanmakuAsync();
+                return true;
+            case (Windows.System.VirtualKey)219: // [
+                _ = StepSpeedAsync(-1);
+                return true;
+            case (Windows.System.VirtualKey)221: // ]
+                _ = StepSpeedAsync(1);
+                return true;
+            case Windows.System.VirtualKey.Escape:
+                Back_Click(this, new RoutedEventArgs());
+                return true;
+            default:
+                var num = (int)key;
+                if (num >= (int)Windows.System.VirtualKey.Number0 && num <= (int)Windows.System.VirtualKey.Number9)
+                {
+                    var frac = (num - (int)Windows.System.VirtualKey.Number0) / 10.0;
+                    _ = SeekToAsync(_duration * frac, $"跳到 {frac * 100:0}%");
+                    return true;
+                }
+                return false;
+        }
+    }
+
+    private static bool IsInsideButton(object? source)
+    {
+        var d = source as DependencyObject;
+        while (d is not null)
+        {
+            if (d is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)
+            {
+                return true;
+            }
+            d = VisualTreeHelper.GetParent(d);
+        }
+        return false;
+    }
+
+    private static bool IsInsideSlider(object? source)
+    {
+        var d = source as DependencyObject;
+        while (d is not null)
+        {
+            if (d is Slider)
+            {
+                return true;
+            }
+            d = VisualTreeHelper.GetParent(d);
+        }
+        return false;
     }
 
     private async void TestSignal_Click(object sender, RoutedEventArgs e)
@@ -3382,6 +4009,8 @@ public sealed partial class PlayerPage : Page
             return;
         }
         _shutdown = true;
+        RemoveVodWheelHook();
+        RemoveVodKeyboardHook();
         try
         {
             CloseEpisodePicker();

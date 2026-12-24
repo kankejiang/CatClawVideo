@@ -605,7 +605,7 @@
                             <TextBlock Text="NOT YET / 尚未实现" Style="{StaticResource EyebrowText}" />
                             <TextBlock Text="明确列出，免得找半天" Style="{StaticResource BodyMutedText}"
                                        FontSize="11.5" Margin="0,6,0,10" />
-                            <TextBlock Text="· DLNA 投屏&#x0a;· 手机遥控 / 远程推送&#x0a;· 豆瓣热播&#x0a;· Python 源执行"
+                            <TextBlock Text="· DLNA 投屏&#x0a;· 手机遥控 / 远程推送&#x0a;· Python 源执行"
                                        Style="{StaticResource BodyMutedText}" FontSize="12" LineHeight="22" />
                             <TextBlock Text="这些依赖额外运行时或协议，排在下一期。"
                                        Style="{StaticResource MonoFaintText}" Margin="0,10,0,0"
@@ -617,23 +617,88 @@
                             BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
                         <StackPanel>
                             <TextBlock Text="KEYS / 快捷键" Style="{StaticResource EyebrowText}" />
-                            <Border Margin="0,12,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+                            <TextBlock Text="点播全屏（对齐 PotPlayer 习惯）· 直播另有换台键" Style="{StaticResource BodyMutedText}"
+                                       FontSize="11.5" Margin="0,6,0,0" />
+                            <Border Margin="0,8,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
                                 <StackPanel>
-                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                         <Grid>
                                             <TextBlock Text="播放 / 暂停" Style="{StaticResource BodyMutedText}" FontSize="12" />
-                                            <TextBlock Text="点击画面" HorizontalAlignment="Right"
+                                            <TextBlock Text="Space / K" HorizontalAlignment="Right"
                                                        Style="{StaticResource MonoFaintText}" />
                                         </Grid>
                                     </Border>
-                                    <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                         <Grid>
-                                            <TextBlock Text="退出全屏" Style="{StaticResource BodyMutedText}" FontSize="12" />
-                                            <TextBlock Text="Esc / 按钮" HorizontalAlignment="Right"
+                                            <TextBlock Text="快退 / 快进" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="← → 5 秒 · Shift 30 秒" HorizontalAlignment="Right"
                                                        Style="{StaticResource MonoFaintText}" />
                                         </Grid>
                                     </Border>
-                                    <Border Padding="0,10">
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="音量" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="↑ ↓ / 滚轮 ±5%" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="静音" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="M" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="截图" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="S" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="弹幕开关" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="D" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="倍速" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="[ / ]" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="下一集" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="N / PageDown" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="跳进度" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="0–9 → 0%–90%" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="退出全屏 / 返回详情" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="Esc" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <TextBlock Text="直播" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="↑↓ 换台 · ←→ 换线 · E 节目单 · F 收藏" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9">
                                         <Grid>
                                             <TextBlock Text="字幕延迟" Style="{StaticResource BodyMutedText}" FontSize="12" />
                                             <TextBlock Text="字幕菜单 ±0.1s" HorizontalAlignment="Right"
