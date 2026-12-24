@@ -9,7 +9,7 @@
 
 ### Windows
 - **修复切回首页重复加载、等待计时重置**：首页启用导航缓存，加载中切到其它页再回来会接着显示同一进度，不再重新发起加载；加载失败后返回也保留原错误态（要重试请点「重新加载」）。在片源管理里成功换源后返回仍会立即显示新片库，并让旧源还在跑的加载结果作废。
-- **删掉内置的假海报**：片源没给封面 / 封面下载失败时，以前会把 `Assets/poster-*.jpg`（night / spring / orbit / letter / deep / market / field 7 张插画）+ `hero-night.jpg` 轮流贴给不同影片，让人误以为那是影片海报。现在这 8 张图已删除，`RealCatalogService` / `CrossSourceAliasStore` 不再引用；缺海报的影片直接不显示图，首页主视觉、片库卡片、搜索结果与详情相关推荐显示中性的胶片图标占位（有真海报时照常显示真海报）。
+- **删掉内置的假海报，改用一张中性的「暂无海报」空海报**：片源没给封面 / 封面下载失败时，以前会把 `Assets/poster-*.jpg`（night / spring / orbit / letter / deep / market / field 7 张插画）+ `hero-night.jpg` 轮流贴给不同影片，让人误以为那是影片海报。现在这 8 张假海报已删除，统一只留一张深色底 + 胶片图标 + 「暂无海报」的占位海报 `poster-empty.jpg`（配一张宽幅空背景 `backdrop-empty.jpg`）：首页主视觉/片库卡片/搜索结果/详情页都是完整好看的海报位，但不再冒充某部片；有真海报时照常显示真海报。`RealCatalogService` / `CrossSourceAliasStore` 不再引用旧图。
 
 ## 0.5.2 — 2026-12-23
 

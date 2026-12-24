@@ -446,12 +446,7 @@
                                                 Click="Related_Click">
                                             <StackPanel Spacing="9">
                                                 <Border Height="250" CornerRadius="2" Background="{StaticResource Surface2Brush}">
-                                                    <Grid>
-                                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B2;" FontSize="34"
-                                                                  Foreground="{StaticResource FaintBrush}" Opacity="0.4"
-                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                        <Image Source="{Binding Cover}" Stretch="UniformToFill" />
-                                                    </Grid>
+                                                    <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                                                 </Border>
                                                 <TextBlock Text="{Binding Title}" Style="{StaticResource SerifSmallTitle}" FontSize="16" />
                                                 <TextBlock Text="{Binding Meta}" Style="{StaticResource MonoFaintText}" FontSize="9"

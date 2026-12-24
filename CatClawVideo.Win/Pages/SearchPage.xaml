@@ -55,12 +55,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Border Width="58" Height="82" CornerRadius="8" Background="{StaticResource AndroidSurfaceElevatedBrush}">
-                        <Grid>
-                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B2;" FontSize="20"
-                                      Foreground="{StaticResource AndroidTextTertiaryBrush}" Opacity="0.6"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Image Source="{Binding Cover}" Stretch="UniformToFill" />
-                        </Grid>
+                        <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="14.5" FontWeight="SemiBold"
@@ -95,12 +90,7 @@
                     VerticalAlignment="Top">
                 <StackPanel>
                     <Border Width="86" Height="120" CornerRadius="8" Background="{StaticResource AndroidSurfaceElevatedBrush}">
-                        <Grid>
-                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8B2;" FontSize="30"
-                                      Foreground="{StaticResource AndroidTextTertiaryBrush}" Opacity="0.6"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Image Source="{Binding Cover}" Stretch="UniformToFill" />
-                        </Grid>
+                        <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                     </Border>
                     <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold"
                                Foreground="{StaticResource AndroidTextPrimaryBrush}" Margin="0,6,0,0"

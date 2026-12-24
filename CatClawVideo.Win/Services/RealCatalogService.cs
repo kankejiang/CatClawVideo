@@ -698,8 +698,8 @@ public static class RealCatalogService
             Writer = "CatClaw",
             Cast = "测试卡",
             Note = "HLS · 公开测试流",
-            PosterFile = "",
-            BackdropFile = "",
+            PosterFile = ImageAssets.EmptyPoster,
+            BackdropFile = ImageAssets.EmptyBackdrop,
             SourceName = "放映机自检",
             PlayLines = new List<PlayLineDto>
             {
@@ -776,10 +776,10 @@ public static class RealCatalogService
             Tag = GetString(item, "vod_tag"),
             Score = double.TryParse(GetString(item, "vod_score"), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var parsedScore) ? parsedScore : 0,
-            // 2026-12-24：真实条目缺海报时不再轮播内置的 poster-*.jpg（那批假海报会把不同片子贴成同一张图）。
-            // 缺海报 → PosterSource 返回 null → 页面显示中性胶片占位；只有「动作卡」（如登录/设置）才用齿轮图。
-            PosterFile = action.Length > 0 ? "poster-settings.jpg" : "",
-            BackdropFile = action.Length > 0 ? "poster-settings.jpg" : "",
+            // 2026-12-24：真实条目缺海报时不再轮播内置的 poster-*.jpg（那批假海报会把不同片子贴成同一张图），
+            // 统一回落到一张中性空海报（深色底 + 胶片图标 + 暂无海报）；只有「动作卡」（如登录/设置）才用齿轮图。
+            PosterFile = action.Length > 0 ? "poster-settings.jpg" : ImageAssets.EmptyPoster,
+            BackdropFile = action.Length > 0 ? "poster-settings.jpg" : ImageAssets.EmptyBackdrop,
             SourceName = site.CleanName,
             RealSiteKey = site.Key,
             RealItemId = id,

@@ -4,12 +4,18 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace CatClawVideo.Win.Services;
 
 /// <summary>
-/// 本地静态图资源。只给 UI 自身用（动作卡的齿轮图等）。
-/// 2026-12-24：不再拿内置插画（poster-*.jpg / hero-night.jpg）顶替缺海报的影片 ——
-/// 真实条目没有海报就返回 null，由页面显示中性占位（胶片图标），不会再把同一批假海报轮着贴给不同片子。
+/// 本地静态图资源。2026-12-24：不再拿内置插画（poster-*.jpg / hero-night.jpg）顶替缺海报的影片 ——
+/// 那些图是「假海报」（同一批插画轮着贴给不同片子）。现在统一改用一张中性的空海报
+/// <c>poster-empty.jpg</c>（深色底 + 胶片图标 + 暂无海报）和 <c>backdrop-empty.jpg</c>（宽幅空背景）：
+/// 新接的源没给封面 / 封面下载失败时，卡片与详情页仍是完整好看的海报位，但不会再冒充某部片子的海报。
 /// </summary>
 public static class ImageAssets
 {
+    /// <summary>缺海报时统一回落到这张中性空海报（而不是不显示图，或轮播内置假海报）。</summary>
+    public const string EmptyPoster = "poster-empty.jpg";
+    /// <summary>缺海报时的宽幅空背景（首页主视觉氛围底 / 详情页背景 / 播放页背景）。</summary>
+    public const string EmptyBackdrop = "backdrop-empty.jpg";
+
     public static ImageSource Poster(string file, int width = 420) => Image("Assets", file, width);
 
     public static ImageSource WideImage(string file, int width = 1600) => Image("Assets", file, width);
@@ -69,10 +75,11 @@ public sealed class Film
     public string? PlayNote { get; set; }
     public bool IsReal => !string.IsNullOrEmpty(RealItemId);
 
-    public ImageSource? PosterSource => ImageFor(PosterPath, PosterFile, 420);
-    public ImageSource? BackdropSource => ImageFor(BackdropPath ?? PosterPath, BackdropFile, 1600);
+    public ImageSource? PosterSource => ImageFor(PosterPath, PosterFile, 420, ImageAssets.EmptyPoster);
+    public ImageSource? BackdropSource => ImageFor(BackdropPath ?? PosterPath, BackdropFile, 1600, ImageAssets.EmptyBackdrop);
 
-    private static ImageSource? ImageFor(string? absolutePath, string fallbackFile, int width)
+    private static ImageSource? ImageFor(string? absolutePath, string fallbackFile, int width,
+        string defaultFallback)
     {
         if (!string.IsNullOrWhiteSpace(absolutePath) && File.Exists(absolutePath))
         {
@@ -82,11 +89,8 @@ public sealed class Film
                 UriSource = new Uri(absolutePath, UriKind.Absolute),
             };
         }
-        if (string.IsNullOrWhiteSpace(fallbackFile))
-        {
-            return null;                    // 没真海报 → 页面显示中性占位，不再用内置插画顶替
-        }
-        return ImageAssets.Poster(fallbackFile, width);
+        var file = string.IsNullOrWhiteSpace(fallbackFile) ? defaultFallback : fallbackFile;
+        return ImageAssets.Poster(file, width);
     }
 
     public string Meta => $"{Year} · {Genres} · {(Episodes > 0 ? $"全 {Episodes} 集" : Duration)}";

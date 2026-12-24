@@ -1486,7 +1486,8 @@ public sealed partial class HomePage : Page
         _heroFilm = film;
         // 背景只做氛围（压暗），主角是比例正确的竖版海报 —— 订阅源多半只有竖版图，
         // 直接铺满横条会被放大到模糊。
-        HeroImage.Source = film.PosterSource;
+        // 缺海报时背景用宽幅空背景（backdrop-empty），别把竖版空海报上的文字放大铺满主视觉。
+        HeroImage.Source = film.BackdropSource ?? film.PosterSource;
         HeroPoster.Source = film.PosterSource;
         HeroTitle.Text = film.Title;
         HeroEn.Text = string.IsNullOrWhiteSpace(film.En) ? film.KindEn.ToUpperInvariant() : film.En.ToUpperInvariant();
