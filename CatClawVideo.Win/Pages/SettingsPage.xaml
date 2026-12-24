@@ -698,10 +698,17 @@
                                                        Style="{StaticResource MonoFaintText}" />
                                         </Grid>
                                     </Border>
-                                    <Border Padding="0,9">
+                                    <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                         <Grid>
                                             <TextBlock Text="字幕延迟" Style="{StaticResource BodyMutedText}" FontSize="12" />
                                             <TextBlock Text="字幕菜单 ±0.1s" HorizontalAlignment="Right"
+                                                       Style="{StaticResource MonoFaintText}" />
+                                        </Grid>
+                                    </Border>
+                                    <Border Padding="0,9">
+                                        <Grid>
+                                            <TextBlock Text="拖入窗口 / 双击画面" Style="{StaticResource BodyMutedText}" FontSize="12" />
+                                            <TextBlock Text="播放视频 / URL · 进出全屏" HorizontalAlignment="Right"
                                                        Style="{StaticResource MonoFaintText}" />
                                         </Grid>
                                     </Border>

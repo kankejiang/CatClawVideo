@@ -3,7 +3,9 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="猫爪影视">
-    <Grid x:Name="RootGrid" Background="{StaticResource BgBrush}">
+    <Grid x:Name="RootGrid" Background="{StaticResource BgBrush}"
+          AllowDrop="True" DragEnter="Root_DragEnter" DragOver="Root_DragOver"
+          DragLeave="Root_DragLeave" Drop="Root_Drop">
         <Grid.RowDefinitions>
             <RowDefinition x:Name="TitleBarRow" Height="38" />
             <RowDefinition Height="*" />
@@ -126,5 +128,17 @@
                 <Frame x:Name="ContentFrame" Navigated="ContentFrame_Navigated" />
             </Grid>
         </Grid>
+
+        <!-- 拖入文件 / URL：窗口任意位置松手即可播放 -->
+        <Border x:Name="DropHint" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
+                Background="#D90C0A08" BorderBrush="{StaticResource AccentBrush}" BorderThickness="2"
+                CornerRadius="16" Margin="22">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
+                <TextBlock Text="松手播放" FontFamily="{StaticResource SerifFont}" FontSize="34"
+                           Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                <TextBlock Text="本地视频文件 / http(s) 媒体直链" FontSize="13"
+                           Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

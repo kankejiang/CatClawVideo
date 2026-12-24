@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Navigation;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 
 namespace CatClawVideo.Win.Pages;
@@ -32,12 +33,15 @@ public sealed partial class DetailPage
     private bool _previewSuppressSeek;
     private bool _previewHandedOff;
     private int _previewGeneration;
+    private DoubleClickHook? _previewDoubleClick;
     private DateTime _previewLastHistory = DateTime.MinValue;
     private double _previewPosition;
     private double _previewDuration;
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _previewDoubleClick?.Dispose();
+        _previewDoubleClick = null;
         _crossLeaving = true;
         CancelCrossSourceSearch(closeOverlay: true);
         var handoff = _previewHandedOff;
@@ -45,6 +49,46 @@ public sealed partial class DetailPage
         // 交接给全屏时不能 player.destroy：PlayerPage 会 player.create 接管并销毁旧例，避免双杀/黑屏。
         StopPreview(resetUi: false, handoff: handoff);
         base.OnNavigatedFrom(e);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PreviewWinRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out PreviewWinRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    private void EnsurePreviewDoubleClickHook()
+    {
+        if (_previewDoubleClick is not null)
+        {
+            return;
+        }
+        // 双击小窗画面 → 全屏播放（等价右下角全屏按钮）。mpv 子窗盖住画面，XAML 收不到 DoubleTapped。
+        _previewDoubleClick = new DoubleClickHook(IsPreviewPicturePoint, DispatcherQueue,
+            () => PreviewFullButton_Click(this, new RoutedEventArgs()));
+    }
+
+    private bool IsPreviewPicturePoint(int screenX, int screenY)
+    {
+        if (!_previewActive || !_previewCoreReady || _previewMpv is null)
+        {
+            return false;
+        }
+        var hwnd = _previewMpv.Hwnd;
+        if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, out var rect))
+        {
+            return false;
+        }
+        return screenX >= rect.Left && screenX < rect.Right && screenY >= rect.Top && screenY < rect.Bottom;
     }
 
     private void ResetPreviewOnNavigate()

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 
 namespace CatClawVideo.Win;
@@ -336,5 +337,93 @@ public sealed partial class MainWindow : Window
             "library" => "我的 / LIBRARY",
             _ => "首页 / HOME",
         };
+    }
+
+    // ── 拖入文件 / URL 直接播放 ────────────────────────────────────
+
+    private void Root_DragEnter(object sender, DragEventArgs e) => UpdateDropUi(e);
+
+    private void Root_DragOver(object sender, DragEventArgs e) => UpdateDropUi(e);
+
+    private void Root_DragLeave(object sender, DragEventArgs e) => ShowDropHint(false);
+
+    private void UpdateDropUi(DragEventArgs e)
+    {
+        var accept = CanAcceptDrop(e.DataView);
+        e.AcceptedOperation = accept ? DataPackageOperation.Copy : DataPackageOperation.None;
+        if (accept && e.DragUIOverride is not null)
+        {
+            e.DragUIOverride.Caption = "松手播放";
+            e.DragUIOverride.IsCaptionVisible = true;
+            e.DragUIOverride.IsGlyphVisible = true;
+        }
+        ShowDropHint(accept);
+    }
+
+    private static bool CanAcceptDrop(DataPackageView data)
+    {
+        try
+        {
+            return data.Contains(StandardDataFormats.StorageItems) ||
+                   data.Contains(StandardDataFormats.WebLink) ||
+                   data.Contains(StandardDataFormats.Text);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ShowDropHint(bool show) =>
+        DropHint.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+
+    private async void Root_Drop(object sender, DragEventArgs e)
+    {
+        ShowDropHint(false);
+        var data = e.DataView;
+        try
+        {
+            // 1) 本地文件（资源管理器 / 桌面拖入）
+            if (data.Contains(StandardDataFormats.StorageItems))
+            {
+                var items = await data.GetStorageItemsAsync();
+                foreach (var item in items)
+                {
+                    if (item is Windows.Storage.StorageFile file && !string.IsNullOrWhiteSpace(file.Path))
+                    {
+                        DirectPlayback.PlayFile(file.Path);
+                        return;
+                    }
+                }
+                ShowStatus("拖入的内容里没有可播放的视频文件");
+                return;
+            }
+            // 2) 浏览器里拖来的链接
+            if (data.Contains(StandardDataFormats.WebLink))
+            {
+                var link = await data.GetWebLinkAsync();
+                if (link is not null && DirectPlayback.PlayUrl(link.AbsoluteUri))
+                {
+                    return;
+                }
+            }
+            // 3) 纯文本 URL（地址栏 / 文档里拖来的一条链接）
+            if (data.Contains(StandardDataFormats.Text))
+            {
+                var text = (await data.GetTextAsync() ?? "").Trim();
+                foreach (var line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (DirectPlayback.PlayUrl(line.Trim()))
+                    {
+                        return;
+                    }
+                }
+            }
+            ShowStatus("拖入的内容无法播放：请拖本地视频文件或 http(s) 媒体直链");
+        }
+        catch (Exception ex)
+        {
+            ShowStatus("拖入播放失败：" + ex.Message);
+        }
     }
 }

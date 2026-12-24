@@ -63,6 +63,7 @@ public sealed partial class DetailPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        EnsurePreviewDoubleClickHook();
         var handoff = AppServices.PendingDetailPreview;
         AppServices.PendingDetailPreview = null;
         ResetPreviewOnNavigate();

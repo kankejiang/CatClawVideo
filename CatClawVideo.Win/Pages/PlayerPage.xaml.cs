@@ -54,6 +54,12 @@ public sealed partial class PlayerPage : Page
     [DllImport("user32.dll")]
     private static extern short GetKeyState(int nVirtKey);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point32 point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
     private const int VkShift = 0x10;
 
     // ── 全屏滚轮调音量：播放时视频被 mpv 子窗 / 独立控制条窗盖住，XAML 的 PointerWheelChanged 收不到，
@@ -120,6 +126,7 @@ public sealed partial class PlayerPage : Page
 
     private LowLevelKeyboardProc? _keyboardHookProc;
     private IntPtr _keyboardHook;
+    private DoubleClickHook? _vodDoubleClick;
 
     private PlayerRequest _request = new();
     private DispatcherTimer? _timer;
@@ -238,6 +245,9 @@ public sealed partial class PlayerPage : Page
         {
             InstallVodWheelHook();
             InstallVodKeyboardHook();
+            // 双击画面退出全屏（回详情小窗）—— mpv 子窗盖住了画面，XAML 的 DoubleTapped 收不到
+            _vodDoubleClick = new DoubleClickHook(IsVodPicturePoint, DispatcherQueue,
+                () => Back_Click(this, new RoutedEventArgs()));
             // 点播播放页只有系统全屏一种形态（没有带标题栏的窗口态）：
             // 详情页小窗的全屏 / 本地文件直达满屏（首页「播放正片」/「继续播放」先进详情页自动起播小窗，再从小窗全屏）。
             // 必须等本帧 Loaded 返回后再切 presenter：在导航/Loaded 里同步 SetPresenter 会重入挂死 UI 线程（已实测）。
@@ -1121,6 +1131,25 @@ public sealed partial class PlayerPage : Page
             }
         }
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    /// <summary>双击退出全屏的命中判断：点在主窗口（画面）上才算，点顶/底控制条（独立窗口）不算。</summary>
+    private bool IsVodPicturePoint(int screenX, int screenY)
+    {
+        if (!_fullScreen || !_ready || App.MainWindow is null)
+        {
+            return false;
+        }
+        if (EpisodePickerHost is not null && EpisodePickerHost.Visibility == Visibility.Visible)
+        {
+            return false;
+        }
+        var hit = WindowFromPoint(new Point32 { X = screenX, Y = screenY });
+        if (hit == IntPtr.Zero)
+        {
+            return false;
+        }
+        return GetAncestor(hit, 2) == WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
     }
 
     private void InstallVodKeyboardHook()
@@ -4009,6 +4038,8 @@ public sealed partial class PlayerPage : Page
             return;
         }
         _shutdown = true;
+        _vodDoubleClick?.Dispose();
+        _vodDoubleClick = null;
         RemoveVodWheelHook();
         RemoveVodKeyboardHook();
         try
