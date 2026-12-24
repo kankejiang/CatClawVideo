@@ -20,6 +20,7 @@ public static class CatalogStore
     private static string _activeCategoryId = "";
     private static string _siteKey = "";
     private static string _siteName = "";
+    private static int _version;
 
     public static IReadOnlyList<Film> Films
     {
@@ -72,6 +73,21 @@ public static class CatalogStore
             lock (Gate)
             {
                 return _siteName;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 片库替换代次。首页加载在开始时记下它，完成时若发现已被其它页面换源（Replace），
+    /// 就丢弃这次旧结果，避免把刚换好的片库又覆盖回旧源。
+    /// </summary>
+    public static int Version
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _version;
             }
         }
     }
@@ -137,6 +153,7 @@ public static class CatalogStore
         var list = films.Where(x => !string.IsNullOrWhiteSpace(x.Id)).ToList();
         lock (Gate)
         {
+            _version++;
             _films = list;
             _categories = categories ?? Array.Empty<CategoryDto>();
             _activeCategoryId = activeCategoryId;

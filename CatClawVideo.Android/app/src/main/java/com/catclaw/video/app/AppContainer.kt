@@ -21,6 +21,8 @@ import com.catclaw.video.data.model.VodSite
 import com.catclaw.video.data.provider.MacCmsProvider
 import com.catclaw.video.data.provider.SpiderJarRuntime
 import com.catclaw.video.data.provider.VodRepository
+import com.catclaw.video.data.subscription.LocalImportedSubscription
+import com.catclaw.video.data.subscription.LocalSubscriptionStore
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
@@ -736,21 +738,29 @@ class AppContainer(context: Context) {
     ): Result<List<VodSite>> {
         if (depth > 3) return Result.failure(IllegalStateException("多仓嵌套超过 3 层"))
 
-        val decoded = if (com.catclaw.video.data.provider.NodeCatRuntime.isConfigUrl(url)) {
-            try {
-                com.catclaw.video.data.provider.NodeCatRuntime.loadConfigJson(appContext, url)
-            } catch (t: Throwable) {
-                return Result.failure(IllegalStateException("猫源导入失败：${t.message}", t))
+        val local = SubscriptionDecoder.isLocalUrl(url)
+        val decoded = when {
+            // 本地导入的订阅（file://…）：读应用私有目录里的副本，不发网络请求
+            local -> when (val r = SubscriptionDecoder.fetchLocal(url)) {
+                is SubscriptionDecoder.Result.Ok -> r.text
+                is SubscriptionDecoder.Result.Fail -> return Result.failure(IllegalStateException(r.message))
             }
-        } else {
-            when (val r = SubscriptionDecoder.fetch(url)) {
+            com.catclaw.video.data.provider.NodeCatRuntime.isConfigUrl(url) -> {
+                try {
+                    com.catclaw.video.data.provider.NodeCatRuntime.loadConfigJson(appContext, url)
+                } catch (t: Throwable) {
+                    return Result.failure(IllegalStateException("猫源导入失败：${t.message}", t))
+                }
+            }
+            else -> when (val r = SubscriptionDecoder.fetch(url)) {
                 is SubscriptionDecoder.Result.Ok -> r.text
                 is SubscriptionDecoder.Result.Fail -> return Result.failure(IllegalStateException(r.message))
             }
         }
 
-        val baseUrl = url.substringBeforeLast('/', "").let { if (it.isEmpty()) url else "$it/" }
-        val host = runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
+        // 本地文件没有「订阅目录」和 host：baseUrl 留空（相对路径不解析），host 用「本地订阅」
+        val baseUrl = if (local) "" else url.substringBeforeLast('/', "").let { if (it.isEmpty()) url else "$it/" }
+        val host = if (local) "本地订阅" else runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
 
         return when (val parsed = TvBoxConfigParser.parse(decoded, host, baseUrl, depth, lineIndex)) {
             is TvBoxConfigParser.LoadResult.Sites -> {
@@ -782,12 +792,91 @@ class AppContainer(context: Context) {
         }
     }
 
-    /** 探测是不是多仓（用于 UI 先让用户选线）。 */
+    /**
+     * 导入本地订阅文件（系统文件选择器返回的 `content://` / `file://` 地址）：
+     * 读字节 → 按订阅规则解码并校验能解析出站点或多仓线路 → 复制到应用私有目录，
+     * 返回可长期保存的 `file://` 订阅地址与建议名称。后续加载走与网络订阅相同的 [loadSubscription]。
+     */
+    suspend fun importLocalSubscription(uri: android.net.Uri): Result<LocalImportedSubscription> =
+        withContext(Dispatchers.IO) {
+            try {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > LocalSubscriptionStore.MAX_BYTES) {
+                            return@withContext Result.failure(
+                                IllegalStateException(
+                                    "文件过大（超过 ${LocalSubscriptionStore.MAX_BYTES / 1024 / 1024} MB），不像是订阅配置文件"
+                                )
+                            )
+                        }
+                    }
+                    out.toByteArray()
+                } ?: return@withContext Result.failure(IllegalStateException("无法读取所选文件"))
+                if (bytes.isEmpty()) {
+                    return@withContext Result.failure(IllegalStateException("所选文件是空的"))
+                }
+
+                val displayName = LocalSubscriptionStore.displayName(queryFileDisplayName(uri))
+                val decoded = when (val r = SubscriptionDecoder.decodeLocalBytes(bytes)) {
+                    is SubscriptionDecoder.Result.Ok -> r.text
+                    is SubscriptionDecoder.Result.Fail -> return@withContext Result.failure(IllegalStateException(r.message))
+                }
+                // 只有能解析出站点或多仓线路的文件才算订阅配置，避免把普通文件存进「已保存的订阅」
+                val parsed = TvBoxConfigParser.parse(decoded, displayName, "", 0, 0)
+                if (parsed is TvBoxConfigParser.LoadResult.Fail) {
+                    return@withContext Result.failure(
+                        IllegalStateException("文件不是可用的 TVBox 订阅配置：${parsed.message}")
+                    )
+                }
+                val file = LocalSubscriptionStore.save(appContext.filesDir, bytes)
+                Result.success(
+                    LocalImportedSubscription(
+                        url = LocalSubscriptionStore.toUrl(file),
+                        displayName = displayName,
+                    )
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(IllegalStateException("读取本地文件失败：${t.message ?: t.javaClass.simpleName}"))
+            }
+        }
+
+    /** 文件选择器给的 uri 一般没有可读路径，显示名要从 OpenableColumns.DISPLAY_NAME 查。 */
+    private fun queryFileDisplayName(uri: android.net.Uri): String? {
+        val fromResolver = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        return fromResolver?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    /** 探测是不是多仓（用于 UI 先让用户选线）。本地订阅直接读私有目录里的副本。 */
     suspend fun probeLines(url: String): List<TvBoxConfigParser.SubscriptionLine> =
         withContext(Dispatchers.IO) {
             val clean = SubscriptionRef.parse(url).url
-            when (val r = SubscriptionDecoder.fetch(clean)) {
-                is SubscriptionDecoder.Result.Ok -> TvBoxConfigParser.probeLines(r.text)
+            val result = if (SubscriptionDecoder.isLocalUrl(clean)) {
+                SubscriptionDecoder.fetchLocal(clean)
+            } else {
+                SubscriptionDecoder.fetch(clean)
+            }
+            when (result) {
+                is SubscriptionDecoder.Result.Ok -> TvBoxConfigParser.probeLines(result.text)
                 else -> emptyList()
             }
         }
@@ -815,6 +904,16 @@ class AppContainer(context: Context) {
         withContext(Dispatchers.IO) { runCatching { db.removeSubscription(url) } }
         refreshSavedSubscriptions()
         if (_activeSubscriptionUrl.value == url) _activeSubscriptionUrl.value = null
+        // 本地导入的副本：没有任何已保存订阅再引用同一个文件时删掉，避免残留（原文件不受影响）
+        if (LocalSubscriptionStore.isLocalUrl(url)) {
+            val path = LocalSubscriptionStore.localPath(url)
+            val stillReferenced = _savedSubscriptions.value.any {
+                LocalSubscriptionStore.localPath(it.url) == path
+            }
+            if (!stillReferenced) {
+                withContext(Dispatchers.IO) { LocalSubscriptionStore.deleteOwnedCopy(appContext.filesDir, url) }
+            }
+        }
     }
 
     // ── 站点与分类 ──────────────────────────────────────────────

@@ -109,7 +109,7 @@ object ThirdPartyNotices {
             version = "24.20.0",
             license = "MIT",
             url = "https://github.com/FongMi/nodejs-mobile",
-            usage = "猫源 Node.js 爬虫运行时（arm64-v8a）",
+            usage = "猫源 Node.js 爬虫运行时（arm64-v8a / armeabi-v7a）",
         ),
     )
 

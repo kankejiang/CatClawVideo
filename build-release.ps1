@@ -1,8 +1,8 @@
-﻿# 猫爪影视 Android 构建脚本（Kotlin / Gradle）
+# 猫爪影视 Android 构建脚本（Kotlin / Gradle）
 # Windows 端已迁移到 WinUI 3 + Rust；Android 端保持独立原生工程 CatClawVideo.Android。
 # 用法:
 #   .\build-release.ps1              # Debug APK
-#   .\build-release.ps1 -Release     # Release APK
+#   .\build-release.ps1 -Release     # Release APK（arm64-v8a / armeabi-v7a 各一个）
 param(
     [switch]$Release
 )

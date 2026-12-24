@@ -24,6 +24,21 @@ class AppUpdaterTest {
         }
     """.trimIndent()
 
+    private val sha32 = "a".repeat(64)
+
+    private val splitReleaseJson = """
+        {
+          "tag_name": "v0.5.3",
+          "html_url": "https://github.com/kankejiang/CatClawVideo/releases/tag/v0.5.3",
+          "body": "## Android 更新\n- 按架构分开打包",
+          "assets": [
+            {"name": "CatClawVideo-Android-v0.5.3-armeabi-v7a-release.apk", "size": 41000000, "browser_download_url": "https://example.test/v0.5.3/CatClawVideo-Android-v0.5.3-armeabi-v7a-release.apk", "digest": "sha256:$sha32"},
+            {"name": "catclaw.video-0.5.3-Setup.exe", "size": 400000000, "browser_download_url": "https://example.test/v0.5.3/catclaw.video-0.5.3-Setup.exe", "digest": "sha256:$sha"},
+            {"name": "CatClawVideo-Android-v0.5.3-arm64-v8a-release.apk", "size": 52000000, "browser_download_url": "https://example.test/v0.5.3/CatClawVideo-Android-v0.5.3-arm64-v8a-release.apk", "digest": "sha256:${sha.lowercase()}"}
+          ]
+        }
+    """.trimIndent()
+
     @Test
     fun versionComparisonHandlesTagsAndDebugSuffix() {
         assertTrue(AppUpdater.compareVersions("v0.4.7", "0.4.6") > 0)
@@ -65,6 +80,43 @@ class AppUpdaterTest {
         assertFalse(info2.hasApk)
         assertNull(info2.apkUrl)
         assertNull(info2.sha256)
+    }
+
+    @Test
+    fun parseSplitReleasePicksArtifactForDeviceAbi() {
+        // 两个分架构 APK 同时挂在 Release 上（且 32 位排在前面）：arm64 设备必须拿到 64 位包。
+        val arm64 = AppUpdater.parseLatestRelease(splitReleaseJson, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("CatClawVideo-Android-v0.5.3-arm64-v8a-release.apk", arm64.apkName)
+        assertEquals(52000000L, arm64.apkSize)
+        assertTrue(arm64.apkUrl!!.endsWith("/CatClawVideo-Android-v0.5.3-arm64-v8a-release.apk"))
+        assertEquals(sha.lowercase(), arm64.sha256)
+
+        val arm32 = AppUpdater.parseLatestRelease(splitReleaseJson, listOf("armeabi-v7a", "armeabi"))
+        assertEquals("CatClawVideo-Android-v0.5.3-armeabi-v7a-release.apk", arm32.apkName)
+        assertEquals(41000000L, arm32.apkSize)
+        assertTrue(arm32.apkUrl!!.endsWith("/CatClawVideo-Android-v0.5.3-armeabi-v7a-release.apk"))
+        assertEquals(sha32, arm32.sha256)
+
+        val oldAbiName = AppUpdater.parseLatestRelease(splitReleaseJson, listOf("armeabi"))
+        assertEquals("CatClawVideo-Android-v0.5.3-armeabi-v7a-release.apk", oldAbiName.apkName)
+
+        // 旧版没有 ABI 后缀的单个通用包仍兼容。
+        val legacy = AppUpdater.parseLatestRelease(releaseJson, listOf("arm64-v8a"))
+        assertEquals("CatClawVideo-Android-v0.4.6-release.apk", legacy.apkName)
+
+        // Gradle 的 flavor 默认输出名没有 "Android" 字样，也必须能按 ABI 选中。
+        val flavorNames = """{"tag_name":"v0.5.3","assets":[
+            {"name":"app-arm64-release.apk","size":68464637,"browser_download_url":"https://example.test/app-arm64-release.apk"},
+            {"name":"app-arm32-release.apk","size":39412790,"browser_download_url":"https://example.test/app-arm32-release.apk"}
+        ]}"""
+        assertEquals(
+            "app-arm64-release.apk",
+            AppUpdater.parseLatestRelease(flavorNames, listOf("arm64-v8a", "armeabi-v7a")).apkName,
+        )
+        assertEquals(
+            "app-arm32-release.apk",
+            AppUpdater.parseLatestRelease(flavorNames, listOf("armeabi-v7a")).apkName,
+        )
     }
 
     @Test

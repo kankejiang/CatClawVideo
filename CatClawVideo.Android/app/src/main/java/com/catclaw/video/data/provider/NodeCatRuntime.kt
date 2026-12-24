@@ -159,8 +159,9 @@ object NodeCatRuntime {
             session = null
             throw IOException("猫源 Node 运行时已退出，请重启应用后再试")
         }
-        if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
-            throw IOException("当前设备不是 arm64，猫源内置 Node.js 运行时仅支持 arm64-v8a")
+        // 两个 flavor 各带同 ABI 的 libnode / libc++_shared / libcatclawnode（arm64-v8a + armeabi-v7a）。
+        if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "armeabi-v7a" }) {
+            throw IOException("当前设备 ABI 不受支持，猫源内置 Node.js 运行时仅支持 arm64-v8a / armeabi-v7a")
         }
         val root = root(context)
         snapshot(context)

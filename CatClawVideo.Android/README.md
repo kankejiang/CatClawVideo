@@ -12,8 +12,11 @@
 ```
 
 **系统兼容性**：`minSdk = 26`（Android 8.0 及以上，涵盖 Android 9 电视盒子），`targetSdk = 36`。
-APK 是双 ABI 通用包（`arm64-v8a` + `armeabi-v7a`）——很多电视盒子芯片是 64 位、但系统跑的是
-32 位，只打 `arm64-v8a` 会装不上（提示「安装包无效」）。
+APK 按 CPU 架构分开打包——`arm64` flavor（`arm64-v8a`，64 位）与 `arm32` flavor
+（`armeabi-v7a`，32 位）各一个独立包，不再输出双 ABI 通用包。很多电视盒子芯片是 64 位、
+但系统跑的是 32 位，这类设备要装 `arm32` 包（装 `arm64` 会提示「安装包无效」）。
+两个包都带 Node.js 猫源运行时：`libnode`、`libc++_shared` 与自研 `libcatclawnode` 桥接库都分别提供
+`arm64-v8a` / `armeabi-v7a` 版本。
 
 **加固爬虫包（FishGuard）也已跑通**：真实 csp_ 站点的分类/列表/详情接口都能返回数据。
 
@@ -112,6 +115,9 @@ https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg
   所以另用 JSON 的 base64 开头标志（`eyJ` = `{"`）定位
 - **多仓递归**：顶层只有 `urls` 时先选线再取真配置
 - **UA 必须是 `okhttp/4.x`**：否则防直连源 302 到 HTML 导航页
+- **本地导入订阅**：源配置页「从本地导入订阅」走系统文件选择器（SAF），校验后按内容哈希复制到
+  `files/subscriptions/local-<hash>.json`，地址记作 `file://…`（同样支持 `#line=N` 与启动恢复）；
+  `SubscriptionDecoder.fetchLocal()` 从本地文件解码，兼容 UTF-16 BOM，不走需要 URL 的 `jiemi.php` 通道
 
 ### 2. spider jar 运行时（`data/provider/SpiderJarRuntime.kt`）
 原版 `DexSpiderRuntime` 51 KB 的核心约束逐条保留：
@@ -407,12 +413,19 @@ M3U/TVBox 解析、回看地址模板、EPG（`EpgApi` 按需加载）与「多�
 
 ```powershell
 cd CatClawVideo.Android
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug          # 两个 ABI 的调试包都产出
+./gradlew :app:assembleRelease        # 两个 ABI 的发布包都产出
+./gradlew :app:assembleArm64Release   # 只打 64 位（arm64-v8a）
+./gradlew :app:assembleArm32Release   # 只打 32 位（armeabi-v7a）
+./gradlew :app:testArm64DebugUnitTest # 纯 JVM 单测
 # 或直接用已解压的 gradle（本机 ~/.gradle 里已有 9.8.0）
 ```
 
 要求：JDK 21、Android SDK（`compileSdk = 37` + `compileSdkMinor = 2`）、
 Gradle 9.8、AGP 9.4.1。
+
+Release 输出：`app/build/outputs/apk/arm64/release/app-arm64-release.apk`（64 位）与
+`app/build/outputs/apk/arm32/release/app-arm32-release.apk`（32 位）。
 
 > **注意**：`compileSdkMinor` 不能省。本机 SDK 平台目录是 `android-37.0` / `android-37.2`
 > 这种带小版本的形式，只写 `compileSdk = 37` 会让 AGP 去找不存在的 `android-37` 并报
@@ -434,7 +447,7 @@ adb logcat -s CatClawSelfTest
 |---|---|---|
 | 订阅解析 | ✅ | TVBox / 影视仓 / 猫爪源，含多仓递归与三重解密 |
 | 多仓选线 | ✅ | 探测到 `urls` 先让用户选线，选中结果以 `#line=N` 持久化 |
-| 订阅管理 | ✅ | 源配置页列出历史订阅，可切换/移除（当前项标记） |
+| 订阅管理 | ✅ | 源配置页列出历史订阅，可切换/移除（当前项标记）；支持从本地文件导入订阅 |
 | MacCMS 片源 | ✅ | JSON + XML 双协议 |
 | spider jar | ✅ | 含 FishGuard 加固包初始化 |
 | 首页海报墙 | ✅ | 分类切换 + 分页滚动加载 |
@@ -447,7 +460,7 @@ adb logcat -s CatClawSelfTest
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testDebugUnitTest`），**80 个用例全绿**：
+纯 JVM 单元测试（`./gradlew :app:testArm64DebugUnitTest`），**80 个用例全绿**：
 
 ```
 ParserTest > 28 tests, 28 passed

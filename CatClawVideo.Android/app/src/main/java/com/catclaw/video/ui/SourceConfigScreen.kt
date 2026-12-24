@@ -1,5 +1,7 @@
 package com.catclaw.video.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -43,12 +46,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.subscription.LocalSubscriptionStore
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.catclaw.video.ui.components.CatClawChip
@@ -115,6 +120,10 @@ fun SourceConfigScreen(
     var renameError by remember { mutableStateOf<String?>(null) }
     var renameBusy by remember { mutableStateOf(false) }
     var showPushDialog by remember { mutableStateOf(false) }
+    /** 正在读取系统文件选择器返回的本地订阅文件。 */
+    var importingLocal by remember { mutableStateOf(false) }
+    /** 本地导入失败的说明（文件不对 / 读不出来），与加载失败的 [error] 分开显示。 */
+    var importError by remember { mutableStateOf<String?>(null) }
 
     val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
     val activeSubscriptionUrl by container.activeSubscriptionUrl.collectAsStateWithLifecycle()
@@ -158,6 +167,7 @@ fun SourceConfigScreen(
         autoFillName: Boolean = false,
     ) {
         message = null
+        importError = null
         container.clearError()
         val hasLineMarker = rawUrl.contains("#line=", ignoreCase = true)
         val lines = runCatching { container.probeLines(rawUrl) }.getOrDefault(emptyList())
@@ -190,6 +200,29 @@ fun SourceConfigScreen(
         input = active
     }
 
+    // 从系统文件选择器挑一个本地订阅文件：读字节 → 校验并复制到应用私有目录 → 走与网络订阅相同的加载流程
+    val localImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            importingLocal = true
+            importError = null
+            message = null
+            val imported = container.importLocalSubscription(uri)
+            importingLocal = false
+            imported.fold(
+                onSuccess = { file ->
+                    snackbar.show("已读取本地订阅：${file.displayName}")
+                    nameInput = file.displayName
+                    autoFilledNameUrl = null
+                    startLoad(file.url, preferredName = file.displayName, autoFillName = true)
+                },
+                onFailure = { importError = it.message ?: "导入本地订阅失败" },
+            )
+        }
+    }
+
     CatClawScreen(
         topBar = {
             CatClawTopBar(
@@ -218,7 +251,7 @@ fun SourceConfigScreen(
                             )
                             Spacer(Modifier.height(Space.xs))
                             Text(
-                                text = "支持 TVBox / 影视仓订阅、单仓 json，也可以直接粘贴 MacCMS 接口地址。",
+                                text = "支持 TVBox / 影视仓订阅、单仓 json，也可以直接粘贴 MacCMS 接口地址，或从本地文件导入。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CatClaw.colors.textTertiary,
                             )
@@ -278,7 +311,26 @@ fun SourceConfigScreen(
                                 }
                             }
                             Spacer(Modifier.height(Space.md))
-                            SourcePushBanner(onClick = { showPushDialog = true })
+                            SourceActionBanner(
+                                icon = Icons.Default.FolderOpen,
+                                title = if (importingLocal) "正在读取本地文件…" else "从本地导入订阅",
+                                subtitle = "选择手机或 U 盘里的 TVBox / 影视仓配置文件（json、txt、加密订阅等）",
+                                trailingDescription = "从本地文件导入订阅",
+                                onClick = {
+                                    if (!importingLocal && !loading) {
+                                        importError = null
+                                        localImportLauncher.launch(arrayOf("*/*"))
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                            SourceActionBanner(
+                                icon = Icons.Default.QrCode2,
+                                title = "手机扫码推送订阅",
+                                subtitle = "电视上不好输地址？同一 Wi-Fi 下扫码，粘贴后一键推送到电视",
+                                trailingDescription = "打开扫码推送",
+                                onClick = { showPushDialog = true },
+                            )
                             message?.let {
                                 Spacer(Modifier.height(Space.sm))
                                 Text(
@@ -286,6 +338,10 @@ fun SourceConfigScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = CatClaw.colors.success,
                                 )
+                            }
+                            importError?.let {
+                                Spacer(Modifier.height(Space.sm))
+                                InlineNote(text = it, tone = CatClaw.colors.danger)
                             }
                             error?.let {
                                 Spacer(Modifier.height(Space.sm))
@@ -372,7 +428,7 @@ fun SourceConfigScreen(
                             EmptyState(
                                 icon = Icons.Default.Settings,
                                 title = "还没有站点",
-                                description = "在上面的输入框粘贴订阅地址并加载",
+                                description = "在上面的输入框粘贴订阅地址，或从本地文件导入",
                                 compact = true,
                             )
                         }
@@ -489,9 +545,15 @@ fun SourceConfigScreen(
         }
 }
 
-/** 源配置页的扫码入口：电视/遥控器场景的主通道，放在表单里而不是藏进设置。 */
+/** 源配置页的入口横幅（本地导入 / 扫码推送）：放在表单里而不是藏进设置。 */
 @Composable
-private fun SourcePushBanner(onClick: () -> Unit) {
+private fun SourceActionBanner(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    trailingDescription: String,
+    onClick: () -> Unit,
+) {
     val colors = CatClaw.colors
     Row(
         modifier = Modifier
@@ -512,7 +574,7 @@ private fun SourcePushBanner(onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.Default.QrCode2,
+                icon,
                 contentDescription = null,
                 tint = colors.brand,
                 modifier = Modifier.size(19.dp),
@@ -521,19 +583,19 @@ private fun SourcePushBanner(onClick: () -> Unit) {
         Spacer(Modifier.width(Space.sm))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "手机扫码推送订阅",
+                text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textPrimary,
             )
             Text(
-                text = "电视上不好输地址？同一 Wi-Fi 下扫码，粘贴后一键推送到电视",
+                text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textTertiary,
             )
         }
         Icon(
             Icons.Default.ChevronRight,
-            contentDescription = "打开扫码推送",
+            contentDescription = trailingDescription,
             tint = colors.textTertiary,
             modifier = Modifier.size(18.dp),
         )
@@ -619,7 +681,11 @@ private fun SavedSubscriptionRow(
 ) {
     val colors = CatClaw.colors
     val ref = SubscriptionRef.parse(row.url)
-    val host = ref.url.substringAfter("://").substringBefore("/").ifBlank { ref.url }
+    val host = if (LocalSubscriptionStore.isLocalUrl(row.url)) {
+        "本地文件"
+    } else {
+        ref.url.substringAfter("://").substringBefore("/").ifBlank { ref.url }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

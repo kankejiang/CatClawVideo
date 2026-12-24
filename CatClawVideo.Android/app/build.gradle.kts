@@ -32,11 +32,27 @@ android {
         targetSdk = 36
         versionCode = 15
         versionName = "0.5.2"
-        // 老电视/盒子多为 32 位系统（即使芯片是 64 位，Android 也可能跑 32 位）：
-        // 必须同时带 armeabi-v7a，否则 32 位设备安装时会报「安装包无效」。
-        // arm64-v8a 保持为主力；两套 ABI 一起打进通用包（ChaquoPy 3.11 与 QuickJS 都支持 armeabi-v7a）。
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
+
+    // 按 ABI 分开出包：64 位（arm64-v8a）与 32 位（armeabi-v7a）各一个 APK，
+    // 不再产出同时含两套 .so 的通用包（0.5.2 通用包约 77 MB）。
+    // 用 productFlavor 而不是 splits：Chaquopy 要求 ndk.abiFilters，而它与 splits 的
+    // ABI filter 互斥；Chaquopy 会读取每个 flavor 自己的 ndk.abiFilters。
+    // ChaquoPy 3.11 与 QuickJS 都支持 armeabi-v7a；内置 Node.js 猫源运行时也补齐了
+    // arm64-v8a / armeabi-v7a 两份 libnode 与自研桥接库，两个包都能跑猫源。
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+        create("arm32") {
+            dimension = "abi"
+            ndk {
+                abiFilters += "armeabi-v7a"
+            }
         }
     }
 

@@ -80,6 +80,56 @@ object SubscriptionDecoder {
         return Result.Ok(cleaned, resp.finalUrl)
     }
 
+    /** 是否是本地导入的订阅地址（`file://…`）。 */
+    fun isLocalUrl(url: String): Boolean = LocalSubscriptionStore.isLocalUrl(url)
+
+    /**
+     * 本地订阅（`file://` 地址）：直接从本地文件读字节并解码，不发起任何网络请求。
+     * 本地文件没法再走 `jiemi.php?url=` 官方解密（它要的是订阅地址），其余通道与 [fetch] 一致。
+     */
+    fun fetchLocal(url: String): Result {
+        val path = LocalSubscriptionStore.localPath(url)
+            ?: return Result.Fail("无效的本地订阅地址：$url")
+        val file = java.io.File(path)
+        if (!file.isFile) {
+            return Result.Fail("本地订阅文件已不存在：${file.name}（可能已被清理，请重新导入）")
+        }
+        val bytes = try {
+            file.readBytes()
+        } catch (t: Throwable) {
+            return Result.Fail("读取本地订阅文件失败：${t.message ?: t.javaClass.simpleName}")
+        }
+        return decodeLocalBytes(bytes)
+    }
+
+    /**
+     * 把本地订阅文件的原始字节解成明文配置文本：
+     * 明文 JSON（含 `//` 注释头 / UTF-16 BOM）、图片尾部隐写、sun.json 本地 AES hex 信封。
+     */
+    fun decodeLocalBytes(bytes: ByteArray): Result {
+        val text = decodeLocalText(bytes) ?: return Result.Fail(
+            "这个文件是图片/二进制内容，且未在图片中找到隐藏配置。请使用明文 TVBox json 或支持的加密订阅文件。"
+        )
+        val cleaned = stripJsonComments(text)
+        val probe = cleaned.trimStart()
+        if (!probe.startsWith("{") && !probe.startsWith("[")) {
+            decodeHexEnvelope(probe)?.let { return Result.Ok(stripJsonComments(it), "") }
+            return Result.Fail("文件内容不是有效的 TVBox 配置（需要 JSON 文本或 sun.json 加密信封）。")
+        }
+        return Result.Ok(cleaned, "")
+    }
+
+    /** 文本型订阅文件解码：兼容 Windows 记事本常见的 UTF-16 BOM，其余交给 [decodeResponseText]。 */
+    private fun decodeLocalText(bytes: ByteArray): String? {
+        if (bytes.size >= 4) {
+            val b0 = bytes[0].toInt() and 0xff
+            val b1 = bytes[1].toInt() and 0xff
+            if (b0 == 0xff && b1 == 0xfe) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            if (b0 == 0xfe && b1 == 0xff) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        return decodeResponseText(bytes)
+    }
+
     /**
      * 解 `$#key#$ + AES/CBC/PKCS5 密文 + iv` 整体 hex 编码的订阅（sun.json）。
      * 例：`2423313233343536373839303132332324...31323334353637383930313233`。

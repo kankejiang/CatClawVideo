@@ -47,7 +47,7 @@
 ```powershell
 cd CatClawVideo.Android
 $env:ANDROID_HOME = "C:\Users\Administrator\AppData\Local\Android\Sdk"
-.\gradlew.bat testDebugUnitTest assembleDebug --console=plain
+.\gradlew.bat testArm64DebugUnitTest assembleDebug --console=plain
 ```
 
-Debug 包输出在 `app/build/outputs/apk/debug/app-debug.apk`。
+Debug 包按 ABI 分别输出在 `app/build/outputs/apk/arm64/debug/` 与 `app/build/outputs/apk/arm32/debug/`。

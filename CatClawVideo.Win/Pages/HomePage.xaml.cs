@@ -22,6 +22,8 @@ public sealed partial class HomePage : Page
     private bool _siteSwitching;
     private List<SiteChoice> _homeSites = new();
     private Film? _heroFilm;
+    private string _catalogSiteKey = "";
+    private int _homeLoadGeneration;
 
     // ── 多维筛选 / 分页状态（TVBox filters + page/pagecount）─────────────
     private List<FilterGroupDto> _filters = new();
@@ -70,6 +72,9 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
+        // 首页加载可能很慢（冷启动内核 / 站点超时）。切走再回来必须保留同一实例的
+        // 等待进度或失败态，不能因为重建页面就从零再发一次加载。
+        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
         _waitStepRings = new[] { HeroStepRing1, HeroStepRing2, HeroStepRing3, HeroStepRing4 };
         _waitStepChecks = new[] { HeroStepCheck1, HeroStepCheck2, HeroStepCheck3, HeroStepCheck4 };
         _waitStepLabels = new[] { HeroStepText1, HeroStepText2, HeroStepText3, HeroStepText4 };
@@ -108,29 +113,84 @@ public sealed partial class HomePage : Page
     private int _continueFocusIndex;
     private long _lastContinueWheelTicks;
 
-    private async void HomePage_Loaded(object sender, RoutedEventArgs e)
+    private void HomePage_Loaded(object sender, RoutedEventArgs e)
     {
+        // 页面启用了导航缓存：返回首页时会复用同一实例，Loaded 每次仍会触发。
+        // 1) 片库已被其它页面（例如片源管理里换源/启用）替换：立即同步新片库，并作废
+        //    还挂在旧源上的等待/加载。
+        if (CatalogStore.Films.Count > 0)
+        {
+            if (_waiting || _realLoading)
+            {
+                _homeLoadGeneration++;
+                _realLoading = false;
+                ExitWaitingState();
+            }
+            _homeLoadFailed = false;
+            _homeNoSource = false;
+            HomeRetryButton.Visibility = Visibility.Collapsed;
+            ShowCatalogFromStore();
+            return;
+        }
+        // 2) 正在加载或上次加载失败：保留当前进度/错误页面。要重试请点「重新加载」；
+        //    在片源管理里成功换源后会走 1) 自动显示新片库。
+        if (_waiting || _realLoading || _homeLoadFailed)
+        {
+            if (_homeLoadFailed)
+            {
+                App.MainWindow?.SetStatus(_homeNoSource ? "NO SOURCE" : "LIVE · OFFLINE");
+            }
+            _ = LoadContinueAsync();
+            return;
+        }
         _activeCategoryId = CatalogStore.ActiveCategoryId.Length > 0 ? CatalogStore.ActiveCategoryId : "all";
         BuildCategoryChips(CatalogStore.Categories, _activeCategoryId);
         ShowFilms();
         _ = LoadContinueAsync();
-        if (CatalogStore.Films.Count > 0)
+        _realLoading = true;
+        _ = LoadRealAsync();
+    }
+
+    /// <summary>
+    /// 把 CatalogStore 里现有的片库同步到首页（首次加载成功后的返回，或别的页面换源后返回）。
+    /// 片源变化时清掉上一份片库的筛选/分页状态，避免把旧站点的筛选条件带到新站点。
+    /// </summary>
+    private void ShowCatalogFromStore()
+    {
+        var films = CatalogStore.Films;
+        if (films.Count == 0)
         {
-            var films = CatalogStore.Films;
-            var siteName = CleanSiteName(films[0].SourceName);
-            SourcePillName.Text = string.IsNullOrWhiteSpace(siteName)
-                ? TvBoxConfigService.ActiveSourceLabel
-                : $"{siteName} · {TvBoxConfigService.ActiveSourceLabel}";
-            SourcePillCount.Text = $"{films.Count} 部";
-            App.MainWindow?.SetStatus("LIVE · LIBRARY");
-            HomeIntro.Text = $"{films.Count} 部真实条目";
-            SetHero(films[0]);
             return;
         }
-        if (!_realLoading)
+        var siteChanged = !string.Equals(_catalogSiteKey, CatalogStore.SiteKey, StringComparison.OrdinalIgnoreCase);
+        if (siteChanged)
         {
-            _realLoading = true;
-            _ = LoadRealAsync();
+            _catalogSiteKey = CatalogStore.SiteKey;
+            _activeFilters.Clear();
+            _filters = new List<FilterGroupDto>();
+            _page = 1;
+            _pageCount = 0;
+            _pageExhausted = false;
+            BuildFilterChips();
+        }
+        _activeCategoryId = CatalogStore.ActiveCategoryId.Length > 0 ? CatalogStore.ActiveCategoryId : "all";
+        BuildCategoryChips(CatalogStore.Categories, _activeCategoryId);
+        ShowFilms();
+        _ = LoadContinueAsync();
+        var first = films[0];
+        var siteName = CleanSiteName(first.SourceName);
+        SourcePillName.Text = string.IsNullOrWhiteSpace(siteName)
+            ? TvBoxConfigService.ActiveSourceLabel
+            : $"{siteName} · {TvBoxConfigService.ActiveSourceLabel}";
+        SourcePillCount.Text = $"{films.Count} 部";
+        App.MainWindow?.SetStatus("LIVE · LIBRARY");
+        HomeIntro.Text = _activeFilters.Count > 0
+            ? $"{films.Count} 部 · 已筛选 {_activeFilters.Count} 项"
+            : $"{films.Count} 部真实条目";
+        SetHero(first);
+        if (siteChanged)
+        {
+            PageScroll.ChangeView(null, 0, null, true);
         }
     }
 
@@ -171,6 +231,8 @@ public sealed partial class HomePage : Page
 
     private async Task LoadRealAsync()
     {
+        var generation = ++_homeLoadGeneration;
+        var catalogVersion = CatalogStore.Version;
         _homeLoadFailed = false;
         _homeNoSource = false;
         EnterWaitingState();
@@ -182,7 +244,21 @@ public sealed partial class HomePage : Page
             // WHPX 冷启动约 20–30 秒；无 WHPX 时自动回退 TCG 软件模拟，冷启动实测约 1 分钟，这里给 180 秒。
             var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage, onDetail: OnHomeDetail)
                 .WaitAsync(TimeSpan.FromSeconds(180));
+            if (generation != _homeLoadGeneration)
+            {
+                return;
+            }
+            if (CatalogStore.Version != catalogVersion)
+            {
+                // 等待期间用户已经在片源管理里换成别的片库：旧源结果作废，不能盖掉新片库。
+                ExitWaitingState();
+                return;
+            }
             await CompleteWaitingStateAsync(result.Films.Count);
+            if (generation != _homeLoadGeneration || CatalogStore.Version != catalogVersion)
+            {
+                return;
+            }
             _homeLoadFailed = false;
             _homeNoSource = false;
             HomeRetryButton.Visibility = Visibility.Collapsed;
@@ -194,6 +270,15 @@ public sealed partial class HomePage : Page
         }
         catch (Exception ex)
         {
+            if (generation != _homeLoadGeneration)
+            {
+                return;
+            }
+            if (CatalogStore.Version != catalogVersion)
+            {
+                ExitWaitingState();
+                return;
+            }
             var noSource = ex.Message.Contains("还没有片源", StringComparison.Ordinal);
             var timedOut = ex is TimeoutException;
             _homeLoadFailed = true;
@@ -214,7 +299,10 @@ public sealed partial class HomePage : Page
         }
         finally
         {
-            _realLoading = false;
+            if (generation == _homeLoadGeneration)
+            {
+                _realLoading = false;
+            }
         }
     }
 
@@ -650,6 +738,7 @@ public sealed partial class HomePage : Page
                 result.ActiveCategoryId,
                 result.SiteKey,
                 result.SiteName);
+            _catalogSiteKey = CatalogStore.SiteKey;
             _activeCategoryId = result.ActiveCategoryId.Length > 0 ? result.ActiveCategoryId : "all";
             BuildCategoryChips(result.Categories, _activeCategoryId);
             UpdateSectionTitle();
