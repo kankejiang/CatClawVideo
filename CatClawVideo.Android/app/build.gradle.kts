@@ -30,12 +30,12 @@ android {
         applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.5.2"
+        versionCode = 16
+        versionName = "0.5.3"
     }
 
     // 按 ABI 分开出包：64 位（arm64-v8a）与 32 位（armeabi-v7a）各一个 APK，
-    // 不再产出同时含两套 .so 的通用包（0.5.2 通用包约 77 MB）。
+    // 不再产出同时含两套 .so 的通用包（此前通用包约 77 MB）。
     // 用 productFlavor 而不是 splits：Chaquopy 要求 ndk.abiFilters，而它与 splits 的
     // ABI filter 互斥；Chaquopy 会读取每个 flavor 自己的 ndk.abiFilters。
     // ChaquoPy 3.11 与 QuickJS 都支持 armeabi-v7a；内置 Node.js 猫源运行时也补齐了
