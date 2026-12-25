@@ -308,7 +308,7 @@
 
             <!-- 控制层（自动收起） -->
             <Grid x:Name="LiveChrome">
-                <Grid VerticalAlignment="Top" Margin="26,18,26,0" ColumnSpacing="10">
+                <Grid x:Name="LiveTopBar" VerticalAlignment="Top" Margin="26,18,26,0" ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -395,7 +395,7 @@
                 </Grid>
 
                 <!-- 底栏：正在播出 + 只读进度 + 接下来 | 频道列表 / 节目单 / 线路 / 暂停 -->
-                <Grid VerticalAlignment="Bottom" Margin="26,0,26,16" ColumnSpacing="16">
+                <Grid x:Name="LiveBottomBar" VerticalAlignment="Bottom" Margin="26,0,26,16" ColumnSpacing="16">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -440,6 +440,23 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
+                        <!-- 复用点播全屏的音量 / 静音 / 截图能力；直播没有时间轴，用节目只读进度代替 -->
+                        <Button x:Name="LiveVolumeButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
+                                Click="Volume_Click" ToolTipService.ToolTip="静音（M）" AutomationProperties.Name="静音">
+                            <FontIcon x:Name="LiveVolumeIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE995;"
+                                      FontSize="16" Foreground="{StaticResource PaperBrush}" />
+                        </Button>
+                        <Slider x:Name="LiveVolumeSlider" Width="78" Minimum="0" Maximum="100" Value="100"
+                                StepFrequency="5" SmallChange="5" LargeChange="10"
+                                Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
+                                Height="22" VerticalAlignment="Center"
+                                ValueChanged="VolumeSlider_ValueChanged"
+                                ToolTipService.ToolTip="音量" AutomationProperties.Name="直播音量" />
+                        <Button x:Name="LiveScreenshotButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
+                                Click="Screenshot_Click" ToolTipService.ToolTip="截图（S）" AutomationProperties.Name="截图">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE722;" FontSize="16"
+                                      Foreground="{StaticResource PaperBrush}" />
+                        </Button>
                         <Button x:Name="LiveChannelsButton" Style="{StaticResource GhostButtonStyle}" Height="40" Padding="12,0"
                                 CornerRadius="10" Click="LiveChannels_Click" AutomationProperties.Name="频道列表">
                             <StackPanel Orientation="Horizontal" Spacing="6">
@@ -468,6 +485,11 @@
                                 <TextBlock x:Name="LivePauseLabel" Text="暂停" FontSize="11.5" FontWeight="SemiBold"
                                            Foreground="{StaticResource DarkInkBrush}" />
                             </StackPanel>
+                        </Button>
+                        <Button x:Name="LiveFullScreenButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
+                                Click="FullScreen_Click" ToolTipService.ToolTip="退出全屏" AutomationProperties.Name="退出全屏">
+                            <FontIcon x:Name="LiveFullScreenIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE73F;"
+                                      FontSize="16" Foreground="{StaticResource PaperBrush}" />
                         </Button>
                     </StackPanel>
                 </Grid>

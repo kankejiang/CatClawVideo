@@ -617,7 +617,7 @@
                             BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
                         <StackPanel>
                             <TextBlock Text="KEYS / 快捷键" Style="{StaticResource EyebrowText}" />
-                            <TextBlock Text="点播全屏（对齐 PotPlayer 习惯）· 直播另有换台键" Style="{StaticResource BodyMutedText}"
+                            <TextBlock Text="点播 / 直播全屏快捷键（直播以换台、节目单为主）" Style="{StaticResource BodyMutedText}"
                                        FontSize="11.5" Margin="0,6,0,0" />
                             <Border Margin="0,8,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
                                 <StackPanel>
@@ -694,7 +694,7 @@
                                     <Border Padding="0,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                         <Grid>
                                             <TextBlock Text="直播" Style="{StaticResource BodyMutedText}" FontSize="12" />
-                                            <TextBlock Text="↑↓ 换台 · ←→ 换线 · E 节目单 · F 收藏" HorizontalAlignment="Right"
+                                            <TextBlock Text="↑↓ 换台 · ←→ 换线 · E 节目单 · F 收藏 · M 静音 · S 截图" HorizontalAlignment="Right"
                                                        Style="{StaticResource MonoFaintText}" />
                                         </Grid>
                                     </Border>

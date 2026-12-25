@@ -192,6 +192,10 @@ public sealed partial class PlayerPage : Page
         InitializeComponent();
         Loaded += PlayerPage_Loaded;
         Unloaded += PlayerPage_Unloaded;
+        // 直播底栏的节目进度 / 接下来两行会随 EPG 加载出现或收起；高度变化时同步重算
+        // 置顶控制窗的裁剪区域与贴底位置。
+        LiveTopBar.SizeChanged += FullScreenLiveBar_SizeChanged;
+        LiveBottomBar.SizeChanged += FullScreenLiveBar_SizeChanged;
         AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
         _speed = AppPrefs.Current.DefaultSpeed;
         _aspect = AppPrefs.Current.VideoAspect;
@@ -241,9 +245,11 @@ public sealed partial class PlayerPage : Page
         UpdateToolbarLabels();
         ApplyLiveChrome(_request.IsLive);
         UpdateMeta();
+        // 点播和直播都支持滚轮 / ↑↓ 调音量；点播的 ↑↓ 走音量键，直播的 ↑↓ 是换台，
+        // 所以直播只装滚轮鼠标钩子（不装点播键盘钩子）。
+        InstallVodWheelHook();
         if (!_request.IsLive)
         {
-            InstallVodWheelHook();
             InstallVodKeyboardHook();
             // 双击画面退出全屏（回详情小窗）—— mpv 子窗盖住了画面，XAML 的 DoubleTapped 收不到
             _vodDoubleClick = new DoubleClickHook(IsVodPicturePoint, DispatcherQueue,
@@ -269,7 +275,23 @@ public sealed partial class PlayerPage : Page
                 ShowEmpty("直播源没有返回可播放地址");
                 return;
             }
+            // 直播播放页也采用系统全屏（对齐点播 / Android 横屏播放页）。mpv 子窗始终压在
+            // 主窗口 XAML 之上，所以直播的顶 / 底控制层也必须和点播一样迁到置顶叠加窗。
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_shutdown)
+                {
+                    return;
+                }
+                SetFullScreen(true);
+                App.MainWindow?.Activate();
+                Focus(FocusState.Programmatic);
+            });
             await StartRealAsync(liveUrl, _info);
+            if (_shutdown)
+            {
+                return;
+            }
             StartLiveChromeWatch();
             _ = LoadLiveEpgAsync();
             // 让页面拿到键盘焦点：横屏直播的方向键 / 空格 / E / F 才收得到
@@ -345,6 +367,10 @@ public sealed partial class PlayerPage : Page
 
     private async Task StartRealAsync(string url, PlayInfoDto info, double startSeconds = 0)
     {
+        if (_shutdown)
+        {
+            return;
+        }
         _real = false;
         _coreReady = false;
         _eofHandled = false;
@@ -381,6 +407,10 @@ public sealed partial class PlayerPage : Page
             {
                 ["hwnd"] = _mpv.Hwnd.ToInt64(),
             });
+            if (_shutdown)
+            {
+                return;
+            }
             await AppServices.Core.CallAsync("player.load", new JsonObject
             {
                 ["url"] = url,
@@ -388,6 +418,10 @@ public sealed partial class PlayerPage : Page
                 ["headers"] = headers,
                 ["start"] = startSeconds,
             });
+            if (_shutdown)
+            {
+                return;
+            }
             _coreReady = true;
             _real = true;
             _playing = true;
@@ -406,6 +440,10 @@ public sealed partial class PlayerPage : Page
             _suppressSeek = false;
             PlayerSub.Text = info.Note ?? $"{_request.SourceName} · 正在播放";
             await ApplyPlaybackPrefsAsync();
+            if (_shutdown)
+            {
+                return;
+            }
             StartTimer();
             UpdatePlaybackUi();
             if (startSeconds > 5)
@@ -433,6 +471,10 @@ public sealed partial class PlayerPage : Page
         }
         catch (Exception ex)
         {
+            if (_shutdown)
+            {
+                return;
+            }
             StopMpv();
             if (await SwitchToNextLineAsync(ex.Message))
             {
@@ -566,6 +608,8 @@ public sealed partial class PlayerPage : Page
         LiveBadge.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         SeekSlider.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         NextButton.Visibility = live ? Visibility.Collapsed : NextButton.Visibility;
+        // 测试信号是点播放映机自检；直播失败页不提供，避免切到非直播请求后仍停留在直播全屏控制层。
+        TestSignalButton.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         // 直播：点播那套 chrome 全部让位给「直播叠加层」（对齐 Android 横屏的直播播放页）
         VodTopBar.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         BottomControls.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
@@ -1051,7 +1095,12 @@ public sealed partial class PlayerPage : Page
 
     private void HandleVolumeWheel(PointerRoutedEventArgs e)
     {
-        if (_request.IsLive || !_ready)
+        if (!_ready)
+        {
+            return;
+        }
+        // 直播频道 / 节目单抽屉里滚轮应滚列表，不要被音量劫持。
+        if (_request.IsLive && LivePanelHost.Visibility == Visibility.Visible)
         {
             return;
         }
@@ -1074,7 +1123,7 @@ public sealed partial class PlayerPage : Page
 
     private void InstallVodWheelHook()
     {
-        if (_mouseHook != IntPtr.Zero || _request.IsLive)
+        if (_mouseHook != IntPtr.Zero)
         {
             return;
         }
@@ -1108,10 +1157,14 @@ public sealed partial class PlayerPage : Page
     private IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         // 只处理「前台是本进程窗口」的滚轮：别的程序、本程序其它页面一律放行
-        if (nCode >= 0 && wParam == (IntPtr)WmMouseWheel && _ready && !_shutdown && !_request.IsLive)
+        if (nCode >= 0 && wParam == (IntPtr)WmMouseWheel && _ready && !_shutdown)
         {
             try
             {
+                if (_request.IsLive && LivePanelHost.Visibility == Visibility.Visible)
+                {
+                    return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                }
                 var fg = GetForegroundWindow();
                 GetWindowThreadProcessId(fg, out var fgPid);
                 if (fgPid == (uint)Environment.ProcessId)
@@ -1279,6 +1332,10 @@ public sealed partial class PlayerPage : Page
             {
                 VolumeSlider.Value = _volume;
             }
+            if (Math.Abs(LiveVolumeSlider.Value - _volume) > 0.01)
+            {
+                LiveVolumeSlider.Value = _volume;
+            }
         }
         finally
         {
@@ -1286,6 +1343,8 @@ public sealed partial class PlayerPage : Page
         }
         VolumeIcon.Glyph = _muted ? "\uE74F" : "\uE995";
         VolumeIcon.Opacity = _muted ? 0.55 : 1;
+        LiveVolumeIcon.Glyph = _muted ? "\uE74F" : "\uE995";
+        LiveVolumeIcon.Opacity = _muted ? 0.55 : 1;
     }
 
     /// <summary>状态回读：mpv 自己改过音量（如滚轮 / 按键绑定）后，滑块和图标跟上。</summary>
@@ -2361,9 +2420,15 @@ public sealed partial class PlayerPage : Page
         var tip = _fullScreen ? "退出全屏" : "全屏";
         ToolTipService.SetToolTip(FullScreenButton, tip);
         AutomationProperties.SetName(FullScreenButton, tip);
+        LiveFullScreenIcon.Glyph = _fullScreen ? "\uE73F" : "\uE740";
+        ToolTipService.SetToolTip(LiveFullScreenButton, tip);
+        AutomationProperties.SetName(LiveFullScreenButton, tip);
     }
 
-    /// <summary>进入/退出系统全屏：视频铺满屏幕，顶/底控制栏迁到置顶暗色叠加窗，4 秒无操作自动隐藏。</summary>
+    /// <summary>
+    /// 进入/退出系统全屏（点播和直播都使用）：视频铺满屏幕，当前顶/底控制层迁到置顶暗色叠加窗，
+    /// 点播 4 秒无操作自动隐藏（由 ControlsHideTimer），直播由 LiveChromeTimer 按直播状态处理。
+    /// </summary>
     private void SetFullScreen(bool entering)
     {
         var appWindow = App.MainWindow?.AppWindow;
@@ -2389,8 +2454,17 @@ public sealed partial class PlayerPage : Page
             ShowFullScreenControls(entering);
             if (entering)
             {
-                StartControlsAutoHide();
-                StartMouseWatch();
+                if (_request.IsLive)
+                {
+                    // 直播沿用 LiveChromeTimer 的 4s 自动收起（它还会处理暂停 / 频道抽屉等特例）。
+                    _liveChromeVisible = true;
+                    LiveChrome.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    StartControlsAutoHide();
+                    StartMouseWatch();
+                }
             }
             else
             {
@@ -2407,7 +2481,7 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>
-    /// 点播视频区始终保持铺满整屏（只有全屏一种形态，没有窗口态留边）。
+    /// 全屏视频区始终保持铺满整屏（点播 / 直播都只有全屏一种形态，没有窗口态留边）。
     /// <para><b>只在进入/退出全屏时调用</b>，绝不能在控制条显隐时调用：
     /// 改 VideoHost.Margin 会触发 MpvHost.UpdateBounds → SetWindowPos 改变 mpv 渲染窗口尺寸，
     /// 频繁变尺寸会让 mpv 的 D3D11 swapchain 崩溃（实测 0xc0000005 @ mpv-2.dll）。</para>
@@ -2436,6 +2510,15 @@ public sealed partial class PlayerPage : Page
     private Panel? _topControlsParent;
     private int _bottomControlsIndex = -1;
     private int _topControlsIndex = -1;
+    private FrameworkElement? _movedTopControls;
+    private FrameworkElement? _movedBottomControls;
+
+    /// <summary>当前全屏要搬进置顶叠加窗的顶 / 底控制层：点播用点播栏，直播用直播叠加层。</summary>
+    private FrameworkElement FullScreenTopContent =>
+        _movedTopControls ?? (_request.IsLive ? LiveTopBar : (FrameworkElement)VodTopBar);
+    private FrameworkElement FullScreenBottomContent =>
+        _movedBottomControls ?? (_request.IsLive ? LiveBottomBar : (FrameworkElement)BottomControls);
+
     /// <summary>
     /// 显示/隐藏全屏控制叠层（顶栏 + 底栏，各自独立置顶暗色小窗）。
     /// <para><b>为什么必须用独立窗口</b>：mpv 的渲染 HWND 是置顶的，会盖住同一位置的
@@ -2453,33 +2536,38 @@ public sealed partial class PlayerPage : Page
                 return;
             }
 
+            var bottomBar = FullScreenBottomContent;
+            var topBar = FullScreenTopContent;
+            _movedTopControls = topBar;
+            _movedBottomControls = bottomBar;
+
             // ── 底部控制条 ──
-            _bottomControlsParent = BottomControls.Parent as Panel;
-            _bottomControlsIndex = _bottomControlsParent?.Children.IndexOf(BottomControls) ?? -1;
-            _bottomControlsParent?.Children.Remove(BottomControls);
+            _bottomControlsParent = bottomBar.Parent as Panel;
+            _bottomControlsIndex = _bottomControlsParent?.Children.IndexOf(bottomBar) ?? -1;
+            _bottomControlsParent?.Children.Remove(bottomBar);
             var host = new Grid
             {
                 // 不透明深色底：窗口整体 alpha 负责让它「半透明」，合成后就是暗带
                 Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0C, 0x0B, 0x09)),
             };
-            BottomControls.Opacity = 1;
-            host.Children.Add(BottomControls);
+            bottomBar.Opacity = 1;
+            host.Children.Add(bottomBar);
             // 控制条在独立置顶窗里：点过控制条后键盘焦点会落在这个窗口，所以同样挂一套快捷键 + 滚轮音量
             host.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
             host.PointerWheelChanged += (_, pe) => HandleVolumeWheel(pe);
             _fullScreenControlsWindow = new Window { Content = host };
             RemoveWindowFrame(WinRT.Interop.WindowNative.GetWindowHandle(_fullScreenControlsWindow));
 
-            // ── 顶部控制条（返回 / 标题元信息 / 选集，对齐 Android 全屏顶栏）──
-            _topControlsParent = VodTopBar.Parent as Panel;
-            _topControlsIndex = _topControlsParent?.Children.IndexOf(VodTopBar) ?? -1;
-            _topControlsParent?.Children.Remove(VodTopBar);
+            // ── 顶部控制条（点播：返回 / 标题元信息 / 选集；直播：返回 / 频道身份 / 上下台 / 收藏）──
+            _topControlsParent = topBar.Parent as Panel;
+            _topControlsIndex = _topControlsParent?.Children.IndexOf(topBar) ?? -1;
+            _topControlsParent?.Children.Remove(topBar);
             var topHost = new Grid
             {
                 Background = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x0C, 0x0B, 0x09)),
             };
-            VodTopBar.Opacity = 1;
-            topHost.Children.Add(VodTopBar);
+            topBar.Opacity = 1;
+            topHost.Children.Add(topBar);
             topHost.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerPage_KeyDown), true);
             topHost.PointerWheelChanged += (_, pe) => HandleVolumeWheel(pe);
             _fullScreenTopWindow = new Window { Content = topHost };
@@ -2502,8 +2590,6 @@ public sealed partial class PlayerPage : Page
             topHost.LayoutUpdated -= ControlsHost_LayoutUpdated;
             topHost.LayoutUpdated += ControlsHost_LayoutUpdated;
 
-            StartControlsAutoHide();
-            StartMouseWatch();
             return;
         }
 
@@ -2514,28 +2600,36 @@ public sealed partial class PlayerPage : Page
         _fullScreenControlsWindow = null;
         _fullScreenTopWindow = null;
         _regionApplied = false;
+        var restoredTopBar = FullScreenTopContent;
+        var restoredBottomBar = FullScreenBottomContent;
         // 先还原顶部（原始下标较小），再按原下标还原底部，保证仍位于 EpisodePickerHost / LiveOverlay 之下。
         if (_topControlsParent is not null)
         {
-            (VodTopBar.Parent as Panel)?.Children.Remove(VodTopBar);
-            VodTopBar.Opacity = 1;
+            (restoredTopBar.Parent as Panel)?.Children.Remove(restoredTopBar);
+            restoredTopBar.Opacity = 1;
             var index = _topControlsIndex >= 0
                 ? Math.Min(_topControlsIndex, _topControlsParent.Children.Count)
                 : _topControlsParent.Children.Count;
-            _topControlsParent.Children.Insert(index, VodTopBar);
+            _topControlsParent.Children.Insert(index, restoredTopBar);
             _topControlsParent = null;
             _topControlsIndex = -1;
         }
         if (_bottomControlsParent is not null)
         {
-            (BottomControls.Parent as Panel)?.Children.Remove(BottomControls);
-            BottomControls.Opacity = 1;
+            (restoredBottomBar.Parent as Panel)?.Children.Remove(restoredBottomBar);
+            restoredBottomBar.Opacity = 1;
             var index = _bottomControlsIndex >= 0
                 ? Math.Min(_bottomControlsIndex, _bottomControlsParent.Children.Count)
                 : _bottomControlsParent.Children.Count;
-            _bottomControlsParent.Children.Insert(index, BottomControls);
+            _bottomControlsParent.Children.Insert(index, restoredBottomBar);
             _bottomControlsParent = null;
             _bottomControlsIndex = -1;
+        }
+        _movedTopControls = null;
+        _movedBottomControls = null;
+        if (_request.IsLive)
+        {
+            LiveChrome.Visibility = _liveChromeVisible ? Visibility.Visible : Visibility.Collapsed;
         }
         try
         {
@@ -2570,6 +2664,20 @@ public sealed partial class PlayerPage : Page
         }
     }
 
+    private void FullScreenLiveBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_fullScreen || _fullScreenControlsWindow is null)
+        {
+            return;
+        }
+        // 自动收起或频道抽屉打开时窗口本来在屏幕外；节目单加载导致的尺寸变化不能把它拉回来。
+        if (_request.IsLive && (!_liveChromeVisible || LivePanelHost.Visibility == Visibility.Visible))
+        {
+            return;
+        }
+        ApplyControlsWindowRegion();
+    }
+
     /// <summary>系统全屏切换/窗口尺寸变化后，叠加控制窗要跟着主窗口重新定位并重算底带区域。</summary>
     private void WatchFullScreenBounds()
     {
@@ -2601,7 +2709,8 @@ public sealed partial class PlayerPage : Page
         // 尺寸/位置可能连续变化；合并到 UI 队列下一次刷新，确保按最终 AppWindow 边界重算。
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_fullScreen && _fullScreenControlsWindow is not null)
+            if (_fullScreen && _fullScreenControlsWindow is not null &&
+                (!_request.IsLive || (_liveChromeVisible && LivePanelHost.Visibility != Visibility.Visible)))
             {
                 ApplyControlsWindowRegion();
             }
@@ -2657,34 +2766,36 @@ public sealed partial class PlayerPage : Page
     }
 
     /// <summary>
-    /// 控制条窗口需要的高度 = 内容实际高度 + 上下留白。
+    /// 控制条窗口需要的高度 = 内容实际高度 + 上下留白（点播底栏 / 直播底栏各自按当前内容算）。
     /// <para>不再写死 200px：那样底部会有一大片「有半透明黑底但没有任何控件」的空白，
     /// 视觉上就是「工具栏占了一大块」。</para>
     /// </summary>
     private int GetControlsWindowHeight(double scale)
     {
-        // BottomControls 的 Margin 是 "30,0,30,14"，上下留白都要算进去
-        var contentHeight = BottomControls.ActualHeight;
+        // 点播 BottomControls 的 Margin 是 "30,0,30,14"，直播底栏是 "26,0,26,16"；上下留白都要算进去
+        var bottomBar = FullScreenBottomContent;
+        var contentHeight = bottomBar.ActualHeight;
         if (contentHeight <= 0)
         {
-            // 布局还没就绪：给一个够用的兜底（时间行 + 能力胶囊行约 66 逻辑像素）
-            contentHeight = 68;
+            // 布局还没就绪：点播兜底约 66 逻辑像素；直播底栏还有节目进度 / 接下来两行，给足一点。
+            contentHeight = _request.IsLive ? 112 : 68;
         }
         var topGap = 8.0;
-        var bottomGap = Math.Max(BottomControls.Margin.Bottom, 10.0);
+        var bottomGap = Math.Max(bottomBar.Margin.Bottom, 10.0);
         var logical = contentHeight + topGap + bottomGap;
-        return Math.Max(64, (int)Math.Ceiling(logical * scale));
+        return Math.Max(_request.IsLive ? 72 : 64, (int)Math.Ceiling(logical * scale));
     }
 
-    /// <summary>全屏顶栏叠加窗高度 = 顶栏实际高度 + 顶部外边距 + 底部留白。</summary>
+    /// <summary>全屏顶栏叠加窗高度 = 当前顶栏（点播 / 直播）实际高度 + 顶部外边距 + 底部留白。</summary>
     private int GetTopControlsHeight(double scale)
     {
-        var contentHeight = VodTopBar.ActualHeight;
+        var topBar = FullScreenTopContent;
+        var contentHeight = topBar.ActualHeight;
         if (contentHeight <= 0)
         {
-            contentHeight = 44;
+            contentHeight = _request.IsLive ? 46 : 44;
         }
-        var topGap = Math.Max(VodTopBar.Margin.Top, 8.0);
+        var topGap = Math.Max(topBar.Margin.Top, 8.0);
         var logical = contentHeight + topGap + 8.0;
         return Math.Max(56, (int)Math.Ceiling(logical * scale));
     }
@@ -2761,6 +2872,11 @@ public sealed partial class PlayerPage : Page
             {
                 return;
             }
+            // 直播频道 / 节目单抽屉同样画在主窗口上：置顶控制条先让位，收起后再出现。
+            if (_request.IsLive && LivePanelHost is not null && LivePanelHost.Visibility == Visibility.Visible)
+            {
+                return;
+            }
             PositionFullScreenControlsWindow();
             if (!_regionApplied)
             {
@@ -2831,7 +2947,7 @@ public sealed partial class PlayerPage : Page
             var s = App.MainWindow.AppWindow.Size;
             var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
             var topBandBottom = p.Y + GetTopControlsHeight(scale);
-            var bottomBandTop = p.Y + s.Height - (int)(130 * scale);
+            var bottomBandTop = p.Y + s.Height - GetControlsWindowHeight(scale);
             // 鼠标停在顶栏（返回/选集）或底栏（进度/能力胶囊）上时都不自动隐藏
             return (cursor.Y >= p.Y && cursor.Y <= topBandBottom)
                    || (cursor.Y >= bottomBandTop && cursor.Y <= p.Y + s.Height);
@@ -3230,9 +3346,13 @@ public sealed partial class PlayerPage : Page
         {
             RenderLivePanelEpg();
         }
-        SyncLiveVideoVisibility();
-        ShowLiveChrome(true);
+        UpdateLivePausedUi();
+        // 全屏时顶 / 底栏是独立置顶窗；打开频道 / 节目单抽屉先收起，避免盖住抽屉与关闭按钮。
+        ShowLiveChrome(false);
         _liveLastMoveAt = DateTime.Now;
+        // 焦点交还主窗口，抽屉里的搜索框 / 列表 / Esc 才能接收到输入。
+        App.MainWindow?.Activate();
+        Focus(FocusState.Programmatic);
     }
 
     private void CloseLivePanel()
@@ -3242,8 +3362,11 @@ public sealed partial class PlayerPage : Page
             return;
         }
         LivePanelHost.Visibility = Visibility.Collapsed;
-        SyncLiveVideoVisibility();
+        UpdateLivePausedUi();
         _liveLastMoveAt = DateTime.Now;
+        ShowLiveChrome(true);
+        App.MainWindow?.Activate();
+        Focus(FocusState.Programmatic);
     }
 
     private void LiveChannels_Click(object sender, RoutedEventArgs e) => OpenLivePanel(0);
@@ -3417,15 +3540,37 @@ public sealed partial class PlayerPage : Page
             return;
         }
         var now = GetCursorPoint();
+        var panelOpen = LivePanelHost.Visibility == Visibility.Visible;
         if (now.X != _liveLastCursor.X || now.Y != _liveLastCursor.Y)
         {
             _liveLastCursor = now;
-            _liveLastMoveAt = DateTime.Now;
-            ShowLiveChrome(true);
-            UpdateLiveClock();
+            if (!panelOpen)
+            {
+                _liveLastMoveAt = DateTime.Now;
+                ShowLiveChrome(true);
+                UpdateLiveClock();
+            }
         }
 
-        var hold = !_playing || LivePanelHost.Visibility == Visibility.Visible || _liveNoFrame;
+        if (panelOpen)
+        {
+            _liveLastMoveAt = DateTime.Now;
+            if (_liveChromeVisible)
+            {
+                ShowLiveChrome(false);
+            }
+            return;
+        }
+
+        // 鼠标停在顶 / 底控制条上时不要自动收起（和点播一致），否则刚要点按钮就消失。
+        if (IsCursorOverControls(now))
+        {
+            _liveLastMoveAt = DateTime.Now;
+            ShowLiveChrome(true);
+            return;
+        }
+
+        var hold = !_playing || _liveNoFrame;
         if (hold)
         {
             _liveLastMoveAt = DateTime.Now;
@@ -3440,8 +3585,18 @@ public sealed partial class PlayerPage : Page
 
     private void ShowLiveChrome(bool show)
     {
+        var wasVisible = _liveChromeVisible;
         _liveChromeVisible = show;
+        if (!show)
+        {
+            // 隐藏期间直播底栏可能因节目单加载而变高；下次显示时重新计算窗口裁剪区域。
+            _regionApplied = false;
+        }
         LiveChrome.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (_fullScreen && _fullScreenControlsWindow is not null && show != wasVisible)
+        {
+            ShowControls(show);
+        }
     }
 
     private void UpdateLiveClock()
@@ -3458,6 +3613,10 @@ public sealed partial class PlayerPage : Page
         {
             return;
         }
+        if (LivePanelHost.Visibility == Visibility.Visible)
+        {
+            return;
+        }
         if (!_liveChromeVisible)
         {
             ShowLiveChrome(true);
@@ -3468,7 +3627,7 @@ public sealed partial class PlayerPage : Page
 
     /// <summary>
     /// 横屏直播的键盘映射（对齐 Android 遥控器）：↑↓ 换台 · ←→ 换线 · 空格 暂停 ·
-    /// Enter 频道列表 · E 节目单 · F 收藏 · Esc 收起 / 返回；控制栏收起时任意键先唤出。
+    /// Enter 频道列表 · E 节目单 · F 收藏 · M 静音 · S 截图 · Esc 收起 / 返回；控制栏收起时任意键先唤出。
     /// </summary>
     private void PlayerPage_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -3493,8 +3652,17 @@ public sealed partial class PlayerPage : Page
             e.Handled = true;
             return;
         }
-        // 焦点在按钮上时：空格 / 回车让按钮自己响应（避免双触发），其它快捷键照常。
-        var onButton = FocusManager.GetFocusedElement(XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase;
+        // 焦点在按钮上时：空格 / 回车让按钮自己响应（避免双触发）；在音量滑块上时方向键交给滑块。
+        // 全屏控制栏在独立置顶窗里，OriginalSource 才是那个窗口里的聚焦元素。
+        var src = e.OriginalSource ?? FocusManager.GetFocusedElement(XamlRoot);
+        var onButton = IsInsideButton(src) ||
+                       FocusManager.GetFocusedElement(XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase;
+        var onSlider = IsInsideSlider(src);
+        if (onSlider && e.Key is Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Right
+                or Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down)
+        {
+            return;
+        }
         switch (e.Key)
         {
             case Windows.System.VirtualKey.Escape:
@@ -3539,6 +3707,14 @@ public sealed partial class PlayerPage : Page
                 break;
             case Windows.System.VirtualKey.F:
                 LiveFavorite_Click(sender, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.M:
+                _ = ToggleMuteAsync();
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.S:
+                _ = SaveScreenshotAsync();
                 e.Handled = true;
                 break;
         }
