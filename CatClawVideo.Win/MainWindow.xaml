@@ -117,7 +117,7 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <TextBlock x:Name="RailVersionText" Text="V 0.5.3" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                        <TextBlock x:Name="RailVersionText" Text="V 0.6.0" FontFamily="{StaticResource MonoFont}" FontSize="9"
                                    CharacterSpacing="80" Foreground="{StaticResource FaintBrush}"
                                    HorizontalAlignment="Center" Margin="0,0,0,2" />
                     </StackPanel>

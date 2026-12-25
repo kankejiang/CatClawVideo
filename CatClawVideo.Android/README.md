@@ -118,6 +118,10 @@ https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935109312.jpg
 - **本地导入订阅**：源配置页「从本地导入订阅」走系统文件选择器（SAF），校验后按内容哈希复制到
   `files/subscriptions/local-<hash>.json`，地址记作 `file://…`（同样支持 `#line=N` 与启动恢复）；
   `SubscriptionDecoder.fetchLocal()` 从本地文件解码，兼容 UTF-16 BOM，不走需要 URL 的 `jiemi.php` 通道
+- **本地猫源 / zip 智能识别**：同一个「从本地导入订阅 / 猫源」入口会先看 ZIP 内容：含 `index.js`
+  的猫源包安全解压到 `files/node-runtime/local-bundles/<hash>`，地址记作 `catbundle://<hash>`，
+  重启后由 `NodeCatRuntime` 直接读私有 bundle；普通 TVBox / 影视仓配置 zip 会自动抽出可解析的
+  json / txt 配置，走普通本地订阅。解压有 zip-slip、总量 / 单文件上限与 `index.js.md5` 校验。
 
 ### 2. spider jar 运行时（`data/provider/SpiderJarRuntime.kt`）
 原版 `DexSpiderRuntime` 51 KB 的核心约束逐条保留：
@@ -447,27 +451,31 @@ adb logcat -s CatClawSelfTest
 |---|---|---|
 | 订阅解析 | ✅ | TVBox / 影视仓 / 猫爪源，含多仓递归与三重解密 |
 | 多仓选线 | ✅ | 探测到 `urls` 先让用户选线，选中结果以 `#line=N` 持久化 |
-| 订阅管理 | ✅ | 源配置页列出历史订阅，可切换/移除（当前项标记）；支持从本地文件导入订阅 |
+| 订阅管理 | ✅ | 源配置页列出历史订阅，可切换/移除（当前项标记）；支持从本地文件导入订阅 / 猫源 zip 并智能识别 |
 | MacCMS 片源 | ✅ | JSON + XML 双协议 |
 | spider jar | ✅ | 含 FishGuard 加固包初始化 |
 | 首页海报墙 | ✅ | 分类切换 + 分页滚动加载 |
 | 分类筛选器 | ✅ | 顶栏漏斗入口 + 分组芯片弹层，按分类记忆筛选条件 |
 | 搜索 | ✅ | 跨源聚合，标题精确优先，边搜边出结果 |
 | 详情 | ✅ | 线路切换 + 剧集网格 + 收藏 + 续播定位 |
+| 演职员 / 演员资料 | ✅ | 源 `vod_actor` / `vod_director` / `vod_writer` 优先；缺失时豆瓣公开接口补真实演员头像、角色与导演；点击演员弹出影人资料和代表作品 |
+| 选集分页 | ✅ | 详情页每页 20 集，页码 + 上一页 / 下一页，不再一次性平铺全部剧集 |
+| 遥控器 / D-pad | ✅ | 播放器控制条、进度条、演职员横向列表、选集网格、演员资料弹窗和底部弹层均可聚焦；选集上下自动滚动，弹层打开即聚焦首个可操作项并支持返回关闭 |
 | 播放 | ✅ | Media3 ExoPlayer，header 透传 / HLS / 自动换线 / 选集弹层 |
 | 继续观看 / 收藏 | ✅ | 进度条 + 一键续播 |
 | 弹幕 | ✅ | 订阅 `danmaku` 模板 → XML/弹弹play JSON，按帧渲染 |
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testArm64DebugUnitTest`），**80 个用例全绿**：
+纯 JVM 单元测试（`./gradlew :app:testArm64DebugUnitTest`），**148 个用例全绿**（节选）：
 
 ```
-ParserTest > 28 tests, 28 passed
+ParserTest > 31 tests, 31 passed
 LiveVisualsTest > 16 tests, 16 passed（直播页布局形态 / 列宽 / 徽标 / EPG 窗口 / 日期条）
 LiveSessionTest > 10 tests, 10 passed（选中源持久化 / 合并 / 返回缓存 / 外部改源 / 滚动恢复）
 LivePreviewTest > 7 tests, 7 passed（列表预览交接 gate / 同名多线路初始线路）
 LivePlayerVisualsTest > 19 tests, 19 passed（新版直播播放页：节目卡 / 回看 / 线路 / 叠加 / 状态）
+LocalCatBundleTest > 5 tests, 5 passed（本地猫源 zip 解压 / MD5 校验 / 路径穿越 / TVBox zip 配置识别）
 ```
 
 覆盖的回归点包括：三重解密（含盐前缀非 4 倍数形态）、多仓展开、裸 MacCMS 自动识别、

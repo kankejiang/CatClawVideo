@@ -116,7 +116,34 @@ data class VodEpisode(
 data class VodDetail(
     val sources: List<VodPlaySource> = emptyList(),
     val content: String? = null,
+    /** 导演（详情接口 `vod_director` / XML `director`），可能为空。 */
+    val director: String? = null,
+    /** 编剧（详情接口 `vod_writer`），可能为空。 */
+    val writers: String? = null,
+    /** 演员名列表（`vod_actor` 按常见分隔符拆分）。 */
+    val actors: List<String> = emptyList(),
+    /** 外部演职员接口补出的富信息（头像 / 角色），源字段通常没有这些。 */
+    val cast: List<CastMember> = emptyList(),
 )
+
+/** 演职员条目：姓名、角色名与可选的演员头像 URL。 */
+data class CastMember(
+    val name: String,
+    val character: String? = null,
+    val avatarUrl: String? = null,
+    val doubanId: String? = null,
+)
+
+/** 把 `vod_actor` / `vod_director` 这类多人文本拆成可展示的姓名列表。 */
+fun parsePeople(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw
+        .trim()
+        .split(Regex("[,，、/|;；]"))
+        .map { it.trim().trim(' ', '\t', '\u3000') }
+        .filter { it.isNotEmpty() && it != "未知" && it != "暂无" }
+        .distinct()
+}
 
 /** 播放请求（进入播放页的统一参数）。 */
 data class PlayRequest(

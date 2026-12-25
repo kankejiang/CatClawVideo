@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.catclaw.video.ui
 
 import android.app.Activity
@@ -143,6 +145,7 @@ import com.catclaw.video.data.provider.WebPlaybackResolver
 import com.catclaw.video.ui.components.DanmakuSearchDialog
 import com.catclaw.video.ui.components.DanmakuSettingsDialog
 import com.catclaw.video.ui.components.DlnaCastDialog
+import com.catclaw.video.ui.components.DotSliderThumb
 import com.catclaw.video.ui.components.EpisodePickerSheet
 import com.catclaw.video.ui.components.SubtitleSearchDialog
 import com.catclaw.video.ui.components.focusRing
@@ -1662,6 +1665,7 @@ fun PlayerScreen(
                             activeTrackColor = CatClaw.colors.brand,
                             inactiveTrackColor = Color.White.copy(alpha = 0.28f),
                         ),
+                        thumb = { DotSliderThumb(color = CatClaw.colors.brand) },
                     )
                     Text(
                         text = formatTime(durationMs),

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
@@ -82,7 +83,14 @@ fun CatClawScreen(
         if (background != null) {
             Box(modifier = Modifier.fillMaxSize()) { background() }
         }
-        Column(modifier = Modifier.fillMaxSize()) {
+        // 横屏时导航栏在右侧；给整页补左右安全区，避免顶栏动作和右栏选集被系统栏裁切。
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                ),
+        ) {
             if (topBar != null) {
                 Box(modifier = Modifier.statusBarsPadding()) { topBar() }
             }
@@ -121,7 +129,13 @@ fun CatClawTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.focusRing(
+                    RoundedCornerShape(Radius.pill),
+                    scaleOnFocus = false,
+                ),
+            ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "返回",

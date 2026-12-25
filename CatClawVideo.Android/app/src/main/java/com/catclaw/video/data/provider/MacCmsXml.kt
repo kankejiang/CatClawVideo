@@ -4,6 +4,7 @@ import com.catclaw.video.data.model.VodCategory
 import com.catclaw.video.data.model.VodEpisode
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
+import com.catclaw.video.data.model.parsePeople
 import java.io.StringReader
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -28,6 +29,8 @@ import org.xml.sax.InputSource
  * </ul>
  */
 object MacCmsXml {
+
+    data class Credits(val director: String?, val writers: String?, val actors: List<String>)
 
     /** 响应体是不是 XML（JSON 永远不以 `<` 开头，够用来分流）。 */
     fun looksLikeXml(raw: String?): Boolean {
@@ -109,6 +112,25 @@ object MacCmsXml {
         if (nodes.length == 0) return null
         val el = nodes.item(0) as? Element ?: return null
         return SpiderJsonParser.htmlToText(el.textContent ?: "").ifEmpty { null }
+    }
+
+    /**
+     * 演职员：MacCMS XML 详情把 `director` / `actor` 放在 `<video>` 属性上
+     * （部分实现写成 `vod_director` / `vod_actor`）。
+     */
+    fun parseCredits(raw: String): Credits {
+        val doc = parse(raw) ?: return Credits(null, null, emptyList())
+        val video = doc.getElementsByTagName("video").item(0) as? Element
+            ?: return Credits(null, null, emptyList())
+        fun value(vararg names: String): String =
+            names.firstNotNullOfOrNull { name ->
+                video.getAttribute(name)?.trim()?.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+        return Credits(
+            director = value("vod_director", "director").ifEmpty { null },
+            writers = value("vod_writer", "writer").ifEmpty { null },
+            actors = parsePeople(value("vod_actor", "actor")),
+        )
     }
 
     /**

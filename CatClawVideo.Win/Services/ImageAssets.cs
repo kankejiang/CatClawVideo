@@ -50,6 +50,8 @@ public sealed class Film
     public string Director { get; set; } = "";
     public string Writer { get; set; } = "";
     public string Cast { get; set; } = "";
+    /// <summary>外部演职员接口补出的头像 / 角色；源通常只有 Cast 姓名。</summary>
+    public List<CastCredit> CastCredits { get; set; } = new();
     public string Region { get; set; } = "";
     public string Language { get; set; } = "";
     public string Note { get; set; } = "";

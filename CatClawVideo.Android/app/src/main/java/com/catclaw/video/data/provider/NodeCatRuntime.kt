@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.subscription.LocalCatBundleStore
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -55,6 +56,9 @@ object NodeCatRuntime {
     @Volatile private var active: Active? = null
     @Volatile private var launchAttempted = false
 
+    fun isCatSourceUrl(url: String): Boolean =
+        isConfigUrl(url) || LocalCatBundleStore.isUrl(url)
+
     fun isConfigUrl(url: String): Boolean {
         val clean = url.trim().substringBefore('#').substringBefore('?').lowercase()
         return clean == "index.js.md5" || clean.endsWith("/index.js.md5")
@@ -69,7 +73,11 @@ object NodeCatRuntime {
 
     @Synchronized
     fun loadConfigJson(context: Context, sourceUrl: String): String {
-        val bundle = prepareBundle(context, sourceUrl)
+        val bundle = if (LocalCatBundleStore.isUrl(sourceUrl)) {
+            prepareLocalBundle(context, sourceUrl)
+        } else {
+            prepareBundle(context, sourceUrl)
+        }
         val loaded = ensureSession(context, bundle)
         val text = httpGet("http://127.0.0.1:${loaded.port}/config", local = true)
         val root = JSONObject(text)
@@ -120,6 +128,13 @@ object NodeCatRuntime {
             }
         }
         return Active(md5Text, index, config.takeIf { it.isFile }, sourceUrl.trim())
+    }
+
+    /** 本地猫源 zip 已在 [LocalCatBundleStore] 里解压到私有目录，直接复用，不再走网络。 */
+    private fun prepareLocalBundle(context: Context, sourceUrl: String): Active {
+        val loaded = LocalCatBundleStore.load(root(context), sourceUrl)
+            ?: throw IOException("本地猫源包不存在或已损坏，请重新选择 zip 导入")
+        return Active(loaded.md5, loaded.index, loaded.config, sourceUrl.trim())
     }
 
     private fun siblingConfigUrl(indexUrl: String): String {

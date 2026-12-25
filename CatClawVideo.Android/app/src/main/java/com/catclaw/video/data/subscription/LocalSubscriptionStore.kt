@@ -7,7 +7,11 @@ import java.security.MessageDigest
 data class LocalImportedSubscription(
     val url: String,
     val displayName: String,
+    val kind: LocalImportKind = LocalImportKind.Subscription,
 )
+
+/** 本地导入的类型：普通订阅配置，或本地猫源 bundle（zip）。 */
+enum class LocalImportKind { Subscription, CatBundle }
 
 /**
  * 本地导入的订阅文件。
@@ -21,6 +25,8 @@ object LocalSubscriptionStore {
 
     const val DIR_NAME = "subscriptions"
     const val MAX_BYTES = 8 * 1024 * 1024
+    /** 本地导入允许读取的原始文件上限（猫源 zip 往往比订阅 json 大）。 */
+    const val MAX_IMPORT_BYTES = 64 * 1024 * 1024
 
     private const val SCHEME = "file://"
     private const val DEFAULT_NAME = "本地订阅"

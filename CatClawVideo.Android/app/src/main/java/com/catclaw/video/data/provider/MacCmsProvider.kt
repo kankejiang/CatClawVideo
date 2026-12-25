@@ -177,7 +177,14 @@ class MacCmsProvider {
         val raw = getJson(site, "ac=videolist&ids=" + enc(item.id))
         if (raw.isBlank()) return VodDetail()
         if (MacCmsXml.looksLikeXml(raw)) {
-            return VodDetail(MacCmsXml.parsePlaySources(raw), MacCmsXml.parseIntro(raw))
+            val credits = MacCmsXml.parseCredits(raw)
+            return VodDetail(
+                sources = MacCmsXml.parsePlaySources(raw),
+                content = MacCmsXml.parseIntro(raw),
+                director = credits.director,
+                writers = credits.writers,
+                actors = credits.actors,
+            )
         }
         return try {
             val root = JsonParser.parseString(raw).asJsonObject
@@ -214,7 +221,13 @@ class MacCmsProvider {
             val intro = SpiderJsonParser.htmlToText(o.looseStr("vod_content"))
                 .ifEmpty { SpiderJsonParser.htmlToText(o.looseStr("vod_blurb")) }
                 .ifEmpty { null }
-            VodDetail(out, intro)
+            VodDetail(
+                sources = out,
+                content = intro,
+                director = o.looseStr("vod_director").trim().ifEmpty { null },
+                writers = o.looseStr("vod_writer").trim().ifEmpty { null },
+                actors = com.catclaw.video.data.model.parsePeople(o.looseStr("vod_actor")),
+            )
         } catch (e: Throwable) {
             providerLog("[detail] ${site.name} 解析失败：${e.message}")
             VodDetail()

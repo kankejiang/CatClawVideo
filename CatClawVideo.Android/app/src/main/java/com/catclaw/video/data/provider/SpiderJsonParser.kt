@@ -8,6 +8,7 @@ import com.catclaw.video.data.model.VodFilterGroup
 import com.catclaw.video.data.model.VodFilterValue
 import com.catclaw.video.data.model.VodItem
 import com.catclaw.video.data.model.VodPlaySource
+import com.catclaw.video.data.model.parsePeople
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -150,15 +151,24 @@ object SpiderJsonParser {
      */
     fun parseDetail(json: String): VodDetail {
         val root = parseObj(json) ?: return VodDetail()
-        return VodDetail(sourcesFrom(root), contentFrom(root))
+        val first = firstDetailObject(root)
+        return VodDetail(
+            sources = sourcesFrom(root),
+            content = contentFrom(root),
+            director = first?.looseStr("vod_director")?.trim()?.ifEmpty { null },
+            writers = first?.looseStr("vod_writer")?.trim()?.ifEmpty { null },
+            actors = parsePeople(first?.looseStr("vod_actor")),
+        )
+    }
+
+    private fun firstDetailObject(root: JsonObject): JsonObject? {
+        val list = root.get("list") ?: return null
+        if (!list.isJsonArray || list.asJsonArray.size() == 0) return null
+        return list.asJsonArray[0]?.takeIf { it.isJsonObject }?.asJsonObject
     }
 
     private fun contentFrom(root: JsonObject): String? {
-        val list = root.get("list") ?: return null
-        if (!list.isJsonArray || list.asJsonArray.size() == 0) return null
-        val first = list.asJsonArray[0]
-        if (!first.isJsonObject) return null
-        val o = first.asJsonObject
+        val o = firstDetailObject(root) ?: return null
         return htmlToText(o.looseStr("vod_content"))
             .ifEmpty { htmlToText(o.looseStr("vod_blurb")) }
             .ifEmpty { null }

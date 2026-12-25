@@ -350,10 +350,14 @@
                                     </Border>
                                     <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                         <Grid>
-                                            <TextBlock Text="主演" Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                            <TextBlock Text="演员" Style="{StaticResource MonoFaintText}" FontSize="9.5"
                                                        CharacterSpacing="80" />
-                                            <TextBlock x:Name="CastText" Text="—" Style="{StaticResource BodyPaperText}"
-                                                       FontSize="12.5" HorizontalAlignment="Left" Margin="110,0,0,0" TextWrapping="Wrap" />
+                                            <ScrollViewer Margin="110,0,0,0" HorizontalScrollBarVisibility="Auto"
+                                                          HorizontalScrollMode="Enabled"
+                                                          VerticalScrollBarVisibility="Disabled"
+                                                          VerticalScrollMode="Disabled">
+                                                <StackPanel x:Name="CastPanel" Orientation="Horizontal" Spacing="10" />
+                                            </ScrollViewer>
                                         </Grid>
                                     </Border>
                                     <Border Padding="0,10" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">

@@ -20,9 +20,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +55,9 @@ fun CrossSourceSearchSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = CatClaw.colors
-    CatClawSheet(onDismiss = onDismiss) {
+    val firstFocus = remember { FocusRequester() }
+    val firstCandidate = candidates.firstOrNull()
+    CatClawSheet(onDismiss = onDismiss, contentFocus = firstFocus) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -75,7 +80,6 @@ fun CrossSourceSearchSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                CatClawChip(text = "关闭", selected = false, onClick = onDismiss)
             }
             Spacer(Modifier.height(Space.sm))
             Text(
@@ -124,7 +128,13 @@ fun CrossSourceSearchSheet(
                         color = colors.textTertiary,
                     )
                     Spacer(Modifier.height(Space.sm))
-                    if (sitesTotal > 0) GhostButton(text = "重新搜索", onClick = onRetry)
+                    if (sitesTotal > 0) {
+                        GhostButton(
+                            text = "重新搜索",
+                            onClick = onRetry,
+                            modifier = Modifier.focusRequester(firstFocus),
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -142,6 +152,14 @@ fun CrossSourceSearchSheet(
                                 .clip(RoundedCornerShape(Radius.md))
                                 .background(colors.surfaceElevated)
                                 .border(1.dp, colors.hairline, RoundedCornerShape(Radius.md))
+                                .focusRing(RoundedCornerShape(Radius.md), scaleOnFocus = false)
+                                .then(
+                                    if (candidate === firstCandidate) {
+                                        Modifier.focusRequester(firstFocus)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable(enabled = enabled) { onPick(candidate.item) }
                                 .padding(horizontal = Space.md, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

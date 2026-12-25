@@ -1,22 +1,30 @@
 package com.catclaw.video.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,9 +40,8 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.catclaw.video.data.model.SpiderKind
@@ -57,26 +68,68 @@ import com.catclaw.video.ui.theme.CatClawShape
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Sizes
 import com.catclaw.video.ui.theme.Space
+import kotlinx.coroutines.delay
 
 /**
  * 底部弹层的公共外壳参数：统一圆角、统一把手、统一底色。
- * 各页面不要再直接调 [ModalBottomSheet]，保持弹层观感一致。
+ * 各页面不要再直接调 ModalBottomSheet；这里改用 Dialog 承载，保证 Android TV 遥控器
+ * 的焦点能真正进入弹层（Material3 ModalBottomSheet 在电视上初始焦点不可靠）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CatClawSheet(
     onDismiss: () -> Unit,
+    contentFocus: FocusRequester? = null,
     content: @Composable () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = CatClaw.colors.surface,
-        contentColor = CatClaw.colors.textPrimary,
-        scrimColor = CatClaw.colors.scrim.copy(alpha = 0.55f),
-        dragHandle = { CatClawSheetHandle() },
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(contentFocus) {
+        delay(220)
+        runCatching { (contentFocus ?: closeFocus).requestFocus() }
+    }
+    BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CatClaw.colors.scrim.copy(alpha = 0.55f))
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            },
     ) {
-        content()
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                ),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+            color = CatClaw.colors.surface,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.xs, end = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        CatClawSheetHandle()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .focusRequester(closeFocus)
+                            .focusRing(RoundedCornerShape(Radius.sm), scaleOnFocus = false)
+                            .clickableNoRipple(onDismiss)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text("关闭", color = CatClaw.colors.brand)
+                    }
+                }
+                content()
+            }
+        }
     }
 }
 
@@ -96,6 +149,7 @@ fun SitePickerSheet(
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val firstFocus = remember { FocusRequester() }
     val filtered = remember(sites, query) {
         val kw = query.trim()
         if (kw.isEmpty()) sites else sites.filter { it.name.contains(kw, ignoreCase = true) }
@@ -109,7 +163,7 @@ fun SitePickerSheet(
         listState.scrollToItem(sitePickerInitialIndex(filtered, currentKey))
     }
 
-    CatClawSheet(onDismiss = onDismiss) {
+    CatClawSheet(onDismiss = onDismiss, contentFocus = firstFocus) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,6 +201,7 @@ fun SitePickerSheet(
                 onValueChange = { query = it },
                 onSearch = {},
                 placeholder = "搜索站点名",
+                focusRequester = firstFocus,
             )
             Spacer(Modifier.height(Space.sm))
             if (filtered.isEmpty()) {
@@ -252,6 +307,7 @@ fun EpisodePickerSheet(
     onDismiss: () -> Unit,
 ) {
     var currentSource by remember { mutableIntStateOf(sourceIndex.coerceAtLeast(0)) }
+    val firstFocus = remember { FocusRequester() }
     val episodes = sources.getOrNull(currentSource)?.episodes.orEmpty()
 
     // 弹层高度跟着内容走：只有 1 集时不该占满 82% 屏幕（那会像加载失败）。
@@ -261,7 +317,7 @@ fun EpisodePickerSheet(
     val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.82f).dp
     val sheetHeight = if (estimated < maxHeight) estimated else maxHeight
 
-    CatClawSheet(onDismiss = onDismiss) {
+    CatClawSheet(onDismiss = onDismiss, contentFocus = firstFocus) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -317,6 +373,9 @@ fun EpisodePickerSheet(
                                     RoundedCornerShape(Radius.sm),
                                 )
                                 .focusRing(RoundedCornerShape(Radius.sm))
+                                .then(
+                                    if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
+                                )
                                 .clickable { onPick(currentSource, index) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -383,9 +442,10 @@ fun FilterSheet(
     val selected = remember(groups) {
         androidx.compose.runtime.mutableStateMapOf<String, String>().apply { putAll(initial) }
     }
+    val firstFocus = remember { FocusRequester() }
     val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.78f).dp
 
-    CatClawSheet(onDismiss = onDismiss) {
+    CatClawSheet(onDismiss = onDismiss, contentFocus = firstFocus) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -436,6 +496,14 @@ fun FilterSheet(
                                         if (active) selected.remove(group.key)
                                         else selected[group.key] = value.param
                                     },
+                                    modifier = if (
+                                        group === groups.firstOrNull() &&
+                                        value === group.values.firstOrNull()
+                                    ) {
+                                        Modifier.focusRequester(firstFocus)
+                                    } else {
+                                        Modifier
+                                    },
                                 )
                             }
                         }
@@ -477,11 +545,12 @@ fun LinePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val rowHeight = 56
+    val firstFocus = remember { FocusRequester() }
     val estimated = (128 + lines.size * rowHeight).dp
     val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.82f).dp
     val sheetHeight = if (estimated < maxHeight) estimated else maxHeight
 
-    CatClawSheet(onDismiss = onDismiss) {
+    CatClawSheet(onDismiss = onDismiss, contentFocus = firstFocus) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -506,6 +575,9 @@ fun LinePickerSheet(
                             .fillMaxWidth()
                             .clip(CatClawShape.card)
                             .focusRing(CatClawShape.card, scaleOnFocus = false)
+                            .then(
+                                if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
+                            )
                             .clickable { onPick(index) }
                             .padding(horizontal = Space.md, vertical = Space.md),
                         verticalAlignment = Alignment.CenterVertically,

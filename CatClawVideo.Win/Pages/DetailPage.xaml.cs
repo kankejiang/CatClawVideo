@@ -3,12 +3,23 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace CatClawVideo.Win.Pages;
 
 public sealed partial class DetailPage : Page
 {
+    private static readonly Windows.UI.Color[] CastColors =
+    {
+        Windows.UI.Color.FromArgb(255, 183, 90, 67),
+        Windows.UI.Color.FromArgb(255, 79, 122, 134),
+        Windows.UI.Color.FromArgb(255, 123, 102, 77),
+        Windows.UI.Color.FromArgb(255, 110, 91, 132),
+        Windows.UI.Color.FromArgb(255, 68, 112, 90),
+        Windows.UI.Color.FromArgb(255, 138, 93, 108),
+    };
+
     private Film _film = new();
     private int _episode = 1;
     private bool _favorite;
@@ -156,6 +167,12 @@ public sealed partial class DetailPage : Page
                 }
             }
             ShowFilm();
+            if (string.IsNullOrWhiteSpace(_film.Cast) ||
+                _film.CastCredits.Count == 0 ||
+                string.IsNullOrWhiteSpace(_film.Director))
+            {
+                _ = EnrichCreditsAsync(_film);
+            }
         }
         if (_film.IsReal && _film.PlayLines.Count == 0)
         {
@@ -165,6 +182,24 @@ public sealed partial class DetailPage : Page
         {
             await StartPreviewAsync();
         }
+    }
+
+    /// <summary>订阅详情缺演职员时，用豆瓣公开接口异步补姓名/头像/角色；失败不影响页面。</summary>
+    private async Task EnrichCreditsAsync(Film film)
+    {
+        var credits = await DoubanCreditsService.LookupAsync(film.Title, film.Year);
+        if (credits is null || !ReferenceEquals(_film, film)) return;
+        if (credits.Actors.Count > 0)
+        {
+            _film.CastCredits = credits.Actors.ToList();
+            _film.Cast = string.Join(" / ", credits.Actors.Select(a => a.Name));
+        }
+        if (string.IsNullOrWhiteSpace(_film.Director) && !string.IsNullOrWhiteSpace(credits.Director))
+        {
+            _film.Director = credits.Director;
+        }
+        BuildCastPanel(_film.Cast, _film.CastCredits);
+        DirectorText.Text = string.IsNullOrWhiteSpace(_film.Director) ? "—" : _film.Director;
     }
 
     private void ShowFilm()
@@ -192,8 +227,8 @@ public sealed partial class DetailPage : Page
             ? Visibility.Collapsed
             : Visibility.Visible;
         DirectorText.Text = _film.Director;
-        WriterText.Text = _film.Writer;
-        CastText.Text = _film.Cast;
+        WriterText.Text = string.IsNullOrWhiteSpace(_film.Writer) ? "—" : _film.Writer;
+        BuildCastPanel(_film.Cast, _film.CastCredits);
         RegionText.Text = _film.Region;
         LanguageText.Text = _film.Language;
         NoteText.Text = _film.Note;
@@ -223,6 +258,258 @@ public sealed partial class DetailPage : Page
         BuildEpisodes();
         BuildRelated();
         OnFilmShownForPreview();
+    }
+
+    /// <summary>
+    /// 演员行：外部接口有时返回真实头像和角色名；没有图时用姓名首字兜底。
+    /// 点击头像/姓名弹出演员资料与代表作品。
+    /// </summary>
+    private void BuildCastPanel(string? cast, IReadOnlyList<CastCredit>? credits = null)
+    {
+        CastPanel.Children.Clear();
+        var members = credits is { Count: > 0 }
+            ? credits.ToList()
+            : SplitCast(cast).Select(name => new CastCredit(name, null, null, null)).ToList();
+        if (members.Count == 0)
+        {
+            CastPanel.Children.Add(new TextBlock
+            {
+                Text = "—",
+                FontSize = 12.5,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            return;
+        }
+
+        foreach (var member in members)
+        {
+            var name = member.Name;
+            var color = CastColors[(name.GetHashCode() & int.MaxValue) % CastColors.Length];
+            var avatar = new PersonPicture
+            {
+                Width = 42,
+                Height = 42,
+                DisplayName = name,
+                Initials = FirstInitial(name),
+                Background = new SolidColorBrush(color),
+            };
+            if (!string.IsNullOrWhiteSpace(member.AvatarUrl))
+            {
+                _ = LoadCastAvatarAsync(avatar, member.AvatarUrl);
+            }
+
+            var label = new TextBlock
+            {
+                Text = name,
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                TextAlignment = TextAlignment.Center,
+                MaxWidth = 68,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            var content = new StackPanel
+            {
+                Width = 72,
+                Spacing = 5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            content.Children.Add(avatar);
+            content.Children.Add(label);
+            if (!string.IsNullOrWhiteSpace(member.Character))
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = member.Character,
+                    FontSize = 10,
+                    Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                    TextAlignment = TextAlignment.Center,
+                    MaxWidth = 68,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                });
+            }
+
+            var button = new Button
+            {
+                Content = content,
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                MinWidth = 0,
+                MinHeight = 0,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Top,
+                UseSystemFocusVisuals = true,
+            };
+            ToolTipService.SetToolTip(button, $"查看 {name} 的资料");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{name}，查看演员资料");
+            button.Click += async (_, _) => await ShowActorInfoAsync(member);
+            CastPanel.Children.Add(button);
+        }
+    }
+
+    private async Task ShowActorInfoAsync(CastCredit member)
+    {
+        var profile = await DoubanCreditsService.LookupCelebrityAsync(member.DoubanId);
+        var content = new StackPanel { Spacing = 10, MaxWidth = 500 };
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        var avatar = new PersonPicture
+        {
+            Width = 64,
+            Height = 64,
+            DisplayName = member.Name,
+            Initials = FirstInitial(member.Name),
+            Background = new SolidColorBrush(
+                CastColors[(member.Name.GetHashCode() & int.MaxValue) % CastColors.Length]),
+        };
+        var avatarBitmap = await LoadAvatarBitmapAsync(member.AvatarUrl);
+        if (avatarBitmap is not null) avatar.ProfilePicture = avatarBitmap;
+        header.Children.Add(avatar);
+        var heading = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        heading.Children.Add(new TextBlock
+        {
+            Text = profile?.Name ?? member.Name,
+            FontSize = 21,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = (Brush)Application.Current.Resources["PaperBrush"],
+        });
+        if (!string.IsNullOrWhiteSpace(profile?.LatinName))
+        {
+            heading.Children.Add(new TextBlock
+            {
+                Text = profile!.LatinName,
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(member.Character))
+        {
+            heading.Children.Add(new TextBlock
+            {
+                Text = $"本片角色 · {member.Character}",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+            });
+        }
+        header.Children.Add(heading);
+        content.Children.Add(header);
+
+        if (profile is not null)
+        {
+            foreach (var pair in profile.Info.Take(4))
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                row.Children.Add(new TextBlock
+                {
+                    Text = pair.Key,
+                    Width = 64,
+                    FontSize = 11,
+                    Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                });
+                row.Children.Add(new TextBlock
+                {
+                    Text = pair.Value,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = (Brush)Application.Current.Resources["PaperBrush"],
+                });
+                content.Children.Add(row);
+            }
+            if (!string.IsNullOrWhiteSpace(profile.ShortInfo))
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = profile.ShortInfo,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                });
+            }
+            if (profile.Works.Count > 0)
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = "代表作品",
+                    FontSize = 14,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = (Brush)Application.Current.Resources["PaperBrush"],
+                    Margin = new Thickness(0, 4, 0, 0),
+                });
+                foreach (var work in profile.Works.Take(10))
+                {
+                    var meta = string.Join(" · ", new[]
+                    {
+                        work.Year,
+                        work.Rating is null ? null : "★ " + work.Rating,
+                        work.Role,
+                    }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                    content.Children.Add(new TextBlock
+                    {
+                        Text = meta.Length == 0 ? work.Title : $"{work.Title}\n{meta}",
+                        FontSize = 12,
+                        TextWrapping = TextWrapping.Wrap,
+                        Foreground = (Brush)Application.Current.Resources["PaperBrush"],
+                    });
+                }
+            }
+        }
+        else
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = "暂无更多资料",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+            });
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "演员资料",
+            Content = new ScrollViewer
+            {
+                Content = content,
+                MaxHeight = 420,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            },
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+        await dialog.ShowAsync();
+    }
+
+    private static async Task<BitmapImage?> LoadAvatarBitmapAsync(string? avatarUrl)
+    {
+        if (string.IsNullOrWhiteSpace(avatarUrl)) return null;
+        var path = await DoubanCreditsService.CacheAvatarAsync(avatarUrl);
+        return path is null ? null : new BitmapImage(new Uri(path));
+    }
+
+    private async Task LoadCastAvatarAsync(PersonPicture picture, string? avatarUrl)
+    {
+        var bitmap = await LoadAvatarBitmapAsync(avatarUrl);
+        if (bitmap is null) return;
+        DispatcherQueue.TryEnqueue(() => picture.ProfilePicture = bitmap);
+    }
+
+    private static List<string> SplitCast(string? cast) =>
+        (cast ?? "")
+            .Split(
+                new[] { ',', '，', '、', '/', '|', ';', '；' },
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct()
+            .ToList();
+
+    private static string FirstInitial(string name)
+    {
+        var trimmed = name.Trim();
+        if (trimmed.Length == 0) return "?";
+        return System.Globalization.StringInfo.GetNextTextElement(trimmed);
     }
 
     private void UpdateLineMenu()

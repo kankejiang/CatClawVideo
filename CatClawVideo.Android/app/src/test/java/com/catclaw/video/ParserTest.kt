@@ -1,6 +1,8 @@
 package com.catclaw.video
 
 import com.catclaw.video.data.danmaku.DanmakuSource
+import com.catclaw.video.data.model.parsePeople
+import com.catclaw.video.data.provider.MacCmsXml
 import com.catclaw.video.data.provider.SpiderJsonParser
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
@@ -425,5 +427,38 @@ class ParserTest {
             "{\"a\":1}",
             SubscriptionDecoder.stripJsonComments("{/*c*/\"a\":1}"),
         )
+    }
+
+    // ── 演员 / 导演字段 ─────────────────────────────────────────
+
+    @Test
+    fun `people names are split on common tvbox separators`() {
+        assertEquals(
+            listOf("张三", "李四", "王五"),
+            parsePeople(" 张三 / 李四、王五, 未知 "),
+        )
+        assertEquals(emptyList<String>(), parsePeople(""))
+        assertEquals(listOf("A", "B"), parsePeople("A|B;A"))
+    }
+
+    @Test
+    fun `spider detail parses director and actors`() {
+        val detail = SpiderJsonParser.parseDetail(
+            """{"list":[{"vod_director":"导演甲","vod_writer":"编剧甲 / 编剧乙","vod_actor":"张三 / 李四、未知","vod_content":"<p>剧情简介</p>"}]}"""
+        )
+        assertEquals("导演甲", detail.director)
+        assertEquals("编剧甲 / 编剧乙", detail.writers)
+        assertEquals(listOf("张三", "李四"), detail.actors)
+        assertTrue(detail.content.orEmpty().contains("剧情简介"))
+    }
+
+    @Test
+    fun `maccms xml credits are read from video attributes`() {
+        val credits = MacCmsXml.parseCredits(
+            """<rss><list><video director="导演乙" writer="编剧乙" actor="王五,赵六"><des>简介</des></video></list></rss>"""
+        )
+        assertEquals("导演乙", credits.director)
+        assertEquals("编剧乙", credits.writers)
+        assertEquals(listOf("王五", "赵六"), credits.actors)
     }
 }

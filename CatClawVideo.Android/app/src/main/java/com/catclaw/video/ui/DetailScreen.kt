@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.catclaw.video.ui
 
 import android.content.res.Configuration
@@ -10,8 +12,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -34,9 +39,16 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -50,7 +62,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,15 +81,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,6 +110,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.AudioAttributes
@@ -101,7 +128,9 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.catclaw.video.R
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.model.CastMember
 import com.catclaw.video.data.player.PlaybackRules
+import com.catclaw.video.data.douban.DoubanApi
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.VodEpisode
@@ -115,6 +144,7 @@ import com.catclaw.video.ui.components.CatClawScreen
 import com.catclaw.video.ui.components.CatClawChip
 import com.catclaw.video.ui.components.CatClawTopBar
 import com.catclaw.video.ui.components.CoverImage
+import com.catclaw.video.ui.components.DotSliderThumb
 import com.catclaw.video.ui.components.EmptyState
 import com.catclaw.video.ui.components.ErrorState
 import com.catclaw.video.ui.components.PosterThumb
@@ -191,15 +221,30 @@ internal fun DetailContentScreen(
     var resumeEpisodeIndex by remember { mutableIntStateOf(-1) }
     /** 剧情简介：详情接口的 `vod_content`，清洗成纯文本后展示。 */
     var intro by remember { mutableStateOf<String?>(null) }
+    var cast by remember { mutableStateOf<List<com.catclaw.video.data.model.CastMember>>(emptyList()) }
+    var director by remember { mutableStateOf<String?>(null) }
+    var writers by remember { mutableStateOf<String?>(null) }
+    var actorInfo by remember { mutableStateOf<com.catclaw.video.data.model.CastMember?>(null) }
     /** 详情页内嵌播放器当前选中的集。 */
     var selectedEpisodeIndex by remember { mutableIntStateOf(pendingReturn?.episodeIndex ?: 0) }
     /** 每次点播放/换集自增，驱动内嵌播放器起播。 */
     var playSignal by remember { mutableIntStateOf(0) }
     /** 自动连播切集计数：让内嵌播放器知道这次起播是自动的（不要弹出控制条）。 */
     var autoNextSignal by remember { mutableIntStateOf(0) }
+    /** 选集分页：默认每页 20 集，避免几十上百集直接铺在详情页底部。 */
+    var episodePage by remember(item.sourceKey, item.id) { mutableIntStateOf(0) }
 
     val currentSource = sources.getOrNull(selectedSourceIndex)
     val episodes = currentSource?.episodes.orEmpty()
+    val episodesPerPage = 20
+    val episodePageCount = if (episodes.isEmpty()) 1 else (episodes.size + episodesPerPage - 1) / episodesPerPage
+    LaunchedEffect(selectedSourceIndex, episodes.size, selectedEpisodeIndex) {
+        val target = (selectedEpisodeIndex / episodesPerPage).coerceIn(0, episodePageCount - 1)
+        if (target != episodePage) episodePage = target
+    }
+    val safeEpisodePage = episodePage.coerceIn(0, episodePageCount - 1)
+    val episodePageStart = safeEpisodePage * episodesPerPage
+    val visibleEpisodes = episodes.drop(episodePageStart).take(episodesPerPage)
 
     // 详情页若被导航保留在组合中，回前台时也要把选中项对齐到全屏里切到的线路/集。
     // 新组合（常规返回路径）则由 load() 读取同一份交接来恢复。
@@ -262,6 +307,12 @@ internal fun DetailContentScreen(
         }
         // 简介优先用详情接口的；列表/历史里带过就直接兜底
         intro = detail.content ?: item.content
+        // 源的 vod_actor 只有姓名；先兜底显示，随后外部 celebrities 接口补头像与角色
+        cast = detail.cast.ifEmpty {
+            detail.actors.map { com.catclaw.video.data.model.CastMember(it) }
+        }
+        director = detail.director
+        writers = detail.writers
         val history = container.resumeFor(item)
         resume = history
         resumeEpisodeIndex = -1
@@ -308,6 +359,17 @@ internal fun DetailContentScreen(
         }
         if (loaded.isEmpty() && message == null) message = "该站点没有返回可播放线路"
         loading = false
+        // 订阅源多半没有演职员：详情缺头像/角色时异步调豆瓣 celebrities 补齐，失败静默忽略。
+        if (cast.none { it.avatarUrl != null } || director.isNullOrBlank()) {
+            val title = item.title
+            val year = item.year
+            scope.launch {
+                val credits = DoubanApi.credits(title, year) ?: return@launch
+                if (credits.actors.isNotEmpty()) cast = credits.actors
+                if (director.isNullOrBlank()) director = credits.director
+                if (writers.isNullOrBlank()) writers = credits.writers
+            }
+        }
         message?.let { onDetailFailed?.invoke(item, it) }
     }
 
@@ -410,9 +472,18 @@ internal fun DetailContentScreen(
                         startPositionMs = startPos,
                         resumeText = resumeLine,
                         intro = intro,
+                        cast = cast,
+                        director = director,
+                        writers = writers,
                         favorite = favorite,
                         showPreview = Prefs.showPreview(context),
                         onToggleFavorite = { toggleFavorite() },
+                        onActorClick = { actorInfo = it },
+                        episodePage = safeEpisodePage,
+                        episodePageCount = episodePageCount,
+                        episodePageStart = episodePageStart,
+                        visibleEpisodes = visibleEpisodes,
+                        onEpisodePageChange = { episodePage = it },
                         onSelectSource = {
                             selectedSourceIndex = it
                             selectedEpisodeIndex = 0
@@ -496,11 +567,19 @@ internal fun DetailContentScreen(
                                             selectedEpisodeIndex = 0
                                         },
                                     )
+                                    EpisodePager(
+                                        page = safeEpisodePage,
+                                        pageCount = episodePageCount,
+                                        pageStart = episodePageStart,
+                                        pageEnd = episodePageStart + visibleEpisodes.size,
+                                        onPageChange = { episodePage = it },
+                                    )
                                     Spacer(Modifier.height(6.dp))
                                 }
                             }
 
-                            itemsIndexed(episodes, key = { index, ep -> "$selectedSourceIndex#$index#${ep.name}" }) { index, ep ->
+                            itemsIndexed(visibleEpisodes, key = { index, ep -> "$selectedSourceIndex#${episodePageStart + index}#${ep.name}" }) { localIndex, ep ->
+                                val index = episodePageStart + localIndex
                                 Box(modifier = Modifier.padding(horizontal = 6.dp)) {
                                     EpisodeCell(
                                         text = episodeLabel(ep.name, index),
@@ -509,6 +588,26 @@ internal fun DetailContentScreen(
                                             playSelected(index)
                                         },
                                     )
+                                }
+                            }
+
+                            if (cast.isNotEmpty() || !director.isNullOrBlank() || !writers.isNullOrBlank()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "cast") {
+                                    Column(
+                                        modifier = Modifier.padding(
+                                            start = Space.screenH,
+                                            end = Space.screenH,
+                                            top = Space.md,
+                                            bottom = Space.md,
+                                        ),
+                                    ) {
+                                        CastSection(
+                                            cast = cast,
+                                            director = director,
+                                            writers = writers,
+                                            onActorClick = { actorInfo = it },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -566,6 +665,9 @@ internal fun DetailContentScreen(
                 }
             }
         }
+        actorInfo?.let { member ->
+            ActorInfoDialog(member = member, onDismiss = { actorInfo = null })
+        }
     }
 }
 
@@ -602,6 +704,78 @@ private fun EpisodesHeader(
     }
 }
 
+/** 选集分页：只显示当前页，避免几十上百集一次性铺满详情页。 */
+@Composable
+private fun EpisodePager(
+    page: Int,
+    pageCount: Int,
+    pageStart: Int,
+    pageEnd: Int,
+    onPageChange: (Int) -> Unit,
+) {
+    if (pageCount <= 1) return
+    val colors = CatClaw.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "第 ${page + 1} / $pageCount 页 · ${pageStart + 1}-$pageEnd 集",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textTertiary,
+        )
+        Spacer(Modifier.weight(1f))
+        EpisodePageArrow(
+            icon = Icons.Default.ChevronLeft,
+            contentDescription = "上一页选集",
+            enabled = page > 0,
+            onClick = { onPageChange(page - 1) },
+        )
+        Spacer(Modifier.width(4.dp))
+        EpisodePageArrow(
+            icon = Icons.Default.ChevronRight,
+            contentDescription = "下一页选集",
+            enabled = page < pageCount - 1,
+            onClick = { onPageChange(page + 1) },
+        )
+    }
+}
+
+@Composable
+private fun EpisodePageArrow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = CatClaw.colors
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(if (enabled) colors.surface else colors.surfaceSunken)
+            .then(
+                if (enabled) {
+                    Modifier
+                        .focusRing(CircleShape, scaleOnFocus = false)
+                        .clickableNoRipple(onClick)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) colors.textPrimary else colors.textTertiary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
 /**
  * 横屏详情页：左侧 16:9 播放器 + 右侧信息/线路/选集。
  *
@@ -623,9 +797,18 @@ private fun DetailLandscape(
     startPositionMs: Long,
     resumeText: String?,
     intro: String?,
+    cast: List<com.catclaw.video.data.model.CastMember>,
+    director: String?,
+    writers: String?,
     favorite: Boolean,
     showPreview: Boolean,
     onToggleFavorite: () -> Unit,
+    onActorClick: (com.catclaw.video.data.model.CastMember) -> Unit,
+    episodePage: Int,
+    episodePageCount: Int,
+    episodePageStart: Int,
+    visibleEpisodes: List<VodEpisode>,
+    onEpisodePageChange: (Int) -> Unit,
     onSelectSource: (Int) -> Unit,
     onPlayEpisode: (Int) -> Unit,
     autoNextSignal: Int,
@@ -633,53 +816,98 @@ private fun DetailLandscape(
     onFullscreen: (Int, Long) -> Unit,
     onRecover: (() -> Unit)?,
 ) {
+    val episodeFocusRequesters = remember(visibleEpisodes.size) {
+        List(visibleEpisodes.size.coerceAtLeast(1)) { FocusRequester() }
+    }
+    val firstEpisodeFocus = episodeFocusRequesters.first()
+    val firstActorFocus = remember { FocusRequester() }
+    val episodeGridState = rememberLazyGridState()
+    val episodeScope = rememberCoroutineScope()
+    var focusedEpisodeIndex by remember { mutableIntStateOf(-1) }
+
+    fun episodeColumns(): Int {
+        val info = episodeGridState.layoutInfo.visibleItemsInfo
+        if (info.isEmpty()) return 1
+        return info.groupBy { it.offset.y }.values.maxOf { it.size }.coerceAtLeast(1)
+    }
+
+    fun moveEpisodeRow(delta: Int): Boolean {
+        val current = focusedEpisodeIndex
+        if (current !in visibleEpisodes.indices) return false
+        val target = current + delta * episodeColumns()
+        if (target !in visibleEpisodes.indices) return false
+        episodeScope.launch {
+            episodeGridState.animateScrollToItem(target)
+            delay(80)
+            runCatching { episodeFocusRequesters[target].requestFocus() }
+        }
+        return true
+    }
+
     Row(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = Space.screenH, vertical = Space.xs),
         horizontalArrangement = Arrangement.spacedBy(Space.md),
     ) {
-        // 左：播放器（宽屏优先，垂直居中；关掉预览时退回封面大图，保持版面不塌）
-        Box(
+        // 左：播放器靠上，和右侧选集/信息顶端齐平；演职员名单放在播放窗下面。
+        Column(
             modifier = Modifier
                 .weight(1.15f)
-                .align(Alignment.CenterVertically)
-                .clip(RoundedCornerShape(Radius.md))
-                .background(Color.Black),
+                .fillMaxHeight(),
         ) {
-            if (showPreview) {
-                DetailPlayer(
-                    container = container,
-                    item = item,
-                    source = source,
-                    sourceIndex = selectedSourceIndex,
-                    episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
-                    playSignal = playSignal,
-                    startPositionMs = startPositionMs,
-                    wide = false,
-                    autoNextSignal = autoNextSignal,
-                    onFullscreen = onFullscreen,
-                    onRecover = onRecover,
-                    onEnded = {
-                        if (selectedEpisodeIndex + 1 < episodes.size) {
-                            onAutoNextEpisode(selectedEpisodeIndex + 1)
-                        }
-                    },
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                    CoverImage(
-                        url = item.cover,
-                        contentDescription = item.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Radius.md))
+                    .background(Color.Black),
+            ) {
+                if (showPreview) {
+                    DetailPlayer(
+                        container = container,
+                        item = item,
+                        source = source,
+                        sourceIndex = selectedSourceIndex,
+                        episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                        playSignal = playSignal,
+                        startPositionMs = startPositionMs,
+                        wide = false,
+                        autoNextSignal = autoNextSignal,
+                        onFullscreen = onFullscreen,
+                        onRecover = onRecover,
+                        onEnded = {
+                            if (selectedEpisodeIndex + 1 < episodes.size) {
+                                onAutoNextEpisode(selectedEpisodeIndex + 1)
+                            }
+                        },
                     )
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                        CoverImage(
+                            url = item.cover,
+                            contentDescription = item.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
                 }
+            }
+            if (cast.isNotEmpty() || !director.isNullOrBlank() || !writers.isNullOrBlank()) {
+                Spacer(Modifier.height(Space.md))
+                CastSection(
+                    cast = cast,
+                    director = director,
+                    writers = writers,
+                    onActorClick = onActorClick,
+                    firstActorFocus = firstActorFocus,
+                    episodeFocus = firstEpisodeFocus,
+                )
             }
         }
 
         // 右：信息 + 线路 + 选集（整栏可滚动，选集自适应列宽）
         LazyVerticalGrid(
+            state = episodeGridState,
             columns = GridCells.Adaptive(minSize = 84.dp),
             modifier = Modifier
                 .weight(0.85f)
@@ -708,17 +936,49 @@ private fun DetailLandscape(
                         selectedSourceIndex = selectedSourceIndex,
                         onSelectSource = onSelectSource,
                     )
+                    EpisodePager(
+                        page = episodePage,
+                        pageCount = episodePageCount,
+                        pageStart = episodePageStart,
+                        pageEnd = episodePageStart + visibleEpisodes.size,
+                        onPageChange = onEpisodePageChange,
+                    )
                     Spacer(Modifier.height(6.dp))
                 }
             }
 
-            itemsIndexed(episodes, key = { index, ep -> "$selectedSourceIndex#$index#${ep.name}" }) { index, ep ->
+            itemsIndexed(visibleEpisodes, key = { index, ep -> "$selectedSourceIndex#${episodePageStart + index}#${ep.name}" }) { localIndex, ep ->
+                val index = episodePageStart + localIndex
                 EpisodeCell(
                     text = episodeLabel(ep.name, index),
                     highlighted = index == selectedEpisodeIndex,
                     onClick = { onPlayEpisode(index) },
+                    modifier = Modifier
+                        .focusRequester(episodeFocusRequesters[localIndex])
+                        .onFocusChanged {
+                            if (it.isFocused) focusedEpisodeIndex = localIndex
+                        }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                when (event.key) {
+                                    Key.DirectionUp -> moveEpisodeRow(-1)
+                                    Key.DirectionDown -> moveEpisodeRow(1)
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                        .then(
+                            if (index == episodePageStart && cast.isNotEmpty()) {
+                                Modifier.focusProperties { left = firstActorFocus }
+                            } else {
+                                Modifier
+                            }
+                        ),
                 )
             }
+
         }
     }
 }
@@ -878,6 +1138,398 @@ private fun DetailHero(
     }
 }
 
+/** 演职员行：外部接口有图时用真实演员照片，缺图时退回姓名首字；点击直接搜人。 */
+@Composable
+private fun CastSection(
+    cast: List<CastMember>,
+    director: String?,
+    writers: String?,
+    onActorClick: (CastMember) -> Unit,
+    firstActorFocus: FocusRequester? = null,
+    episodeFocus: FocusRequester? = null,
+) {
+    val colors = CatClaw.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "演职员",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 2.sp,
+                ),
+                color = colors.textTertiary,
+            )
+        }
+        if (!director.isNullOrBlank() || !writers.isNullOrBlank()) {
+            Spacer(Modifier.height(5.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (!director.isNullOrBlank()) {
+                    Text(
+                        text = "导演 · $director",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!writers.isNullOrBlank()) {
+                    Text(
+                        text = "编剧 · $writers",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (cast.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                cast.forEachIndexed { index, member ->
+                    val actorModifier = Modifier
+                        .then(
+                            if (index == 0 && firstActorFocus != null) {
+                                Modifier.focusRequester(firstActorFocus)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
+                            if (episodeFocus != null) {
+                                Modifier.focusProperties {
+                                    down = episodeFocus
+                                    if (index == cast.lastIndex) right = episodeFocus
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                    ActorAvatar(
+                        member = member,
+                        onClick = { onActorClick(member) },
+                        modifier = actorModifier,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActorAvatar(
+    member: CastMember,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CatClaw.colors
+    val name = member.name.trim()
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val avatarScope = rememberCoroutineScope()
+    Column(
+        modifier = modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .focusRing(RoundedCornerShape(8.dp), scaleOnFocus = false)
+            .bringIntoViewRequester(bringIntoView)
+            .onFocusChanged {
+                if (it.isFocused) {
+                    avatarScope.launch { bringIntoView.bringIntoView() }
+                }
+            }
+            .clickableNoRipple(onClick)
+            .padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ActorPhoto(member = member, size = 42.dp, contentDescription = "查看 $name 的资料")
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        val role = member.character?.trim().orEmpty()
+        if (role.isNotEmpty()) {
+            Text(
+                text = role,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActorPhoto(
+    member: CastMember,
+    size: Dp,
+    contentDescription: String?,
+) {
+    val name = member.name.trim()
+    val initial = name.firstOrNull()?.toString().orEmpty().ifEmpty { "?" }
+    val palette = listOf(
+        Color(0xFFB75A43), Color(0xFF4F7A86), Color(0xFF7B664D),
+        Color(0xFF6E5B84), Color(0xFF44705A), Color(0xFF8A5D6C),
+    )
+    val avatarColor = palette[(name.hashCode() and Int.MAX_VALUE) % palette.size]
+    val context = LocalContext.current
+    val avatarRequest = remember(member.avatarUrl) {
+        member.avatarUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            coil.request.ImageRequest.Builder(context)
+                .data(url)
+                .setHeader("Referer", "https://www.douban.com/")
+                .setHeader(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+                )
+                .crossfade(180)
+                .build()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(avatarColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initial,
+            color = Color.White,
+            fontSize = (size.value * 0.4f).sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (avatarRequest != null) {
+            coil.compose.AsyncImage(
+                model = avatarRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** 点击演员不再跳搜索，改为弹窗展示影人资料与代表作品。 */
+@Composable
+private fun ActorInfoDialog(member: CastMember, onDismiss: () -> Unit) {
+    val colors = CatClaw.colors
+    var profile by remember(member.doubanId) {
+        mutableStateOf<DoubanApi.CelebrityInfo?>(null)
+    }
+    var loading by remember(member.doubanId) {
+        mutableStateOf(!member.doubanId.isNullOrBlank())
+    }
+    val scrollState = rememberScrollState()
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { closeFocus.requestFocus() }
+    }
+    LaunchedEffect(member.doubanId) {
+        val id = member.doubanId
+        if (id.isNullOrBlank()) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        profile = DoubanApi.celebrity(id)
+        loading = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val maxDialogHeight = maxHeight - 8.dp
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = maxDialogHeight)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            when (event.key) {
+                                Key.DirectionUp -> {
+                                    scrollState.dispatchRawDelta(-90f)
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    scrollState.dispatchRawDelta(90f)
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    .border(1.dp, colors.hairline, RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(18.dp)
+                        .verticalScroll(scrollState),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ActorPhoto(
+                            member = member,
+                            size = 68.dp,
+                            contentDescription = null,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = profile?.name ?: member.name,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                ),
+                                color = colors.textPrimary,
+                            )
+                            val latin = profile?.latinName
+                            if (!latin.isNullOrBlank()) {
+                                Text(
+                                    text = latin,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val role = member.character?.trim()
+                            if (!role.isNullOrBlank()) {
+                                Text(
+                                    text = "本片角色 · $role",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brand,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .focusRequester(closeFocus)
+                                .focusRing(RoundedCornerShape(8.dp), scaleOnFocus = false),
+                        ) {
+                            Text("关闭", color = colors.brand)
+                        }
+                    }
+
+                    if (loading) {
+                        Spacer(Modifier.height(16.dp))
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.brand,
+                            )
+                        }
+                    }
+
+                    profile?.let { info ->
+                        if (info.info.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                info.info.take(4).forEach { (key, value) ->
+                                    Row {
+                                        Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textTertiary,
+                                            modifier = Modifier.width(68.dp),
+                                        )
+                                        Text(
+                                            text = value,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!info.shortInfo.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = info.shortInfo,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (info.works.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "代表作品",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = colors.textPrimary,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            info.works.take(10).forEach { work ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = work.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val meta = listOfNotNull(
+                                            work.year,
+                                            work.rating?.let { "★ $it" },
+                                            work.role,
+                                        ).joinToString(" · ")
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textTertiary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                }
+            }
+        }
+    }
+}
+
 /**
  * 剧情简介：默认折叠 3~4 行，溢出时才给「展开 / 收起」。
  *
@@ -941,7 +1593,13 @@ private fun SourceDropdown(
                 .clip(RoundedCornerShape(Radius.pill))
                 .background(colors.surface)
                 .border(1.dp, colors.hairline, RoundedCornerShape(Radius.pill))
-                .then(if (switchable) Modifier.focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false) else Modifier)
+                .then(
+                    if (switchable) {
+                        Modifier.focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
+                    } else {
+                        Modifier.focusProperties { canFocus = false }
+                    }
+                )
                 .clickableNoRipple { if (switchable) expanded = true }
                 .padding(start = 12.dp, end = if (switchable) 8.dp else 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1041,6 +1699,7 @@ private fun DetailPlayer(
 ) {
     val colors = CatClaw.colors
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val episode = source.episodes.getOrNull(episodeIndex)
     val targetKey = "${source.name}#$episodeIndex"
     /**
@@ -1065,6 +1724,12 @@ private fun DetailPlayer(
     var error by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(initialHandoff?.playing ?: false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    /** 遥控器焦点在进度条上时，上下键要能离开 Slider，不能被它吞掉。 */
+    var seekFocused by remember { mutableStateOf(false) }
+    val giantPlayFocus = remember { FocusRequester() }
+    val seekFocus = remember { FocusRequester() }
+    val fullscreenFocus = remember { FocusRequester() }
+    var controlsFocused by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(initialHandoff?.positionMs ?: 0L) }
     var durationMs by remember {
         mutableLongStateOf(initialHandoff?.player?.duration?.coerceAtLeast(0L) ?: 0L)
@@ -1294,8 +1959,8 @@ private fun DetailPlayer(
     }
 
     // 播放中 4 秒后自动隐藏控制条（与全屏播放器一致）；触摸画面可再次唤出
-    LaunchedEffect(controlsVisible, playing) {
-        if (controlsVisible && playing) {
+    LaunchedEffect(controlsVisible, playing, controlsFocused) {
+        if (controlsVisible && playing && !controlsFocused) {
             delay(4000)
             controlsVisible = false
         }
@@ -1426,7 +2091,9 @@ private fun DetailPlayer(
         if (!mini) Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickableNoRipple { controlsVisible = !controlsVisible },
+                .pointerInput(Unit) {
+                    detectTapGestures { controlsVisible = !controlsVisible }
+                },
         )
 
         // 顶部信息条跟着控制条一起显示隐藏：播放中只留画面，
@@ -1514,7 +2181,10 @@ private fun DetailPlayer(
                 containerColor = Color(0x99000000),
                 bordered = true,
                 size = 58.dp,
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .focusRequester(giantPlayFocus)
+                    .focusProperties { down = seekFocus },
             )
         }
 
@@ -1529,7 +2199,25 @@ private fun DetailPlayer(
                             1f to Color(0xD9000000),
                         )
                     )
-                    .padding(start = 6.dp, end = 6.dp, top = 18.dp, bottom = 2.dp),
+                    .padding(start = 6.dp, end = 6.dp, top = 18.dp, bottom = 2.dp)
+                    .onFocusChanged { controlsFocused = it.hasFocus }
+                    .onPreviewKeyEvent { event ->
+                        if (seekFocused && event.type == KeyEventType.KeyDown) {
+                            when (event.key) {
+                                Key.DirectionUp -> {
+                                    focusManager.moveFocus(FocusDirection.Up)
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    fullscreenFocus.requestFocus()
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -1570,7 +2258,13 @@ private fun DetailPlayer(
                     onValueChangeFinished = {
                         if (durationMs > 0) player?.seekTo(positionMs)
                     },
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                        .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
+                        .focusRequester(seekFocus)
+                        .onFocusChanged { seekFocused = it.isFocused },
+                    thumb = { DotSliderThumb(color = CatClaw.colors.brand) },
                 )
                 Text(
                     text = formatPosition(durationMs),
@@ -1583,6 +2277,7 @@ private fun DetailPlayer(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(Radius.pill))
+                        .focusRequester(fullscreenFocus)
                         .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
                         .clickableNoRipple {
                             openFullscreen()
@@ -1638,10 +2333,17 @@ private fun buildDetailPlayer(req: PlayRequest): ExoPlayer {
 }
 
 @Composable
-private fun EpisodeCell(text: String, highlighted: Boolean, onClick: () -> Unit) {
+private fun EpisodeCell(
+    text: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = CatClaw.colors
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val cellScope = rememberCoroutineScope()
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(32.dp)
             .clip(RoundedCornerShape(7.dp))
@@ -1657,6 +2359,12 @@ private fun EpisodeCell(text: String, highlighted: Boolean, onClick: () -> Unit)
                 }
             )
             .focusRing(RoundedCornerShape(7.dp), scaleOnFocus = false)
+            .bringIntoViewRequester(bringIntoView)
+            .onFocusChanged {
+                if (it.isFocused) {
+                    cellScope.launch { bringIntoView.bringIntoView() }
+                }
+            }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

@@ -53,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.subscription.LocalCatBundleStore
+import com.catclaw.video.data.subscription.LocalImportKind
 import com.catclaw.video.data.subscription.LocalSubscriptionStore
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
@@ -213,7 +215,8 @@ fun SourceConfigScreen(
             importingLocal = false
             imported.fold(
                 onSuccess = { file ->
-                    snackbar.show("已读取本地订阅：${file.displayName}")
+                    val label = if (file.kind == LocalImportKind.CatBundle) "已读取本地猫源" else "已读取本地订阅"
+                    snackbar.show("$label：${file.displayName}")
                     nameInput = file.displayName
                     autoFilledNameUrl = null
                     startLoad(file.url, preferredName = file.displayName, autoFillName = true)
@@ -251,7 +254,7 @@ fun SourceConfigScreen(
                             )
                             Spacer(Modifier.height(Space.xs))
                             Text(
-                                text = "支持 TVBox / 影视仓订阅、单仓 json，也可以直接粘贴 MacCMS 接口地址，或从本地文件导入。",
+                                text = "支持 TVBox / 影视仓订阅、单仓 json、MacCMS 接口，也可以从本地导入 TVBox 配置或猫源 zip 包。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CatClaw.colors.textTertiary,
                             )
@@ -313,9 +316,9 @@ fun SourceConfigScreen(
                             Spacer(Modifier.height(Space.md))
                             SourceActionBanner(
                                 icon = Icons.Default.FolderOpen,
-                                title = if (importingLocal) "正在读取本地文件…" else "从本地导入订阅",
-                                subtitle = "选择手机或 U 盘里的 TVBox / 影视仓配置文件（json、txt、加密订阅等）",
-                                trailingDescription = "从本地文件导入订阅",
+                                title = if (importingLocal) "正在识别本地文件…" else "从本地导入订阅 / 猫源",
+                                subtitle = "选择 TVBox / 影视仓配置，或含 index.js 的猫源 zip 包",
+                                trailingDescription = "从本地文件导入",
                                 onClick = {
                                     if (!importingLocal && !loading) {
                                         importError = null
@@ -428,7 +431,7 @@ fun SourceConfigScreen(
                             EmptyState(
                                 icon = Icons.Default.Settings,
                                 title = "还没有站点",
-                                description = "在上面的输入框粘贴订阅地址，或从本地文件导入",
+                            description = "在上面的输入框粘贴订阅地址，或从本地导入 TVBox 配置 / 猫源 zip",
                                 compact = true,
                             )
                         }
@@ -681,10 +684,10 @@ private fun SavedSubscriptionRow(
 ) {
     val colors = CatClaw.colors
     val ref = SubscriptionRef.parse(row.url)
-    val host = if (LocalSubscriptionStore.isLocalUrl(row.url)) {
-        "本地文件"
-    } else {
-        ref.url.substringAfter("://").substringBefore("/").ifBlank { ref.url }
+    val host = when {
+        LocalCatBundleStore.isUrl(row.url) -> "本地猫源"
+        LocalSubscriptionStore.isLocalUrl(row.url) -> "本地文件"
+        else -> ref.url.substringAfter("://").substringBefore("/").ifBlank { ref.url }
     }
     Row(
         modifier = Modifier
