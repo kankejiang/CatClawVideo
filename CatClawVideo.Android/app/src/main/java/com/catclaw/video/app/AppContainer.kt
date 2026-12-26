@@ -1128,9 +1128,12 @@ class AppContainer(context: Context) {
         com.catclaw.video.data.prefs.Prefs.setSiteKey(appContext, site.key)
         _loading.value = true
         _error.value = null
+        // 猫源站点的分类要从 Node 里取，崩溃常发生在这一步；打点便于事后定位
+        BootTrace.mark("site.select.begin", "site=${site.name.take(40)} kind=${site.spiderKind}")
         try {
             val cats = repo.getCategories(site)
             _categories.value = cats
+            BootTrace.mark("site.categories.ok", "site=${site.name.take(40)} count=${cats.size}")
             if (cats.isEmpty()) {
                 val note = repo.availabilityNote(site)
                 _error.value = note ?: "该站点没有返回分类（站点可能已失效）"

@@ -34,9 +34,14 @@ object NodeCatRuntime {
     private val MD5_RE = "^[a-fA-F0-9]{32}$".toRegex()
     private const val RUNTIME_TIMEOUT_MS = 45_000L
     private const val RELOAD_TIMEOUT_MS = 300_000L
-    /** 32 位设备可用内存闸门：低于该值直接拒绝启动，避免 libnode 把进程拖死（LMK）。 */
+    /** 可用内存闸门：低于该值直接拒绝启动，避免 libnode 把进程拖死（LMK）。 */
     private const val MIN_AVAIL_MB_32 = 320L
     private const val MIN_AVAIL_MB_64 = 256L
+    /** 给系统 / Java 堆 / libnode 自身留的余量（MB），剩下的才给 V8 老生代。 */
+    private const val HEADROOM_MB = 224L
+    private const val CAP_MIN_MB = 192L
+    private const val CAP_MAX_MB_32 = 448L
+    private const val CAP_MAX_MB_64 = 512L
     private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -97,9 +102,24 @@ object NodeCatRuntime {
         if (sessionThread?.isAlive != true) throw IOException("猫源运行时已退出，请重启应用后再试")
         val current = session ?: throw IOException("猫源运行时尚未启动")
         val path = route.trimEnd('/') + "/" + endpoint.trimStart('/')
-        val text = httpPost("http://127.0.0.1:${current.port}$path", body.toString())
-        Log.d(TAG, "猫源 $path → ${text.length}B")
-        return text
+        // Node 跑在进程内（libnode via JNI），V8 一旦 abort 整个 App 一起没；
+        // 把每个 RPC 的端点/耗时/结果写进 boot.log，崩溃后就能看出死在哪个调用上。
+        val startedAt = System.currentTimeMillis()
+        return try {
+            val text = httpPost("http://127.0.0.1:${current.port}$path", body.toString())
+            BootTrace.mark(
+                "cat.invoke.ok",
+                "$endpoint ${System.currentTimeMillis() - startedAt}ms ${text.length}B",
+            )
+            Log.d(TAG, "猫源 $path → ${text.length}B")
+            text
+        } catch (t: Throwable) {
+            BootTrace.mark(
+                "cat.invoke.fail",
+                "$endpoint ${System.currentTimeMillis() - startedAt}ms ${t.javaClass.simpleName}: ${t.message}",
+            )
+            throw t
+        }
     }
 
     private fun root(context: Context): File = File(context.filesDir, "node-runtime").apply { mkdirs() }
@@ -216,7 +236,9 @@ object NodeCatRuntime {
                 if (log.isFile && log.length() > 256 * 1024) log.writeText("")
             }
             val bootstrap = File(root, "bootstrap.js")
-            val argv = buildArgv(bootstrap, data, status, is32Bit)
+            val capMb = heapCapMb(mem, is32Bit)
+            BootTrace.mark("node.heap.cap", "oldSpace=${capMb}MB semi=${if (is32Bit) 4 else 8}MB")
+            val argv = buildArgv(bootstrap, data, status, is32Bit, capMb)
             val thread = Thread({
                 try {
                     BootTrace.mark(
@@ -281,22 +303,41 @@ object NodeCatRuntime {
     }
 
     /**
+     * V8 老生代上限：按**当次可用内存**给，而不是写死。
+     *
+     * <p>写死 192MB 时实测在 TCL 32 位电视上表现为「bundle 能加载、之后进程被杀」——
+     * 堆一旦顶到上限，V8 直接 abort，进程内嵌的 libnode 会把整个 App 带走（Java 侧无栈）。
+     * 反过来给太大又会把系统拖进 LMK。折中：可用内存减掉系统/Java 余量后取整，
+     * 32 位封顶 448MB，地板 192MB。</p>
+     */
+    private fun heapCapMb(mem: Triple<Long, Long, Long>, is32Bit: Boolean): Long {
+        if (!is32Bit) return CAP_MAX_MB_64
+        val room = mem.first - mem.third - HEADROOM_MB
+        return room.coerceIn(CAP_MIN_MB, CAP_MAX_MB_32)
+    }
+
+    /**
      * Node 启动参数（argv[0] 固定 "node"，其后是 V8 flags，最后三个是位置参数）。
      *
      * <p>为什么必须显式限制堆：32 位 ARM 上 V8 的默认老生代上限远高于 1.5 GB 电视的
-     * 实际余量，bundle 加载期间堆一涨就被 LMK 把整个进程杀掉，Java 侧连栈都抓不到
-     * （实测 TCL 32 位电视上三次复现）。32 位包压到 192MB 老生代 + 4MB 半空间并开启
-     * `--optimize-for-size` 降低峰值；64 位留 512MB，避免影响正常大源。</p>
+     * 实际余量；堆顶到上限时 V8 会 abort，而 libnode 是**进程内嵌**的，App 会跟着一起死
+     * （实测 TCL 32 位电视上多次复现，Java 侧没有任何栈）。半空间压小 + `--optimize-for-size`
+     * 进一步降低峰值。</p>
      */
-    private fun buildArgv(bootstrap: File, data: File, status: File, is32Bit: Boolean): Array<String> {
+    private fun buildArgv(
+        bootstrap: File,
+        data: File,
+        status: File,
+        is32Bit: Boolean,
+        capMb: Long,
+    ): Array<String> {
         val args = ArrayList<String>(8)
         args += "node"
+        args += "--max-old-space-size=$capMb"
         if (is32Bit) {
-            args += "--max-old-space-size=192"
             args += "--max-semi-space-size=4"
             args += "--optimize-for-size"
         } else {
-            args += "--max-old-space-size=512"
             args += "--max-semi-space-size=8"
         }
         args += bootstrap.absolutePath

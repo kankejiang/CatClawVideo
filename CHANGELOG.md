@@ -1,5 +1,42 @@
 # 更新日志
 
+## 0.6.3 — 2026-12-26
+
+> **Android 32 位猫源闪退第二轮**：0.6.2 让 TCL 32 位电视上的猫源**能起来了**
+> （`bundle 就绪`、65/93 个站点全部解析成功），但进程仍会在「用猫源站点取分类」
+> 阶段被杀。本版改用**按可用内存自适应的 V8 堆上限**，并把崩溃现场的证据补齐到
+> 可以直接定位（内存心跳、每个请求、每次 RPC）。Windows 无功能改动。
+
+### Android
+- **崩溃点已被 0.6.2 的诊断埋点定位**：`boot.log` 显示 `node.ready` → `bundle 就绪`
+  → `subscription.parse.ok sites=65/93` 全部成功，死亡发生在之后 4~15 秒
+  （`[boot.prev_exit]` 分别停在 `subscription.load.result` 与 `node.ready`），
+  且普通 JSON 订阅（26 站点）全程不崩 → 与猫源 Node 运行时强相关。
+- **V8 堆上限改为自适应**：写死 192MB 会让堆一顶到上限就触发 V8 abort，
+  而 libnode 是进程内嵌（JNI），App 跟着一起死。现在按
+  `可用内存 − 已用 Java 堆 − 224MB 余量` 计算老生代上限（32 位地板 192MB、封顶 448MB，
+  64 位固定 512MB），并新增 `[node.heap.cap]` 埋点记录本次取值。
+- **崩溃现场证据补齐**（为没有 adb 的电视准备）：
+  - Node 侧每 15 秒写一条 `心跳 rss/heap/上限/ext` 到 `supervisor.log`，
+    可判断是「堆顶到上限」还是「堆没涨但进程消失」；
+  - 每个 `/spider` 请求记录 `请求#N 路径 耗时`（前 500 条，每 20 条带内存摘要），
+    崩溃后能看出最后一个请求是什么；
+  - `reload 开始` 记录内存；`process.exit` / `warning` 也落盘
+    （若日志里没有 exit 记录，说明是 native 层直接 abort/segv）；
+  - Java 侧每次猫源 RPC 记录 `[cat.invoke.ok|fail] 端点 耗时 结果`，
+    换站分类记录 `[site.select.begin]` / `[site.categories.ok]`。
+- **验证**：两侧包构建通过；`testArm64DebugUnitTest` **151 / 151**；
+  `aapt2` 核对 `versionCode 20 / versionName 0.6.3`；`apksigner` 验签通过（证书同 0.6.2）。
+  Android 14 模拟器（arm64）实测：`[node.heap.cap] oldSpace=512MB`、
+  `[node.native.start.begin] bootstrap=17679B flags=2`、`心跳 rss=385~388MB heap=5/9MB/536MB`、
+  坏 bundle 优雅报错且进程存活、`reload 开始` 带内存摘要。
+- ⚠️ 32 位真机效果待复测：若仍崩溃，新的 `supervisor.log` 心跳曲线 + 请求日志
+  足以判定是 V8 堆顶上限（下次改 `--no-opt`/更大上限）还是 native 缺陷
+  （下一步需把 Node 移到独立进程做隔离）。
+
+### Windows
+- 无功能改动，仅随版本号同步（0.6.3）。
+
 ## 0.6.2 — 2026-12-26
 
 > **双端修复版**：Android 专项修复 32 位 / 低内存电视上的**猫源闪退**（附诊断包补强与
