@@ -95,6 +95,8 @@ public static class RealCatalogService
         Dictionary<string, string>? filters = null, int page = 1, Action<HomeLoadStage>? onStage = null,
         Action<string>? onDetail = null)
     {
+        // 新页面加载是用户的新任务：旧站点的挂起 load/call 立即作废。
+        TvBoxRuntime.Instance.CancelActiveJvmWork("加载首页");
         // 阶段回调只用于首页「等待片库」进度条；其它调用方不传 onStage 就行。
         onStage?.Invoke(HomeLoadStage.Config);
         onDetail?.Invoke("正在读取订阅配置");
@@ -245,6 +247,7 @@ public static class RealCatalogService
 
     public static async Task LoadDetailAsync(Film film)
     {
+        TvBoxRuntime.Instance.CancelActiveJvmWork("加载详情");
         if (!film.IsReal || string.IsNullOrWhiteSpace(film.RealSiteKey) || string.IsNullOrWhiteSpace(film.RealItemId))
         {
             return;
@@ -315,6 +318,12 @@ public static class RealCatalogService
 
     public static async Task<PlayInfoDto> ResolvePlayAsync(Film film, int lineIndex, int episodeIndex)
     {
+        TvBoxRuntime.Instance.CancelActiveJvmWork("解析播放");
+        // 这是正在播放的站点：解析成功后钉住桥，后续切页/刷新/搜索不得关闭它。
+        if (film.IsReal)
+        {
+            TvBoxRuntime.Instance.PinPlaybackSite(film.RealSiteKey);
+        }
         // 用户开始播放：立刻停掉后台全站预热，别让 29 站 load 把 guest 占满（播放会被拖成黑屏）。
         CancelWarm();
         if (!film.IsReal)

@@ -100,7 +100,7 @@
                         <TextBlock Text="STEP 2 / 运行方案" Style="{StaticResource EyebrowText}" />
                         <TextBlock Text="选一种解析方案" Style="{StaticResource SerifPageTitle}"
                                    FontSize="46" Margin="0,14,0,0" />
-                        <TextBlock Text="订阅里的 jar 爬虫有两种跑法：轻量方案安装即用；虚拟机方案兼容性更好，但要另外下载运行时。之后可在「设置 → 运行方案」随时切换。"
+                        <TextBlock Text="订阅里的 jar 爬虫有两种跑法：推荐虚拟机方案，兼容性最好，能解析加固源；轻量方案安装即用，但部分源无法解析。之后可在「设置 → 运行方案」随时切换。"
                                    Style="{StaticResource BodyMutedText}" FontSize="14"
                                    TextWrapping="Wrap" Margin="0,16,0,0" MaxWidth="760" HorizontalAlignment="Left" />
 
@@ -123,10 +123,10 @@
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <TextBlock Text="轻量方案" FontSize="16" FontWeight="SemiBold"
                                                        Foreground="{StaticResource PaperBrush}" />
-                                            <Border BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                                            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                                                     CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock Text="推荐" FontSize="10"
-                                                           Foreground="{StaticResource AccentBrush}" />
+                                                <TextBlock Text="安装即用" FontSize="10"
+                                                           Foreground="{StaticResource MutedBrush}" />
                                             </Border>
                                         </StackPanel>
                                         <TextBlock Text="用桌面 JVM 直接解析片源，安装完就能用，不需要下载任何东西。"
@@ -159,10 +159,10 @@
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <TextBlock Text="虚拟机方案" FontSize="16" FontWeight="SemiBold"
                                                        Foreground="{StaticResource PaperBrush}" />
-                                            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                            <Border BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
                                                     CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock Text="兼容增强" FontSize="10"
-                                                           Foreground="{StaticResource MutedBrush}" />
+                                                <TextBlock Text="推荐" FontSize="10"
+                                                           Foreground="{StaticResource AccentBrush}" />
                                             </Border>
                                         </StackPanel>
                                         <TextBlock Text="下载 Android 13 虚拟机运行时（解压后约 350 MB），在虚拟机里解析加固源。"

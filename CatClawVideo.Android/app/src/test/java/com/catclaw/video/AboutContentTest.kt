@@ -17,6 +17,7 @@ class AboutContentTest {
             AboutMeta.LICENSE_URL,
         )
         assertEquals("https://qm.qq.com/q/Fhu3IEzqa4", AboutMeta.GROUP_URL)
+        assertEquals("https://pd.qq.com/s/5jcvxut102?b=5", AboutMeta.QQ_CHANNEL_URL)
         assertFalse(AboutMeta.LICENSE_URL.contains("CatClawMusic"))
     }
 

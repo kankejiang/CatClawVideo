@@ -1,7 +1,10 @@
 package com.catclaw.video.data.diagnostic
 
 import android.content.Context
+import android.content.ContentValues
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.catclaw.video.BuildConfig
 import com.catclaw.video.data.prefs.Prefs
 import java.io.File
@@ -68,6 +71,54 @@ class DiagnosticLogStore private constructor(context: Context) : DiagnosticSink 
                 ),
                 crashFile = CrashReporter.get(appContext).file(),
             )
+    }
+
+    /**
+     * 直接保存诊断包到公共下载目录，不再经过系统分享/文件选择器：
+     * Android 10+ 走 MediaStore（无需存储权限），旧系统写 Download/CatClawVideo。
+     */
+    suspend fun savePackageToDownloads(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val zip = exportPackage()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appContext.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, zip.name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                    put(
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/CatClawVideo",
+                    )
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("系统下载目录不可写")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        zip.inputStream().use { it.copyTo(out) }
+                    } ?: error("无法写入系统下载目录")
+                    resolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                        null,
+                        null,
+                    )
+                    "Download/CatClawVideo/${zip.name}"
+                } catch (t: Throwable) {
+                    resolver.delete(uri, null, null)
+                    throw t
+                }
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "CatClawVideo",
+                )
+                if (!dir.exists() && !dir.mkdirs()) error("无法创建下载目录")
+                val target = File(dir, zip.name)
+                zip.copyTo(target, overwrite = true)
+                target.absolutePath
+            }
+        }
     }
 
     private fun firstInstall(): String {

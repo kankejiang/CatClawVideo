@@ -400,6 +400,19 @@ internal fun DetailContentScreen(
                 subtitle = item.siteName ?: "DETAIL",
                 onBack = onBack,
                 actions = {
+                    // 横屏看片时右上角直接切线路，不用先滚到选集区找线路下拉。
+                    if (landscape && sources.size > 1) {
+                        SourceDropdown(
+                            sources = sources,
+                            selectedIndex = selectedSourceIndex,
+                            onSelect = {
+                                selectedSourceIndex = it
+                                selectedEpisodeIndex = 0
+                                episodePage = 0
+                            },
+                        )
+                        Spacer(Modifier.width(Space.sm))
+                    }
                     if (onRecover != null) {
                         CatClawChip(
                             text = "跨源搜索",

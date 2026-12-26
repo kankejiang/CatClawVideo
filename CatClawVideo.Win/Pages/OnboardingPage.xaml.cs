@@ -33,11 +33,12 @@ public sealed partial class OnboardingPage : Page
         QemuRuntimeService.Changed -= OnRuntimeChanged;
         QemuRuntimeService.Changed += OnRuntimeChanged;
 
-        // 默认落在轻量方案（推荐、免下载）；之前选过的话恢复原选择。
+        // 默认推荐虚拟机方案；用户明确保存过轻量方案才恢复轻量。
+        // （轻量方案仍可用，但不再作为推荐项自动选中。）
         var saved = AppPrefs.Current.SpiderRuntime;
-        SetRuntimeChoice(saved == SpiderRuntimeMode.VirtualMachine
-            ? SpiderRuntimeMode.VirtualMachine
-            : SpiderRuntimeMode.Lite);
+        SetRuntimeChoice(saved == SpiderRuntimeMode.Lite
+            ? SpiderRuntimeMode.Lite
+            : SpiderRuntimeMode.VirtualMachine);
         RefreshRuntimeUi();
         if (saved == SpiderRuntimeMode.VirtualMachine)
         {
@@ -247,7 +248,7 @@ public sealed partial class OnboardingPage : Page
 
         VmRuntimeStateText.Text = "未下载 · 解压后约 350 MB";
         VmRuntimeStateText.Foreground = muted;
-        VmDownloadText.Text = "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。下载会自动选择最快的 GitHub 镜像（gh-proxy / ghfast / ghproxy）加速。";
+        VmDownloadText.Text = "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。下载会同时连接多个 GitHub 镜像，慢源自动断开，最快完成的镜像会被采用。";
     }
 
     private void VmDownload_Click(object sender, RoutedEventArgs e)

@@ -2,6 +2,7 @@ package com.catclaw.video.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,12 +20,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Backup
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Storage
@@ -60,6 +66,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,10 +77,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -94,6 +105,7 @@ import com.catclaw.video.ui.components.AppUpdateDialog
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.PrimaryButton
 import com.catclaw.video.ui.components.PushDialog
+import com.catclaw.video.ui.components.RoundIconButton
 import com.catclaw.video.ui.components.focusRing
 import com.catclaw.video.ui.components.rememberAppUpdateCenter
 import com.catclaw.video.ui.theme.AccentPresets
@@ -102,6 +114,7 @@ import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
 import com.catclaw.video.ui.theme.ThemeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -115,6 +128,7 @@ import kotlin.math.roundToInt
  * <p>自动换线 / 自动连播 / 弹幕显示会直接写进播放器读取的偏好；
  * 主题色切换会重算全站令牌，立即生效。</p>
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     container: AppContainer,
@@ -125,6 +139,8 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
 ) {
     val context = LocalContext.current
+    val landscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     val appUpdate = rememberAppUpdateCenter()
@@ -245,14 +261,20 @@ fun SettingsScreen(
         },
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(if (landscape) 2 else 1),
+                modifier = if (landscape) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.widthIn(max = 760.dp).fillMaxSize()
+                },
                 contentPadding = PaddingValues(
                     start = Space.screenH,
                     end = Space.screenH,
                     bottom = Space.xxl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(Space.lg),
+                horizontalArrangement = Arrangement.spacedBy(Space.lg),
+                verticalItemSpacing = Space.lg,
             ) {
                 item(key = "home") {
                     SettingsGroup(title = "首页") {
@@ -1349,6 +1371,11 @@ fun SettingsScreen(
     }
 
     if (showSubtitleStyle) {
+        val firstSubtitleFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(120)
+            runCatching { firstSubtitleFocus.requestFocus() }
+        }
         AlertDialog(
             onDismissRequest = { showSubtitleStyle = false },
             shape = RoundedCornerShape(Radius.lg),
@@ -1357,28 +1384,71 @@ fun SettingsScreen(
             title = { Text("字幕样式") },
             text = {
                 Column {
-                    Text(
-                        text = "字号 ${(subtitleScaleInput * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CatClaw.colors.textPrimary,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "字号 ${(subtitleScaleInput * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatClaw.colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RoundIconButton(
+                            icon = Icons.Default.Remove,
+                            contentDescription = "减小字号",
+                            onClick = {
+                                subtitleScaleInput = (subtitleScaleInput - 0.05f).coerceIn(0.5f, 2.5f)
+                            },
+                            size = 30.dp,
+                        )
+                        Spacer(Modifier.width(Space.xs))
+                        RoundIconButton(
+                            icon = Icons.Default.Add,
+                            contentDescription = "增大字号",
+                            onClick = {
+                                subtitleScaleInput = (subtitleScaleInput + 0.05f).coerceIn(0.5f, 2.5f)
+                            },
+                            size = 30.dp,
+                            modifier = Modifier.focusRequester(firstSubtitleFocus),
+                        )
+                    }
                     Slider(
                         value = subtitleScaleInput,
                         onValueChange = { subtitleScaleInput = it },
                         valueRange = 0.5f..2.5f,
                         steps = 19,
+                        modifier = Modifier.focusProperties { canFocus = false },
                     )
                     Spacer(Modifier.height(Space.sm))
-                    Text(
-                        text = "位置 ${(subtitlePositionInput * 100).roundToInt()}%（越大越靠上）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CatClaw.colors.textPrimary,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "位置 ${(subtitlePositionInput * 100).roundToInt()}%（越大越靠上）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatClaw.colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RoundIconButton(
+                            icon = Icons.Default.Remove,
+                            contentDescription = "降低字幕位置",
+                            onClick = {
+                                subtitlePositionInput = (subtitlePositionInput - 0.05f).coerceIn(0f, 0.8f)
+                            },
+                            size = 30.dp,
+                        )
+                        Spacer(Modifier.width(Space.xs))
+                        RoundIconButton(
+                            icon = Icons.Default.Add,
+                            contentDescription = "抬高字幕位置",
+                            onClick = {
+                                subtitlePositionInput = (subtitlePositionInput + 0.05f).coerceIn(0f, 0.8f)
+                            },
+                            size = 30.dp,
+                        )
+                    }
                     Slider(
                         value = subtitlePositionInput,
                         onValueChange = { subtitlePositionInput = it },
                         valueRange = 0f..0.8f,
                         steps = 15,
+                        modifier = Modifier.focusProperties { canFocus = false },
                     )
                     Spacer(Modifier.height(Space.sm))
                     Text(

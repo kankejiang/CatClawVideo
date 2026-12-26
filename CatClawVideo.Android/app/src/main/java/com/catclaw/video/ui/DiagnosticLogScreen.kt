@@ -1,9 +1,13 @@
 package com.catclaw.video.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -52,7 +56,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.diagnostic.CrashReporter
 import com.catclaw.video.data.diagnostic.DiagnosticLogRules
@@ -99,6 +103,25 @@ fun DiagnosticLogScreen(onBack: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var copied by remember { mutableIntStateOf(0) }
     var exporting by remember { mutableStateOf(false) }
+    fun saveLogsNow() {
+        if (exporting) return
+        scope.launch {
+            exporting = true
+            store.savePackageToDownloads()
+                .onSuccess { path -> snackbar.show("诊断包已保存：$path") }
+                .onFailure { snackbar.show("保存失败：${it.message ?: it.javaClass.simpleName}") }
+            exporting = false
+        }
+    }
+    val writePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            saveLogsNow()
+        } else {
+            snackbar.show("没有写入存储权限，无法保存到下载目录")
+        }
+    }
     var confirmClear by remember { mutableStateOf(false) }
 
     // 刚复制了几条：给一句会自己消失的回执，否则点完没有任何反馈
@@ -283,33 +306,21 @@ fun DiagnosticLogScreen(onBack: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     SecondaryButton(
-                        text = if (exporting) "导出中…" else "导出",
-                        onClick = {
-                            if (!exporting) scope.launch {
-                                exporting = true
-                                runCatching { store.exportPackage() }
-                                    .onSuccess { file ->
-                                        val shared = runCatching {
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file,
-                                            )
-                                            val send = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/zip"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(
-                                                Intent.createChooser(send, "导出诊断包"),
-                                            )
-                                        }
-                                        if (shared.isFailure) {
-                                            snackbar.show("诊断包已生成：${file.absolutePath}")
-                                        }
-                                    }
-                                    .onFailure { snackbar.show("导出失败：${it.message}") }
-                                exporting = false
+                                text = if (exporting) "保存中…" else "保存到本地",
+                                onClick = {
+                            if (!exporting) {
+                                val needsPermission = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                if (needsPermission) {
+                                    writePermissionLauncher.launch(
+                                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    )
+                                } else {
+                                    saveLogsNow()
+                                }
                             }
                         },
                         enabled = !exporting,

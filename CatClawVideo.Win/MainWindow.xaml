@@ -78,6 +78,15 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                        <Button x:Name="RailPlay" Style="{StaticResource RailButtonStyle}" Tag="play"
+                                Click="Rail_Click" ToolTipService.ToolTip="播放">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon x:Name="RailPlayIcon" FontFamily="{StaticResource IconFont}"
+                                          Glyph="&#xE768;" FontSize="20" />
+                                <TextBlock x:Name="RailPlayText" Text="播放" FontSize="11"
+                                           CharacterSpacing="60" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <Button x:Name="RailLive" Style="{StaticResource RailButtonStyle}" Tag="live"
                                 Click="Rail_Click" ToolTipService.ToolTip="直播">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
@@ -117,7 +126,7 @@
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <TextBlock x:Name="RailVersionText" Text="V 0.6.0" FontFamily="{StaticResource MonoFont}" FontSize="9"
+                        <TextBlock x:Name="RailVersionText" Text="V 0.6.1" FontFamily="{StaticResource MonoFont}" FontSize="9"
                                    CharacterSpacing="80" Foreground="{StaticResource FaintBrush}"
                                    HorizontalAlignment="Center" Margin="0,0,0,2" />
                     </StackPanel>
@@ -126,6 +135,10 @@
 
             <Grid Grid.Column="1" Background="{StaticResource BgBrush}">
                 <Frame x:Name="ContentFrame" Navigated="ContentFrame_Navigated" />
+                <!-- 播放 Tab 的常驻 Frame：切到其他 Tab 时只隐藏、不卸载，
+                     这样详情页里的 mpv 会话和播放进度不会因为导航被销毁。 -->
+                <Frame x:Name="PlayFrame" Visibility="Collapsed"
+                       Navigated="PlayFrame_Navigated" />
             </Grid>
         </Grid>
 

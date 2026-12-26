@@ -4131,43 +4131,10 @@ public sealed partial class PlayerPage : Page
     private void NavigateToFilmDetail()
     {
         var film = _request.Film;
-        var filmId = film.Id;
-        if (Frame.BackStack.Count > 0)
-        {
-            var previous = Frame.BackStack[Frame.BackStack.Count - 1];
-            var sameFilm = previous.Parameter is not string previousId
-                           || string.IsNullOrEmpty(filmId)
-                           || string.Equals(previousId, filmId, StringComparison.Ordinal);
-            if (previous.SourcePageType == typeof(DetailPage) && sameFilm)
-            {
-                Frame.GoBack();
-                return;
-            }
-        }
-        if (string.IsNullOrWhiteSpace(filmId))
-        {
-            if (Frame.CanGoBack)
-            {
-                Frame.GoBack();
-            }
-            else
-            {
-                Frame.Navigate(typeof(DetailPage));
-            }
-            return;
-        }
         // 历史续播/首页直开时影片可能只是一个临时 Film：登记进 CatalogStore，详情页按 id 才能取到。
         CatalogStore.Register(film);
-        Frame.Navigate(typeof(DetailPage), filmId);
-        var backStack = Frame.BackStack;
-        for (var i = backStack.Count - 1; i >= 0; i--)
-        {
-            if (backStack[i].SourcePageType == typeof(PlayerPage))
-            {
-                backStack.RemoveAt(i);
-                break;
-            }
-        }
+        // 详情固定进常驻播放 Tab；这里会先交接 mpv，再卸载 PlayerPage。
+        App.MainWindow?.OpenFilmDetailFromPlayer(film.Id);
     }
 
     /// <summary>

@@ -29,6 +29,7 @@ public static class AboutUpdateService
     public const string ReleasesPageUrl = RepoUrl + "/releases";
     public const string LicenseUrl = RepoUrl + "/blob/master/LICENSE";
     public const string GroupUrl = "https://qm.qq.com/q/Fhu3IEzqa4";
+    public const string QqChannelUrl = "https://pd.qq.com/s/5jcvxut102?b=5";
     private const string LatestApiUrl = "https://api.github.com/repos/kankejiang/CatClawVideo/releases/latest";
 
     private static readonly string[] Mirrors =

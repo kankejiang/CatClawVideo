@@ -62,6 +62,11 @@ public sealed partial class SourceConfigPage : Page
             }
             if (!File.Exists(item.CachePath))
             {
+                // 不要静默丢掉：用户会以为「保存成功、重启就没了」。保留行并明确提示重新导入。
+                _sources.Add(SourceConfigRow.Create(item.Name, "AUTO", "tvbox · 快照丢失", item.Url,
+                        false, item.SiteCount, countUnit: "个站点", canSwitchSite: false, cachePath: "")
+                    .WithStatus("快照丢失 · 请重新导入", false,
+                        count: item.SiteCount, countUnit: "个站点"));
                 continue;
             }
             var row = SourceConfigRow.Create(item.Name, "AUTO", "tvbox · 已导入", item.Url,
@@ -78,12 +83,19 @@ public sealed partial class SourceConfigPage : Page
     {
         // 「使用中」按当前活动快照实时算：默认源没有快照路径，导入源靠 CachePath 对上号。
         var activePath = TvBoxConfigService.CurrentImportPath;
+        if (string.IsNullOrWhiteSpace(activePath))
+        {
+            // 首页启动恢复还没完成时，CurrentImportPath 还是空的；读 active-source.txt
+            // 保证重启后打开设置页第一眼就能看到哪个源在“使用中”。
+            activePath = TvBoxConfigService.SavedImportPath;
+        }
         for (var i = 0; i < _sources.Count; i++)
         {
             var row = _sources[i];
-            var active = string.IsNullOrWhiteSpace(row.CachePath)
-                ? string.IsNullOrWhiteSpace(activePath)
-                : string.Equals(row.CachePath, activePath, StringComparison.OrdinalIgnoreCase);
+            // 快照路径为空的行（还没导入/快照丢失）不能算“使用中”；
+            // 否则关闭当前源后，快照丢失的残留行会自己亮成开启状态。
+            var active = !string.IsNullOrWhiteSpace(row.CachePath) &&
+                         string.Equals(row.CachePath, activePath, StringComparison.OrdinalIgnoreCase);
             if (row.IsActive != active)
             {
                 _sources[i] = row.WithStatus(row.StatusLabel, row.IsHealthy, isActive: active);
@@ -91,7 +103,10 @@ public sealed partial class SourceConfigPage : Page
         }
 
         var real = CatalogStore.Films.FirstOrDefault(x => x.IsReal);
-        var switchable = _sources.FirstOrDefault(x => x.CanSwitchSite && !string.IsNullOrWhiteSpace(x.CachePath));
+        // 只刷新「当前正在用」的源状态。之前取第一条可切换源，会把别的源的
+        // “启用失败”覆盖成当前站点名，看起来像开关状态和状态文案对不上。
+        var switchable = _sources.FirstOrDefault(x => x.IsActive && x.CanSwitchSite &&
+                                                      !string.IsNullOrWhiteSpace(x.CachePath));
         if (real is not null && switchable is not null)
         {
             var expected = real.SourceName;
@@ -277,6 +292,7 @@ public sealed partial class SourceConfigPage : Page
         SwitchSiteButton.IsEnabled = false;
         SiteProgress.IsActive = true;
         SiteStatusText.Text = $"正在加载 {choice.DisplayName}…";
+        TvBoxRuntime.Instance.CancelActiveJvmWork("切换站点");
 
         try
         {
@@ -561,8 +577,13 @@ public sealed partial class SourceConfigPage : Page
             var target = _sources.FirstOrDefault(x => ReferenceEquals(x, _pendingDelete))
                          ?? _sources.FirstOrDefault(x => string.Equals(x.Address, _pendingDelete.Address,
                              StringComparison.OrdinalIgnoreCase));
+            var activePath = TvBoxConfigService.CurrentImportPath;
+            if (string.IsNullOrWhiteSpace(activePath))
+            {
+                activePath = TvBoxConfigService.SavedImportPath;
+            }
             var wasActive = _pendingDelete.CachePath.Length > 0 &&
-                            string.Equals(_pendingDelete.CachePath, TvBoxConfigService.CurrentImportPath,
+                            string.Equals(_pendingDelete.CachePath, activePath,
                                 StringComparison.OrdinalIgnoreCase);
             if (target is not null)
             {
@@ -599,7 +620,9 @@ public sealed partial class SourceConfigPage : Page
             await ActivateRowAsync(next, navigate: false);
             return;
         }
-        // 没有可回退的源了：保持现状，首页会在下次加载时提示「还没有片源」。
+        // 没有可回退的源了：必须清掉当前活动源，否则首页还挂着已删除的快照。
+        TvBoxConfigService.DeactivateCurrentSource();
+        CatalogStore.Reset();
         RefreshUi();
     }
 
@@ -616,13 +639,30 @@ public sealed partial class SourceConfigPage : Page
         {
             return;
         }
-        // 开关已经是「开」的那一行：点它不该把源关掉，只是复位一下视觉。
+        // 开关已经是「开」的那一行：再次点击表示关闭当前片源。
         if (row.IsActive)
         {
-            RefreshUi();
+            DeactivateRow(row);
             return;
         }
         await ActivateRowAsync(row, navigate: true);
+    }
+
+    /// <summary>
+    /// 关闭当前片源。之前这里只 RefreshUi，用户点开关只会看到它弹回去，像按钮坏了一样。
+    /// </summary>
+    private void DeactivateRow(SourceConfigRow row)
+    {
+        var index = _sources.IndexOf(row);
+        if (index < 0)
+        {
+            return;
+        }
+        TvBoxConfigService.DeactivateCurrentSource();
+        CatalogStore.Reset();
+        _sources[index] = row.WithStatus("已停用", true, isActive: false);
+        RefreshUi();
+        App.MainWindow?.ShowStatus("已关闭当前片源");
     }
 
     private async Task ActivateRowAsync(SourceConfigRow row, bool navigate)
@@ -632,8 +672,21 @@ public sealed partial class SourceConfigPage : Page
         {
             return;
         }
+        if (string.IsNullOrWhiteSpace(row.CachePath) || !File.Exists(row.CachePath))
+        {
+            _sources[index] = row.WithStatus("快照丢失 · 请重新导入", false, isActive: false);
+            RefreshUi();
+            return;
+        }
+        // 激活失败要把原来能用的源恢复回来，否则当前片源会停在一个已经坏掉的快照上。
+        var previousPath = TvBoxConfigService.CurrentImportPath;
+        if (string.IsNullOrWhiteSpace(previousPath))
+        {
+            previousPath = TvBoxConfigService.SavedImportPath;
+        }
         _sources[index] = row.WithStatus("启用中…", true, pending: true);
         RefreshUi();
+        TvBoxRuntime.Instance.CancelActiveJvmWork("启用片源");
         try
         {
             RealHomeResult result;
@@ -663,7 +716,24 @@ public sealed partial class SourceConfigPage : Page
         }
         catch (Exception ex)
         {
-            _sources[index] = row.WithStatus($"启用失败：{Short(ex.Message)}", false);
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(previousPath) && File.Exists(previousPath))
+                {
+                    await TvBoxConfigService.LoadFromCacheAsync(previousPath, activate: true);
+                }
+                else
+                {
+                    TvBoxConfigService.DeactivateCurrentSource();
+                    CatalogStore.Reset();
+                }
+            }
+            catch
+            {
+                TvBoxConfigService.DeactivateCurrentSource();
+                CatalogStore.Reset();
+            }
+            _sources[index] = row.WithStatus($"启用失败：{Short(ex.Message)}", false, isActive: false);
             RefreshUi();
         }
     }
@@ -695,6 +765,15 @@ public sealed class SourceConfigRow
     public Brush ActivateBrush => IsActive
         ? (Brush)Application.Current.Resources["AccentBrush"]
         : (Brush)Application.Current.Resources["MutedBrush"];
+    public Brush ToggleTrackBrush => IsActive
+        ? (Brush)Application.Current.Resources["AccentBrush"]
+        : (Brush)Application.Current.Resources["Surface2Brush"];
+    public Brush ToggleThumbBrush => IsActive
+        ? (Brush)Application.Current.Resources["DarkInkBrush"]
+        : (Brush)Application.Current.Resources["MutedBrush"];
+    public Thickness ToggleThumbMargin => IsActive
+        ? new Thickness(20, 0, 0, 0)
+        : new Thickness(4, 0, 0, 0);
     public int Count { get; private set; }
     public string CountUnit { get; private set; } = "部";
     public bool CanSwitchSite { get; private set; }

@@ -22,6 +22,7 @@
     <string name="about_runtime">运行环境</string>
     <string name="about_package">包名</string>
     <string name="about_group">交流群</string>
+    <string name="about_qq_channel">QQ频道</string>
     <string name="about_check_update">检查更新</string>
     <string name="about_checking">正在检查更新…</string>
     <string name="about_up_to_date">已是最新版本 %1$s</string>

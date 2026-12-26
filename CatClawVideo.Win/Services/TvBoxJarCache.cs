@@ -307,9 +307,9 @@ internal static class TvBoxJarCache
     private static async Task<string> ConvertDexAsync(string rawJar, string tag)
     {
         var bridge = FindBridgeRoot() ?? throw new DirectoryNotFoundException("找不到 JavaBridge 目录");
-        var java = Path.Combine(bridge, "jre", "bin", "java.exe");
         var dex2jar = Path.Combine(bridge, "vendor", "dex2jar");
-        if (!File.Exists(java) || !Directory.Exists(dex2jar))
+        var bundledJava = Path.Combine(bridge, "jre", "bin", "java.exe");
+        if (!Directory.Exists(dex2jar) || !File.Exists(bundledJava))
         {
             throw new FileNotFoundException("找不到 JavaBridge 的 JRE 或 dex2jar");
         }
@@ -338,36 +338,110 @@ internal static class TvBoxJarCache
                 entry.ExtractToFile(tempDex, true);
             }
 
-            var psi = new ProcessStartInfo
+            // dex2jar 2.4 在 JDK 21/22 上会因 zipfs 只读异常失败（ReadOnlyFileSystemException）。
+            // 先试系统里的 JDK 17（若存在），再退回随包 JRE；这样轻量方案不会因为 bundled JDK
+            // 版本而把所有带 classes.dex 的源都判死。
+            var javaCandidates = FindDex2JarJavaCandidates(bridge, bundledJava);
+            Exception? lastError = null;
+            foreach (var java in javaCandidates)
             {
-                FileName = java,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.ArgumentList.Add("-Xmx2g");
-            psi.ArgumentList.Add("-cp");
-            psi.ArgumentList.Add(Path.Combine(dex2jar, "*"));
-            psi.ArgumentList.Add("com.googlecode.dex2jar.tools.Dex2jarCmd");
-            psi.ArgumentList.Add("-f");
-            psi.ArgumentList.Add("-o");
-            psi.ArgumentList.Add(output);
-            psi.ArgumentList.Add(tempDex);
-
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("dex2jar 启动失败");
-            var stderr = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            var error = await stderr.ConfigureAwait(false);
-            if (process.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length == 0)
-            {
-                throw new InvalidOperationException($"dex2jar 失败（exit={process.ExitCode}）：{Trim(error)}");
+                try
+                {
+                    TryDelete(output);
+                    await RunDex2JarAsync(java, dex2jar, tempDex, output).ConfigureAwait(false);
+                    return output;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    TryDelete(output);
+                }
             }
-            return output;
+            throw new InvalidOperationException(
+                $"dex2jar 转换失败（已尝试 {javaCandidates.Count} 个 Java）：{lastError?.Message ?? "未知错误"}",
+                lastError);
         }
         finally
         {
             try { File.Delete(tempDex); } catch { }
+        }
+    }
+
+    private static List<string> FindDex2JarJavaCandidates(string bridge, string bundledJava)
+    {
+        var candidates = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var full = Path.GetFullPath(path);
+            if (File.Exists(full) && seen.Add(full)) candidates.Add(full);
+        }
+
+        Add(Environment.GetEnvironmentVariable("CATCLAW_DEX2JAR_JAVA"));
+        var javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
+        if (!string.IsNullOrWhiteSpace(javaHome))
+        {
+            Add(Path.Combine(javaHome, "bin", "java.exe"));
+        }
+        foreach (var root in new[]
+                 {
+                     @"C:\Program Files\Java",
+                     @"C:\Program Files\Eclipse Adoptium",
+                     @"C:\Program Files\Microsoft",
+                     @"C:\Program Files\Zulu",
+                 })
+        {
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (var dir in Directory.EnumerateDirectories(root))
+                {
+                    if (!dir.Contains("17", StringComparison.OrdinalIgnoreCase) &&
+                        !dir.Contains("11", StringComparison.OrdinalIgnoreCase) &&
+                        !dir.Contains("jdk8", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    Add(Path.Combine(dir, "bin", "java.exe"));
+                }
+            }
+            catch
+            {
+            }
+        }
+        Add(bundledJava);
+        return candidates;
+    }
+
+    private static async Task RunDex2JarAsync(string java, string dex2jar, string tempDex, string output)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = java,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-Xmx2g");
+        psi.ArgumentList.Add("-cp");
+        psi.ArgumentList.Add(Path.Combine(dex2jar, "*"));
+        psi.ArgumentList.Add("com.googlecode.dex2jar.tools.Dex2jarCmd");
+        psi.ArgumentList.Add("-f");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add(output);
+        psi.ArgumentList.Add(tempDex);
+
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("dex2jar 启动失败");
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        var error = await stderr.ConfigureAwait(false);
+        if (process.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"dex2jar 失败（exit={process.ExitCode}，{Path.GetFileName(java)}）：{Trim(error)}");
         }
     }
 
@@ -532,6 +606,20 @@ internal static class TvBoxJarCache
             return @"D:\Code\CatClawVideo\JavaBridge";
         }
         return null;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+        }
     }
 
     private static string Trim(string value)

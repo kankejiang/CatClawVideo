@@ -1,7 +1,6 @@
 package com.catclaw.video.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +67,7 @@ import com.catclaw.video.ui.components.EmptyState
 import com.catclaw.video.ui.components.GhostButton
 import com.catclaw.video.ui.components.InlineNote
 import com.catclaw.video.ui.components.LinePickerSheet
+import com.catclaw.video.ui.components.LocalFilePickerSheet
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.Panel
 import com.catclaw.video.ui.components.PrimaryButton
@@ -83,6 +83,7 @@ import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * 源配置。
@@ -122,6 +123,7 @@ fun SourceConfigScreen(
     var renameError by remember { mutableStateOf<String?>(null) }
     var renameBusy by remember { mutableStateOf(false) }
     var showPushDialog by remember { mutableStateOf(false) }
+    var showLocalFilePicker by remember { mutableStateOf(false) }
     /** 正在读取系统文件选择器返回的本地订阅文件。 */
     var importingLocal by remember { mutableStateOf(false) }
     /** 本地导入失败的说明（文件不对 / 读不出来），与加载失败的 [error] 分开显示。 */
@@ -202,16 +204,13 @@ fun SourceConfigScreen(
         input = active
     }
 
-    // 从系统文件选择器挑一个本地订阅文件：读字节 → 校验并复制到应用私有目录 → 走与网络订阅相同的加载流程
-    val localImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // 自研文件选择器：第三方电视固件自带的 SAF 文件选择器会闪退，这里直接走 File API。
+    fun importLocalFile(file: File) {
         scope.launch {
             importingLocal = true
             importError = null
             message = null
-            val imported = container.importLocalSubscription(uri)
+            val imported = container.importLocalSubscription(Uri.fromFile(file), file.name)
             importingLocal = false
             imported.fold(
                 onSuccess = { file ->
@@ -322,7 +321,7 @@ fun SourceConfigScreen(
                                 onClick = {
                                     if (!importingLocal && !loading) {
                                         importError = null
-                                        localImportLauncher.launch(arrayOf("*/*"))
+                                        showLocalFilePicker = true
                                     }
                                 },
                             )
@@ -545,6 +544,15 @@ fun SourceConfigScreen(
 
         if (showPushDialog) {
             PushDialog(container = container, onDismiss = { showPushDialog = false })
+        }
+        if (showLocalFilePicker) {
+            LocalFilePickerSheet(
+                onDismiss = { showLocalFilePicker = false },
+                onPickFile = { file ->
+                    showLocalFilePicker = false
+                    importLocalFile(file)
+                },
+            )
         }
 }
 

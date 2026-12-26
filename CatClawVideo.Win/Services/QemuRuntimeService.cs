@@ -41,7 +41,8 @@ public static class QemuRuntimeService
 
     /// <summary>
     /// GitHub 镜像加速源（与 AboutUpdateService / 安卓更新器同一组 gh-proxy / ghfast / ghproxy）。
-    /// 下载时先并行测各镜像的小流量速度，按速度从快到慢依次尝试；直连 GitHub 只作最后兜底。
+    /// 下载时所有镜像并行拉取同一个运行时，谁先完整下完且校验通过就用谁；
+    /// 慢于阈值的镜像自动断开，避免用户被一个慢镜像拖住几十分钟。
     /// <c>CATCLAW_QEMU_RUNTIME_URL</c> 可覆盖为自定义地址（多个候选可用逗号分隔，自检 / 排障用）。
     /// </summary>
     private static readonly (string Prefix, string Label)[] Mirrors =
@@ -237,7 +238,7 @@ public static class QemuRuntimeService
             }
             CleanupStaleDirs();
             Directory.CreateDirectory(DownloadDir);
-            UpdateStatus("downloading", 0, 0, "正在检测可用的 GitHub 镜像…");
+            UpdateStatus("downloading", 0, 0, "正在同时连接 GitHub 镜像…");
             var zip = await DownloadWithMirrorsAsync(ct).ConfigureAwait(false);
             UpdateStatus("extracting", 0, 100, "正在解压虚拟机运行时…");
             await InstallZipCoreAsync(zip, deleteZipAfter: true, ct, (done, total) =>
@@ -373,36 +374,83 @@ public static class QemuRuntimeService
     private static async Task<string> DownloadWithMirrorsAsync(CancellationToken ct)
     {
         var sources = BuildSources();
-        var ranked = await RankSourcesAsync(sources, ct).ConfigureAwait(false);
-
-        var part = DownloadZipPath + ".part";
         var failures = new List<string>();
-        for (var index = 0; index < ranked.Count; index++)
+        if (sources.Count == 0)
         {
-            var source = ranked[index];
-            ct.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("没有可用的虚拟机运行时下载地址");
+        }
+
+        UpdateStatus("downloading", 0, 0,
+            $"正在并行连接 {sources.Count} 个镜像，慢源会自动断开…",
+            $"{sources.Count} 个镜像并行");
+        var progress = new ParallelDownloadProgress(sources.Count);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var parts = new List<string>();
+        var workers = new List<Task<string>>();
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var source = sources[i];
+            var part = $"{DownloadZipPath}.{i}.part";
+            parts.Add(part);
+            workers.Add(RunDownloadWorkerAsync(source, part, progress, linked.Token));
+        }
+        var pending = new List<Task<string>>(workers);
+        try
+        {
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+                try
+                {
+                    var winner = await finished.ConfigureAwait(false);
+                    ValidateDownloadedZip(winner);
+                    linked.Cancel();
+                    // 等其它 worker 退出并关闭文件句柄后再改名，否则 Windows 会报文件被占用。
+                    foreach (var other in pending)
+                    {
+                        try
+                        {
+                            await other.ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (File.Exists(DownloadZipPath))
+                    {
+                        File.Delete(DownloadZipPath);
+                    }
+                    File.Move(winner, DownloadZipPath, overwrite: true);
+                    return DownloadZipPath;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(ex.Message);
+                }
+            }
+        }
+        finally
+        {
+            linked.Cancel();
             try
             {
-                UpdateStatus("downloading", 0, 0, $"正在连接 {source.Label}…", source.Label);
-                await DownloadOneAsync(source, part, ct, hasFallback: index < ranked.Count - 1).ConfigureAwait(false);
-                ValidateDownloadedZip(part);
-                if (File.Exists(DownloadZipPath))
-                {
-                    File.Delete(DownloadZipPath);
-                }
-                File.Move(part, DownloadZipPath, overwrite: true);
-                return DownloadZipPath;
+                await Task.WhenAll(workers).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch
             {
-                throw;
             }
-            catch (Exception ex)
+            foreach (var part in parts)
             {
-                failures.Add($"{source.Label}（{Shorten(ex.Message, 60)}）");
                 TryDeleteFile(part);
             }
         }
+
         var detail = failures.Count == 0
             ? "没有可用的下载地址"
             : string.Join("；", failures.Take(2)) + (failures.Count > 2 ? $" 等 {failures.Count} 个源" : "");
@@ -411,8 +459,77 @@ public static class QemuRuntimeService
             "。可稍后重试，或下载 qemu-guest-win64.zip 后用「从本地包安装」。");
     }
 
-    /// <summary>从单个源下载到 .part；卡住（25 秒无数据）、速度过慢（且还有备选源）、内容不完整或 HTTP 错误都由调用方换下一个源。</summary>
-    private static async Task DownloadOneAsync(DownloadSource source, string part, CancellationToken ct, bool hasFallback)
+    /// <summary>并行 worker：每个镜像写自己的 .part，最先校验通过的就是赢家。</summary>
+    private static async Task<string> RunDownloadWorkerAsync(
+        DownloadSource source,
+        string part,
+        ParallelDownloadProgress progress,
+        CancellationToken ct)
+    {
+        try
+        {
+            await DownloadOneAsync(source, part, ct, (received, total) =>
+            {
+                progress.Report(source.Label, received, total);
+            }).ConfigureAwait(false);
+            ValidateDownloadedZip(part);
+            return part;
+        }
+        catch
+        {
+            TryDeleteFile(part);
+            throw;
+        }
+        finally
+        {
+            progress.Remove(source.Label);
+        }
+    }
+
+    private sealed class ParallelDownloadProgress
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, (long Received, long Total)> _workers = new();
+        private readonly int _count;
+        private long _lastReport;
+
+        public ParallelDownloadProgress(int count) => _count = count;
+
+        public void Report(string label, long received, long total)
+        {
+            lock (_gate)
+            {
+                _workers[label] = (received, total);
+                var now = Environment.TickCount64;
+                if (now - _lastReport < 200)
+                {
+                    return;
+                }
+                _lastReport = now;
+                var active = Math.Max(1, _workers.Count);
+                var bestReceived = _workers.Values.Select(x => x.Received).DefaultIfEmpty(0).Max();
+                var maxTotal = _workers.Values.Select(x => x.Total).DefaultIfEmpty(0).Max();
+                UpdateStatus("downloading", bestReceived, maxTotal,
+                    $"{active} 个镜像并行下载，慢源自动断开",
+                    $"{_count} 个镜像并行");
+            }
+        }
+
+        public void Remove(string label)
+        {
+            lock (_gate)
+            {
+                _workers.Remove(label);
+            }
+        }
+    }
+
+    /// <summary>从单个源下载到 .part；卡住（25 秒无数据）、速度过慢、内容不完整或 HTTP 错误都会结束该 worker。</summary>
+    private static async Task DownloadOneAsync(
+        DownloadSource source,
+        string part,
+        CancellationToken ct,
+        Action<long, long>? onProgress = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, source.Url);
         request.Headers.UserAgent.ParseAdd(UserAgent);
@@ -453,7 +570,7 @@ public static class QemuRuntimeService
             await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             received += read;
             var now = Environment.TickCount64;
-            if (hasFallback && now - windowStart >= (long)SpeedWindow.TotalMilliseconds)
+            if (now - windowStart >= (long)SpeedWindow.TotalMilliseconds)
             {
                 if (now - downloadStart >= (long)SpeedWarmup.TotalMilliseconds)
                 {
@@ -469,10 +586,10 @@ public static class QemuRuntimeService
             if (now - lastReport >= 200)
             {
                 lastReport = now;
-                UpdateStatus("downloading", received, total, "", source.Label);
+                onProgress?.Invoke(received, total);
             }
         }
-        UpdateStatus("downloading", received, total, "", source.Label);
+        onProgress?.Invoke(received, total);
         if (total > 0 && received != total)
         {
             throw new IOException($"下载不完整（{received}/{total} 字节）");

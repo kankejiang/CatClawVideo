@@ -119,6 +119,7 @@ public sealed class ParseRule
 public static class TvBoxConfigService
 {
     private static readonly object Gate = new();
+    private static readonly object ImportsGate = new();
     private static TvBoxConfigDoc? _config;
 
     /// <summary>当前订阅的顶层 spider（站点未自带 jar 时用它）。</summary>
@@ -287,6 +288,10 @@ public static class TvBoxConfigService
             decodedText = payload.Text;
             finalUrl = payload.FinalUrl;
         }
+        // 很多 TVBox 订阅把 spider / site.jar 写成 "./jar/spider.jar" 这类相对路径。
+        // 桌面轻量方案不会像 Android 的 DexClassLoader 那样自动按订阅地址补全，
+        // 必须先转成绝对 URL 再落缓存，否则会出现「订阅里的 jar 不存在」。
+        decodedText = ResolveRelativeJarSpecs(decodedText, finalUrl);
         var doc = Parse(decodedText, "remote:" + finalUrl);
         if (doc.Sites.Count == 0)
         {
@@ -294,14 +299,20 @@ public static class TvBoxConfigService
         }
 
         var cache = CacheSnapshot(url, doc, decodedText);
-        SaveImported(new ImportedSource(
+        var saved = SaveImported(new ImportedSource(
             string.IsNullOrWhiteSpace(displayName) ? SuggestName(url) : displayName.Trim(),
             url.Trim(), cache, doc.Sites.Count, DateTimeOffset.Now));
+        if (!saved)
+        {
+            throw new InvalidOperationException(
+                "订阅已解析，但导入列表保存失败；请检查数据目录权限后重试，否则重启后这条订阅会消失。");
+        }
 
         // 导入 ≠ 启用：只有用户真的「切换并载入」才把这份配置设成当前片源，
         // 否则一导入就把首页从能用的源换到一个装不起来的源。
         if (activate)
         {
+            _activeSourceCleared = false;
             lock (Gate)
             {
                 _config = doc;
@@ -332,7 +343,48 @@ public static class TvBoxConfigService
         get { lock (Gate) { return _configCachePath; } }
     }
 
-    /// <summary>界面上显示的活动片源名字（就是用户自己起的订阅名，没有就标「本地配置」）。</summary>
+    /// <summary>
+    /// 上次落盘的活动源路径（Home 还没完成启动恢复时，源列表也能正确显示“使用中”）。
+    /// 用户刚刚手工停用后不能再读旧文件，否则 active-source.txt 删除失败时开关会自己亮回来。
+    /// </summary>
+    public static string SavedImportPath => _activeSourceCleared ? "" : ReadActiveSourcePath();
+
+    private static bool _activeSourceCleared;
+
+    /// <summary>
+    /// 关闭当前片源：清掉内存里的活动配置和 active-source.txt。
+    /// 首页会在下一次刷新时回到「还没有片源」，而不是继续挂着一个已经关掉的源。
+    /// </summary>
+    public static void DeactivateCurrentSource()
+    {
+        _activeSourceCleared = true;
+        lock (Gate)
+        {
+            _config = null;
+            _configCachePath = "";
+        }
+        try
+        {
+            var path = ActiveSourcePath();
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 删除失败（文件被占用等）时至少清空内容；否则下次启动会把已经关闭的源又恢复回来。
+            try
+            {
+                File.WriteAllText(ActiveSourcePath(), "", new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    /// <summary>界面上显示的活动片源名字（就是用户自己起的订阅名，没有活动源就标「还没有片源」）。</summary>
     public static string ActiveSourceLabel
     {
         get
@@ -340,7 +392,7 @@ public static class TvBoxConfigService
             var path = CurrentImportPath;
             if (string.IsNullOrWhiteSpace(path))
             {
-                return "本地配置";
+                return "还没有片源";
             }
             var hit = LoadImports().FirstOrDefault(x =>
                 string.Equals(x.CachePath, path, StringComparison.OrdinalIgnoreCase));
@@ -359,6 +411,7 @@ public static class TvBoxConfigService
         var doc = Parse(text, cachePath);
         if (activate)
         {
+            _activeSourceCleared = false;
             if (doc.Sites.Any(NodeCatRuntime.IsNodeSite))
             {
                 var bundleId = NodeCatRuntime.BundleIdFromSites(doc.Sites);
@@ -486,9 +539,15 @@ public static class TvBoxConfigService
             File.WriteAllText(path, text, new UTF8Encoding(false));
             return path;
         }
-        catch
+        catch (Exception ex)
         {
-            return doc.RawPath.StartsWith("remote:", StringComparison.Ordinal) ? "" : doc.RawPath;
+            // 以前写失败会返回空/旧路径，界面仍然显示“导入成功”，重启后却没有这条源。
+            // 对远程订阅直接报错，让用户看到真实原因；本地预览路径仍可退回原文件。
+            if (!doc.RawPath.StartsWith("remote:", StringComparison.Ordinal))
+            {
+                return doc.RawPath;
+            }
+            throw new InvalidOperationException("订阅快照写入失败：" + ex.Message, ex);
         }
     }
 
@@ -523,58 +582,87 @@ public static class TvBoxConfigService
 
     public static IReadOnlyList<ImportedSource> LoadImports()
     {
-        try
+        lock (ImportsGate)
         {
-            var path = Path.Combine(SourceDir(), "imports.json");
-            if (!File.Exists(path))
+            try
+            {
+                var path = Path.Combine(SourceDir(), "imports.json");
+                if (!File.Exists(path))
+                {
+                    return Array.Empty<ImportedSource>();
+                }
+                var stored = JsonSerializer.Deserialize<List<ImportedSource>>(
+                    File.ReadAllText(path, Encoding.UTF8));
+                if (stored is null)
+                {
+                    return Array.Empty<ImportedSource>();
+                }
+                // 落盘存的是相对 DataRoot 的路径；对上层永远给出可直接 File.* 的本机绝对路径。
+                return stored.Select(x => x with { CachePath = FromStoredPath(x.CachePath) }).ToList();
+            }
+            catch
             {
                 return Array.Empty<ImportedSource>();
             }
-            var stored = JsonSerializer.Deserialize<List<ImportedSource>>(
-                File.ReadAllText(path, Encoding.UTF8));
-            if (stored is null)
-            {
-                return Array.Empty<ImportedSource>();
-            }
-            // 落盘存的是相对 DataRoot 的路径；对上层永远给出可直接 File.* 的本机绝对路径。
-            return stored.Select(x => x with { CachePath = FromStoredPath(x.CachePath) }).ToList();
-        }
-        catch
-        {
-            return Array.Empty<ImportedSource>();
         }
     }
 
     /// <summary>把订阅记录写回 imports.json（CachePath 转成相对 DataRoot 再落盘）。</summary>
     private static void WriteImports(IEnumerable<ImportedSource> items)
     {
-        var stored = items
-            .Select(x => x with { CachePath = ToStoredPath(x.CachePath) })
-            .ToList();
-        File.WriteAllText(Path.Combine(SourceDir(), "imports.json"),
-            JsonSerializer.Serialize(stored, new JsonSerializerOptions { WriteIndented = true }),
-            new UTF8Encoding(false));
+        lock (ImportsGate)
+        {
+            var stored = items
+                .Select(x => x with { CachePath = ToStoredPath(x.CachePath) })
+                .ToList();
+            var path = Path.Combine(SourceDir(), "imports.json");
+            var tmp = path + ".tmp";
+            var json = JsonSerializer.Serialize(stored,
+                new JsonSerializerOptions { WriteIndented = true });
+            Exception? last = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    // 先写临时文件再原子替换，避免导入列表被并发/异常写截断。
+                    File.Move(tmp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    Thread.Sleep(80);
+                }
+            }
+            throw last ?? new IOException("写入 imports.json 失败");
+        }
     }
 
-    public static void SaveImported(ImportedSource item)
+    public static bool SaveImported(ImportedSource item)
     {
-        try
+        lock (ImportsGate)
         {
-            var list = LoadImports().ToList();
-            var index = list.FindIndex(x => string.Equals(x.Url, item.Url, StringComparison.OrdinalIgnoreCase));
-            if (index >= 0)
+            try
             {
-                list[index] = item;
+                var list = LoadImports().ToList();
+                var index = list.FindIndex(x => string.Equals(x.Url, item.Url, StringComparison.OrdinalIgnoreCase));
+                if (index >= 0)
+                {
+                    list[index] = item;
+                }
+                else
+                {
+                    list.Add(item);
+                }
+                WriteImports(list);
+                return true;
             }
-            else
+            catch
             {
-                list.Add(item);
+                // 记不住只影响下次启动的回填，不影响本次导入
+                return false;
             }
-            WriteImports(list);
-        }
-        catch
-        {
-            // 记不住只影响下次启动的回填，不影响本次导入
         }
     }
 
@@ -706,6 +794,116 @@ public static class TvBoxConfigService
     /// 用来验证 parses/filters/lives 这类配置解析，不需要网络与桥。
     /// </summary>
     internal static TvBoxConfigDoc ParseForTest(string text, string path) => Parse(text, path);
+
+    /// <summary>
+    /// 把订阅里的相对 jar / spider 写成绝对 URL；否则桌面 JVM 会拿
+    /// "./jar/spider.jar" 去本地文件系统找，必然报“jar 不存在”。
+    /// 只在确实改了字段时重新序列化，避免无谓改动缓存文本。
+    /// </summary>
+    internal static string ResolveRelativeJarSpecs(string text, string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) ||
+            !Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri))
+        {
+            return text;
+        }
+        try
+        {
+            if (JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                }) is not JsonObject root)
+            {
+                return text;
+            }
+
+            var changed = false;
+            if (root.TryGetPropertyValue("spider", out var spiderNode) &&
+                spiderNode is JsonValue spiderValue &&
+                spiderValue.TryGetValue<string>(out var spider))
+            {
+                var resolved = ResolveJarSpec(spider, baseUri);
+                if (!string.Equals(resolved, spider, StringComparison.Ordinal))
+                {
+                    root["spider"] = resolved;
+                    changed = true;
+                }
+            }
+
+            if (root.TryGetPropertyValue("sites", out var sitesNode) && sitesNode is JsonArray sites)
+            {
+                foreach (var item in sites)
+                {
+                    if (item is not JsonObject site) continue;
+                    if (!site.TryGetPropertyValue("jar", out var jarNode) ||
+                        jarNode is not JsonValue jarValue ||
+                        !jarValue.TryGetValue<string>(out var jar))
+                    {
+                        // 继续检查 api（Python/JS 源把脚本地址放在 api）
+                    }
+                    else
+                    {
+                        var resolvedJar = ResolveJarSpec(jar, baseUri);
+                        if (!string.Equals(resolvedJar, jar, StringComparison.Ordinal))
+                        {
+                            site["jar"] = resolvedJar;
+                            changed = true;
+                        }
+                    }
+                    if (site.TryGetPropertyValue("api", out var apiNode) &&
+                        apiNode is JsonValue apiValue &&
+                        apiValue.TryGetValue<string>(out var api))
+                    {
+                        var resolvedApi = ResolveJarSpec(api, baseUri);
+                        if (!string.Equals(resolvedApi, api, StringComparison.Ordinal))
+                        {
+                            site["api"] = resolvedApi;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            return changed ? root.ToJsonString() : text;
+        }
+        catch
+        {
+            return text;
+        }
+    }
+
+    private static string ResolveJarSpec(string? spec, Uri baseUri)
+    {
+        var clean = (spec ?? "").Trim();
+        if (clean.Length == 0) return spec ?? "";
+        var marker = clean.IndexOf(";md5;", StringComparison.OrdinalIgnoreCase);
+        var pathPart = marker >= 0 ? clean[..marker] : clean;
+        var suffix = marker >= 0 ? clean[marker..] : "";
+        if (pathPart.Length == 0 ||
+            pathPart.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            pathPart.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            pathPart.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ||
+            pathPart.StartsWith("node:", StringComparison.OrdinalIgnoreCase) ||
+            Path.IsPathRooted(pathPart))
+        {
+            return spec ?? "";
+        }
+        // 只处理看起来像路径/文件名的相对 jar；csp_ 类名之类的普通字符串不动。
+        if (!pathPart.StartsWith("./", StringComparison.Ordinal) &&
+            !pathPart.StartsWith("../", StringComparison.Ordinal) &&
+            !pathPart.StartsWith("/", StringComparison.Ordinal) &&
+            !pathPart.Contains('/') &&
+            !pathPart.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) &&
+            !pathPart.EndsWith(".py", StringComparison.OrdinalIgnoreCase) &&
+            !pathPart.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
+        {
+            return spec ?? "";
+        }
+        return Uri.TryCreate(baseUri, pathPart, out var resolved)
+            ? resolved.ToString() + suffix
+            : spec ?? "";
+    }
 
     private static TvBoxConfigDoc Parse(string text, string path)
     {
@@ -923,11 +1121,7 @@ public sealed class TvBoxRuntime : IDisposable
     private readonly ConcurrentDictionary<string, string> _loaded = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SemaphoreSlim _startGate = new(1, 1);
-    private Process? _process;
-    private StreamWriter? _stdin;
-    private Task? _reader;
     private int _nextId = 1;
-    private volatile bool _ready;
 
     // ── ART 通道（2026-11-29）───────────────────────────────────────────────
     // ftyguard 壳的类体在 assets/*.guard 里加密，只有真 ART + ARM64 so 能装起来。
@@ -943,7 +1137,21 @@ public sealed class TvBoxRuntime : IDisposable
     /// 并发 load 不同站点会撞在一起（实测 NullPointerException）。
     /// 聚合搜索虽然站点并行，但 load 阶段必须串行，call 阶段才是真并行。
     /// </summary>
-    private readonly SemaphoreSlim _loadGate = new(1, 1);
+    /// <summary>
+    /// 轻量运行时 JVM 桥池。JVM 侧 loadFull 是全局串行锁，单桥无法并行装载；
+    /// 用 3 条独立 JavaBridge 进程按站点分组，切站/搜索互不排队。
+    /// </summary>
+    private readonly List<JvmChannel> _jvmChannels = new();
+    private readonly Dictionary<string, int> _jvmBinding = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _jvmBindingLock = new();
+    private int _jvmBindCursor;
+    /// <summary>最近一次产生原生 UI 事件的 JVM 通道；多桥下 ui-result 必须回原桥。</summary>
+    private volatile JvmChannel? _lastJvmUiChannel;
+    /// <summary>正在播放的站点/桥：切页、搜索、刷新都不能取消或关闭这条桥。</summary>
+    private readonly object _playbackPinLock = new();
+    private int _pinnedPlaybackChannel = -1;
+    private string _pinnedPlaybackSite = "";
+
     private Process? _artHost;
     private StreamWriter? _artOut;
     private volatile bool _artReady;
@@ -977,6 +1185,23 @@ public sealed class TvBoxRuntime : IDisposable
         public volatile bool Usable;
         public readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> Pending = new();
         public readonly SemaphoreSlim WriteGate = new(1, 1);
+    }
+
+    /// <summary>一条独立 JVM 桥进程（轻量方案多桥池）。</summary>
+    private sealed class JvmChannel
+    {
+        public int Index;
+        /// <summary>每次重建自增；load 缓存必须带代次，避免旧进程的 siteLoaded 标记污染新进程。</summary>
+        public int Generation;
+        public Process? Process;
+        public StreamWriter? In;
+        public Task? Reader;
+        public readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> Pending = new();
+        public readonly SemaphoreSlim WriteGate = new(1, 1);
+        public SemaphoreSlim LoadGate = new(1, 1);
+        public volatile bool Ready;
+
+        public bool Alive => Ready && Process is { HasExited: false };
     }
 
     /// <summary>
@@ -1021,7 +1246,89 @@ public sealed class TvBoxRuntime : IDisposable
     {
     }
 
-    public bool IsReady => _ready && _process is { HasExited: false };
+    public bool IsReady => _jvmChannels.Any(c => c.Alive);
+
+    private static int JvmBridgeCount
+    {
+        get
+        {
+            var raw = Environment.GetEnvironmentVariable("CATCLAW_JVM_BRIDGES");
+            return int.TryParse(raw, out var n) ? Math.Clamp(n, 1, 4) : 3;
+        }
+    }
+
+    private void EnsureJvmChannelsConfigured()
+    {
+        if (_jvmChannels.Count > 0) return;
+        lock (_jvmBindingLock)
+        {
+            if (_jvmChannels.Count > 0) return;
+            for (var i = 0; i < JvmBridgeCount; i++)
+            {
+                _jvmChannels.Add(new JvmChannel { Index = i });
+            }
+        }
+    }
+
+    private JvmChannel PickJvmChannel(string? siteKey)
+    {
+        EnsureJvmChannelsConfigured();
+        List<JvmChannel> channels;
+        lock (_jvmBindingLock) channels = _jvmChannels.ToList();
+        if (channels.Count <= 1) return channels[0];
+        if (string.IsNullOrWhiteSpace(siteKey)) return channels[0];
+        int pinned;
+        string pinnedSite;
+        lock (_playbackPinLock)
+        {
+            pinned = _pinnedPlaybackChannel;
+            pinnedSite = _pinnedPlaybackSite;
+        }
+        var pinnedSiteMatch = pinned >= 0 &&
+                              string.Equals(siteKey, pinnedSite, StringComparison.OrdinalIgnoreCase);
+        if (pinned >= 0 && !pinnedSiteMatch)
+        {
+            // 播放桥只服务正在播放的站点；其他站点/搜索一律避开，确保播放期间不会被取消或重启。
+            var candidates = channels.Where(c => c.Index != pinned).ToList();
+            if (candidates.Count > 0)
+            {
+                lock (_jvmBindingLock)
+                {
+                    if (_jvmBinding.TryGetValue(siteKey, out var bound) &&
+                        bound != pinned && bound >= 0 && bound < channels.Count)
+                    {
+                        return channels[bound];
+                    }
+                    var idle = candidates.Where(c => c.Pending.IsEmpty && c.LoadGate.CurrentCount > 0).ToList();
+                    var pick = idle.Count > 0
+                        ? idle[_jvmBindCursor++ % idle.Count]
+                        : candidates[_jvmBindCursor++ % candidates.Count];
+                    _jvmBinding[siteKey] = pick.Index;
+                    return pick;
+                }
+            }
+        }
+        lock (_jvmBindingLock)
+        {
+            if (_jvmBinding.TryGetValue(siteKey, out var bound) &&
+                bound >= 0 && bound < channels.Count)
+            {
+                return channels[bound];
+            }
+            // 新站点优先落到空闲桥；都忙时再按轮转绑定，避免一条慢站把新站点塞进队列。
+            var idle = channels
+                .Where(c => c.Pending.IsEmpty && c.LoadGate.CurrentCount > 0)
+                .ToList();
+            if (idle.Count > 0)
+            {
+                var pickIdle = idle[_jvmBindCursor++ % idle.Count];
+                _jvmBinding[siteKey] = pickIdle.Index;
+                return pickIdle;
+            }
+            var index = AssignChannel(siteKey, channels.Count, _jvmBinding, ref _jvmBindCursor);
+            return channels[Math.Clamp(index, 0, channels.Count - 1)];
+        }
+    }
 
     /// <summary>
     /// 启动时逐条 ping 所有桥通道，把「连得上但不响应」的通道标成不可用。
@@ -1281,21 +1588,24 @@ public sealed class TvBoxRuntime : IDisposable
 
     public async Task EnsureStartedAsync()
     {
-        if (IsReady)
+        EnsureJvmChannelsConfigured();
+        if (_jvmChannels.All(c => c.Alive))
         {
             return;
         }
         await _startGate.WaitAsync();
         try
         {
-            if (IsReady)
-            {
-                return;
-            }
             KillOrphanArmQemu();
-            StartProcess();
-            _ready = true;
-            await Task.Delay(4800);
+            foreach (var channel in _jvmChannels)
+            {
+                if (!channel.Alive)
+                {
+                    StartJvmChannel(channel);
+                }
+            }
+            // 三条 JVM 并行启动；给 JVM/类加载一点预热窗口，但不再串行等 4.8s。
+            await Task.Delay(900);
         }
         finally
         {
@@ -1307,18 +1617,27 @@ public sealed class TvBoxRuntime : IDisposable
     {
         // 猫源 /spider/... 站点由独立 Node 进程执行，不经过 JavaBridge/ART。
         if (NodeCatRuntime.IsNodeSite(site)) return;
+        // Python 源由 Windows 本地 CPython 侧车执行；它不依赖 JVM/ART，
+        // 所以轻量方案和虚拟机方案都走同一条路径。
+        if (PythonSpiderRuntime.IsPythonSite(site))
+        {
+            await PythonSpiderRuntime.ForSite(site).EnsureInitializedAsync().ConfigureAwait(false);
+            _loaded["py|" + site.Key] = site.ExtJson;
+            LoadLog($"OK(PY) site={site.Key} source={site.Api}");
+            return;
+        }
         await EnsureStartedAsync();
-        // 同一通道上的 load 必须串行：guest 里 loadFull 是 synchronized(LOCK)，
-        // 但宿主并发发多条会让 jar 上传与 AssetManager.setSourceJar 交错，实测 NPE。
-        // 不同通道可以并行 —— 所以锁在通道维度，而不是全局。
-        var channel = PickChannel(site.Key) ?? PickChannel(null);
-        var gate = channel is null
-            ? _loadGate
-            : (_channelLoadGate.GetOrAdd(channel.Index, _ => new SemaphoreSlim(1, 1)));
+        // ART 走 ART 通道；普通站点走 JVM 桥池。每条 JVM 桥有自己的 load 锁，
+        // 不同桥可以并行装载，切站和聚合搜索不再互相排队。
+        var artChannel = PickChannel(site.Key) ?? PickChannel(null);
+        var jvmChannel = artChannel is null ? PickJvmChannel(site.Key) : null;
+        var gate = artChannel is null
+            ? jvmChannel!.LoadGate
+            : (_channelLoadGate.GetOrAdd(artChannel.Index, _ => new SemaphoreSlim(1, 1)));
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await LoadSiteCoreAsync(site, jarPath).ConfigureAwait(false);
+            await LoadSiteCoreAsync(site, jarPath, jvmChannel).ConfigureAwait(false);
         }
         finally
         {
@@ -1329,11 +1648,17 @@ public sealed class TvBoxRuntime : IDisposable
     /// <summary>每条桥通道各一把 load 锁（不同桥可以并行 load）。</summary>
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _channelLoadGate = new();
 
-    private async Task LoadSiteCoreAsync(TvBoxSiteConfig site, string? jarPath)
+    private async Task LoadSiteCoreAsync(TvBoxSiteConfig site, string? jarPath, JvmChannel? jvmChannel)
     {
         var key = site.Key;
-        var channelKey = "ch" + (PickChannel(site.Key)?.Index ?? 0) + "|" + key;
-        if (_loaded.TryGetValue(channelKey, out var loadedExt) &&
+        var loadGeneration = jvmChannel?.Generation ?? -1;
+        var channelKey = jvmChannel is not null
+            ? JvmLoadedKey(key, jvmChannel, loadGeneration)
+            : "ch" + (PickChannel(site.Key)?.Index ?? 0) + "|" + key;
+        // JVM 站点不做「已装载」短路：桥可能在切换/搜索/超时期间被重建，
+        // 旧缓存会让下一次 call 打到新进程空实例上（site not loaded）。
+        // loadFull 本身对同站幂等，宁可多一次本地 load，也不让详情/播放随机失败。
+        if (jvmChannel is null && _loaded.TryGetValue(channelKey, out var loadedExt) &&
             string.Equals(loadedExt, site.ExtJson, StringComparison.Ordinal))
         {
             return;
@@ -1400,14 +1725,19 @@ public sealed class TvBoxRuntime : IDisposable
                 ["className"] = site.ClassName,
                 ["ext"] = site.ExtJson,
                 ["jars"] = new JsonArray(JsonValue.Create(jar)),
-            }, TimeSpan.FromSeconds(35));
+            }, TimeSpan.FromSeconds(35), siteKey: key, jvmChannel: jvmChannel);
 
             if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
             {
                 var error = response.TryGetProperty("error", out var err) ? err.ToString() : "未知错误";
                 throw new InvalidOperationException($"装载 {site.CleanName} 失败：{error}");
             }
-            _loaded[channelKey] = site.ExtJson;
+            // 桥可能在 load 期间被重置/重建。旧进程的成功应答不能写进新代次缓存，
+            // 否则下一次 call 会误判已装载而报 site not loaded。
+            if (jvmChannel is null || jvmChannel.Generation == loadGeneration)
+            {
+                _loaded[channelKey] = site.ExtJson;
+            }
             LoadLog($"OK site={key} class={site.ClassName} jar={jar}");
         }
         catch (Exception ex)
@@ -1599,6 +1929,16 @@ public sealed class TvBoxRuntime : IDisposable
             if (_pending.TryRemove(key, out var tcs))
             {
                 tcs.TrySetException(ex);
+            }
+        }
+        foreach (var jvm in _jvmChannels)
+        {
+            foreach (var key in jvm.Pending.Keys)
+            {
+                if (jvm.Pending.TryRemove(key, out var tcs))
+                {
+                    tcs.TrySetException(ex);
+                }
             }
         }
         foreach (var ch in _channels)
@@ -2369,17 +2709,26 @@ public sealed class TvBoxRuntime : IDisposable
             // TCG 纯软件模拟沿用已验证的 3GB/2 vCPU/1 桥，避免 8GB guest 与宿主机抢内存。
             psi.ArgumentList.Add("--accel");
             psi.ArgumentList.Add(tcg ? "tcg" : "whpx");
-            if (tcg)
-            {
-                psi.ArgumentList.Add("--mem");
-                psi.ArgumentList.Add("3072");
-                psi.ArgumentList.Add("--smp");
-                psi.ArgumentList.Add("2");
-                psi.ArgumentList.Add("--bridges");
-                psi.ArgumentList.Add("1");
-            }
+            var mem = EnvInt(tcg ? "CATCLAW_ART_TCG_MEM" : "CATCLAW_ART_WHPX_MEM",
+                tcg ? 4096 : 6144, 1024, 8192);
+            var smp = EnvInt(tcg ? "CATCLAW_ART_TCG_SMP" : "CATCLAW_ART_WHPX_SMP",
+                tcg ? 2 : 4, 1, 8);
+            var bridgeArg = EnvInt(tcg ? "CATCLAW_ART_TCG_BRIDGES" : "CATCLAW_ART_WHPX_BRIDGES",
+                tcg ? 1 : 3, 1, 8);
+            psi.ArgumentList.Add("--mem");
+            psi.ArgumentList.Add(mem.ToString());
+            psi.ArgumentList.Add("--smp");
+            psi.ArgumentList.Add(smp.ToString());
+            psi.ArgumentList.Add("--bridges");
+            psi.ArgumentList.Add(bridgeArg.ToString());
         }
         return psi;
+    }
+
+    private static int EnvInt(string name, int fallback, int min, int max)
+    {
+        var raw = Environment.GetEnvironmentVariable(name);
+        return int.TryParse(raw, out var n) ? Math.Clamp(n, min, max) : fallback;
     }
 
     private static async Task DrainArtErrorAsync(Process process)
@@ -2388,7 +2737,10 @@ public sealed class TvBoxRuntime : IDisposable
         {
             var log = Path.Combine(DataDir(), "art-bridge.log");
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-            await using var writer = new StreamWriter(log, append: true, Encoding.UTF8);
+            await using var writer = new StreamWriter(log, append: true, Encoding.UTF8)
+            {
+                AutoFlush = true,
+            };
             while (!process.HasExited)
             {
                 var line = await process.StandardError.ReadLineAsync().ConfigureAwait(false);
@@ -2479,6 +2831,12 @@ public sealed class TvBoxRuntime : IDisposable
     {
         var nodeConfig = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
         var nodeSite = TvBoxConfigService.FindSite(nodeConfig, siteKey);
+        if (nodeSite is not null && PythonSpiderRuntime.IsPythonSite(nodeSite))
+        {
+            return await PythonSpiderRuntime.ForSite(nodeSite)
+                .CallAsync(method, args, timeout)
+                .ConfigureAwait(false);
+        }
         if (nodeSite is not null && NodeCatRuntime.IsNodeSite(nodeSite))
         {
             var nodeTimeout = timeout ?? TimeSpan.FromSeconds(28);
@@ -2494,8 +2852,23 @@ public sealed class TvBoxRuntime : IDisposable
             // 请求发出后桥被重启（旧 guest 已销毁）。等新桥就绪再重试一次，
             // 让「桥重启」对用户透明 —— 而不是变成一次看得见的超时。
             LoadLog($"RETRY site={siteKey} method={method}：桥在请求期间重启，等新桥就绪后重试");
-            _artReady = false;
-            await EnsureArtAsync();
+            if (PickChannel(siteKey) is not null || _artSites.Contains(siteKey))
+            {
+                _artReady = false;
+                await EnsureArtAsync();
+            }
+            else
+            {
+                await EnsureStartedAsync();
+            }
+            return await CallCoreAsync(siteKey, method, args, timeout);
+        }
+        catch (TimeoutException) when (PickChannel(siteKey) is null)
+        {
+            // JVM 通道超时后 RequestAsync 已经杀掉对应桥；重试一次，
+            // 避免用户看到一次「详情加载失败」后又要手动点重试。
+            LoadLog($"RETRY site={siteKey} method={method}：JVM 桥超时，重建后重试一次");
+            await EnsureStartedAsync();
             return await CallCoreAsync(siteKey, method, args, timeout);
         }
         catch (InvalidOperationException ex) when (IsSiteNotLoaded(ex))
@@ -2518,6 +2891,9 @@ public sealed class TvBoxRuntime : IDisposable
     private static bool IsSiteNotLoaded(Exception ex)
         => ex.Message.Contains("site not loaded", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsSiteNotLoadedMessage(string error)
+        => error.Contains("site not loaded", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>丢掉某个站点在所有通道上的「已装载」标记（通道 key 形如 <c>ch0|爱刷</c>）。</summary>
     private void DropLoaded(string siteKey)
     {
@@ -2537,6 +2913,7 @@ public sealed class TvBoxRuntime : IDisposable
         var node = JsonSerializer.SerializeToNode(args);
         var useArt = _artSites.Contains(siteKey);
         var channelLabel = useArt ? $"ch{PickChannel(siteKey)?.Index ?? 0}" : "jvm";
+        var jvmChannel = useArt ? null : PickJvmChannel(siteKey);
         LoadLog($"CALL {channelLabel} site={siteKey} method={method} args={node?.ToJsonString()}");
         // 默认 28s。--probe 时要等用户扫码登录网盘，用 CATCLAW_PROBE_TIMEOUT（秒）放宽；
         // 不设就保持 28s，正常播放路径行为不变。
@@ -2547,24 +2924,42 @@ public sealed class TvBoxRuntime : IDisposable
         {
             callTimeout = TimeSpan.FromSeconds(secs);
         }
-        var response = await RequestAsync(new JsonObject
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            ["op"] = "call",
-            ["site"] = siteKey.ToLowerInvariant(),
-            ["method"] = method,
-            ["args"] = node,
-        }, callTimeout, useArt, siteKey);
-        var preview = response.ToString();
-        LoadLog($"CALL-RESP {method} {preview.Length}B {(preview.Length > 1600 ? preview[..1600] : preview)}");
+            var response = await RequestAsync(new JsonObject
+            {
+                ["op"] = "call",
+                ["site"] = siteKey.ToLowerInvariant(),
+                ["method"] = method,
+                ["args"] = node,
+            }, callTimeout, useArt, siteKey, jvmChannel);
+            var preview = response.ToString();
+            LoadLog($"CALL-RESP {method} {preview.Length}B {(preview.Length > 1600 ? preview[..1600] : preview)}");
 
-        if (!response.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
-        {
+            if (response.TryGetProperty("ok", out var ok) && ok.GetBoolean())
+            {
+                return response.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.String
+                    ? result.GetString() ?? ""
+                    : result.ToString();
+            }
             var error = response.TryGetProperty("error", out var err) ? err.ToString() : "未知错误";
+            if (attempt == 0 && !useArt &&
+                error.Contains("site not loaded", StringComparison.OrdinalIgnoreCase))
+            {
+                // 桥进程可能在 load 和 call 之间被重建；同通道重新 load 后重试一次。
+                LoadLog($"RELOAD site={siteKey} method={method}：桥返回 site not loaded，装载后重试");
+                var cfg = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+                var site = TvBoxConfigService.FindSite(cfg, siteKey);
+                if (site is not null)
+                {
+                    DropLoaded(siteKey);
+                    await LoadSiteAsync(site).ConfigureAwait(false);
+                    continue;
+                }
+            }
             throw new InvalidOperationException($"{method} 失败：{error}");
         }
-        return response.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.String
-            ? result.GetString() ?? ""
-            : result.ToString();
+        throw new InvalidOperationException($"{method} 失败：重试后仍无有效应答");
     }
 
     /// <summary>
@@ -2589,6 +2984,8 @@ public sealed class TvBoxRuntime : IDisposable
     public async Task SendUiResultAsync(int seq, int which, bool useArt = false)
     {
         StreamWriter? writer;
+        JvmChannel? jvmChannel = null;
+        SemaphoreSlim gate;
         if (useArt)
         {
             if (!_artReady || _artOut is null || _artHost is not { HasExited: false })
@@ -2597,20 +2994,22 @@ public sealed class TvBoxRuntime : IDisposable
                 return;
             }
             writer = _artOut;
-        }
-        else if (_stdin is not null && _process is { HasExited: false })
-        {
-            writer = _stdin;
-        }
-        else if (_artReady && _artOut is not null && _artHost is { HasExited: false })
-        {
-            // 兜底：事件源未标注时，ART 在跑就用 ART（当前产品默认就是 ART 通道）。
-            writer = _artOut;
+            gate = _writeGate;
         }
         else
         {
-            LogUiResult($"没有可用通道，丢弃 ui-result seq={seq} which={which}");
-            return;
+            jvmChannel = _lastJvmUiChannel;
+            if (jvmChannel is not { Alive: true })
+            {
+                jvmChannel = PickJvmChannel(null);
+            }
+            if (!jvmChannel.Alive)
+            {
+                await EnsureStartedAsync();
+                jvmChannel = PickJvmChannel(null);
+            }
+            writer = jvmChannel.In;
+            gate = jvmChannel.WriteGate;
         }
 
         var line = new JsonObject
@@ -2620,7 +3019,12 @@ public sealed class TvBoxRuntime : IDisposable
             ["seq"] = seq,
             ["which"] = which,
         }.ToJsonString();
-        await _writeGate.WaitAsync();
+        if (writer is null)
+        {
+            LogUiResult($"ui-result 通道为空，丢弃 seq={seq} which={which}");
+            return;
+        }
+        await gate.WaitAsync();
         try
         {
             await writer.WriteLineAsync(line);
@@ -2629,7 +3033,7 @@ public sealed class TvBoxRuntime : IDisposable
         }
         finally
         {
-            _writeGate.Release();
+            gate.Release();
         }
     }
 
@@ -2724,7 +3128,7 @@ public sealed class TvBoxRuntime : IDisposable
     }
 
     private async Task<JsonElement> RequestAsync(JsonObject payload, TimeSpan timeout, bool useArt = false,
-        string? siteKey = null)
+        string? siteKey = null, JvmChannel? jvmChannel = null)
     {
         BridgeChannel? channel = null;
         if (useArt)
@@ -2736,10 +3140,15 @@ public sealed class TvBoxRuntime : IDisposable
             }
             channel = PickChannel(siteKey);
         }
-        else if (_process is null || _stdin is null || _process.HasExited)
+        else
         {
-            _ready = false;
-            await EnsureStartedAsync();
+            jvmChannel ??= PickJvmChannel(siteKey);
+            if (!jvmChannel.Alive)
+            {
+                await EnsureStartedAsync();
+                // 必须继续用调用方已选定的通道：LoadSiteCore 的 _loaded 缓存键
+                // 是按这条通道记录的，临时换桥会导致「load 在 A，call 去 B」。
+            }
         }
 
         var id = Interlocked.Increment(ref _nextId);
@@ -2750,13 +3159,13 @@ public sealed class TvBoxRuntime : IDisposable
         }
         else
         {
-            _pending[id] = tcs;
+            jvmChannel!.Pending[id] = tcs;
         }
         payload["id"] = id;
 
         var line = payload.ToJsonString();
-        var writer = channel?.Out ?? _stdin;
-        var gate = channel?.WriteGate ?? _writeGate;
+        var writer = channel?.Out ?? jvmChannel!.In;
+        var gate = channel?.WriteGate ?? jvmChannel!.WriteGate;
         await gate.WaitAsync();
         try
         {
@@ -2766,8 +3175,8 @@ public sealed class TvBoxRuntime : IDisposable
         catch
         {
             if (channel is not null) channel.Pending.TryRemove(id, out _);
-            else _pending.TryRemove(id, out _);
-            if (useArt) _artReady = false; else _ready = false;
+            else jvmChannel!.Pending.TryRemove(id, out _);
+            if (useArt) _artReady = false; else jvmChannel!.Ready = false;
             throw;
         }
         finally
@@ -2780,7 +3189,7 @@ public sealed class TvBoxRuntime : IDisposable
         if (completed != tcs.Task)
         {
             if (channel is not null) channel.Pending.TryRemove(id, out _);
-            else _pending.TryRemove(id, out _);
+            else jvmChannel!.Pending.TryRemove(id, out _);
             // 超时的同时桥已经没了 → 根因是桥重启，不是站点慢。交给上层重试，
             // 而不是把「桥挂了」报成「站点超时」误导排查方向。
             if (useArt && channel is not null &&
@@ -2790,10 +3199,136 @@ public sealed class TvBoxRuntime : IDisposable
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
             }
             if (useArt) NoteArtCallTimeout(payload, timeout);
+            // JVM 桥是单进程串行 load/call：某个站点的 load 卡死后，后面的
+            // 所有站点都会继续 35s 超时。超时不能只抛异常，必须把桥进程一起
+            // 重置，否则用户只能重启整个应用。
+            if (!useArt)
+            {
+                ResetJvmChannelAfterTimeout(jvmChannel!);
+            }
             throw new TimeoutException($"TVBox 桥响应超时（{timeout.TotalSeconds:0}s）");
         }
         return await tcs.Task;
     }
+
+    /// <summary>超时后丢弃卡死的 JVM 桥；下一次 EnsureStartedAsync 会拉起新进程。</summary>
+    private void ResetJvmChannelAfterTimeout(JvmChannel channel)
+    {
+        if (IsPinnedPlaybackChannel(channel))
+        {
+            LoadLog($"KEEP jvm ch{channel.Index}：播放期间请求超时，不关闭播放桥");
+            return;
+        }
+        ResetJvmChannel(channel, "请求超时");
+    }
+
+    /// <summary>
+    /// 处理新任务前调用：只终止仍有挂起 load/call 的 JVM 通道，
+    /// 让旧站点调用立刻作废，不再排队拖住新的切站/播放。
+    /// </summary>
+    public void CancelActiveJvmWork(string reason = "新任务")
+    {
+        foreach (var channel in _jvmChannels)
+        {
+            if (IsPinnedPlaybackChannel(channel))
+            {
+                continue;
+            }
+            var busy = channel.Pending.Count > 0 || channel.LoadGate.CurrentCount == 0;
+            if (busy)
+            {
+                ResetJvmChannel(channel, reason);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 播放解析成功后钉住该站点的 JVM 桥。播放期间无论切页、搜索、刷新首页，
+    /// CancelActiveJvmWork 都不会关闭这条桥；其他站点也会避开它。
+    /// </summary>
+    public void PinPlaybackSite(string? siteKey)
+    {
+        if (string.IsNullOrWhiteSpace(siteKey)) return;
+        EnsureJvmChannelsConfigured();
+        var channel = PickJvmChannel(siteKey);
+        lock (_playbackPinLock)
+        {
+            _pinnedPlaybackChannel = channel.Index;
+            _pinnedPlaybackSite = siteKey;
+        }
+        LoadLog($"PIN playback site={siteKey} ch={channel.Index}：播放期间不关闭该桥");
+    }
+
+    /// <summary>真正停止播放时解钉；播放页隐藏/切 Tab 不要调用。</summary>
+    public void UnpinPlaybackSite(string? siteKey = null)
+    {
+        lock (_playbackPinLock)
+        {
+            if (siteKey is not null &&
+                !string.Equals(siteKey, _pinnedPlaybackSite, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (_pinnedPlaybackChannel >= 0)
+            {
+                LoadLog($"UNPIN playback site={_pinnedPlaybackSite} ch={_pinnedPlaybackChannel}");
+            }
+            _pinnedPlaybackChannel = -1;
+            _pinnedPlaybackSite = "";
+        }
+    }
+
+    private bool IsPinnedPlaybackChannel(JvmChannel channel)
+    {
+        lock (_playbackPinLock)
+        {
+            return _pinnedPlaybackChannel == channel.Index;
+        }
+    }
+
+    private void ResetJvmChannel(JvmChannel channel, string reason)
+    {
+        channel.Generation++;
+        try
+        {
+            channel.Process?.Kill(entireProcessTree: true);
+        }
+        catch
+        {
+        }
+        channel.Process = null;
+        channel.In = null;
+        channel.Reader = null;
+        channel.Ready = false;
+        // 旧 load 可能还占着旧 gate；换一把新 gate，让新任务立即开始。
+        // 旧 load 捕获的是旧 gate，其 finally 不会误释放新 gate。
+        channel.LoadGate = new SemaphoreSlim(1, 1);
+        DropLoadedForJvmChannel(channel);
+        LoadLog($"RESET jvm ch{channel.Index}：{reason}，已终止旧 JavaBridge，下一次请求重建");
+        var ex = new BridgeRestartingException($"JVM 桥已重置（{reason}）");
+        foreach (var key in channel.Pending.Keys)
+        {
+            if (channel.Pending.TryRemove(key, out var pending))
+            {
+                pending.TrySetException(ex);
+            }
+        }
+    }
+
+    private void DropLoadedForJvmChannel(JvmChannel channel)
+    {
+        var prefix = $"jvm{channel.Index}|";
+        foreach (var key in _loaded.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                _loaded.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private static string JvmLoadedKey(string siteKey, JvmChannel channel, int? generation = null)
+        => $"jvm{channel.Index}|g{generation ?? channel.Generation}|{siteKey}";
 
     /// <summary>在**指定**通道上发一条请求并等同 id 应答（聚合搜索要先往同一通道灌 jar）。</summary>
     private async Task<JsonElement> RequestOnChannelAsync(BridgeChannel channel, JsonObject payload, TimeSpan timeout)
@@ -3181,8 +3716,12 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    private void StartProcess()
+    private void StartJvmChannel(JvmChannel channel)
     {
+        channel.Generation++;
+        // 进程一旦重启，旧进程里的 spider 实例全部消失；缓存必须同步失效，
+        // 否则下一次 call 会误判为「已装载」而报 site not loaded。
+        DropLoadedForJvmChannel(channel);
         var bridgeRoot = ResolveBridgeRoot();
         var java = Path.Combine(bridgeRoot, "jre", "bin", "java.exe");
         var bridgeJar = Path.Combine(bridgeRoot, "bridge.jar");
@@ -3193,6 +3732,13 @@ public sealed class TvBoxRuntime : IDisposable
         if (!File.Exists(bridgeJar))
         {
             throw new FileNotFoundException($"找不到 JavaBridge：{bridgeJar}");
+        }
+        // 发布目录被手工 dotnet publish/旧安装包覆盖时，常见只留下 bridge.jar 和 deps，
+        // 缺 dex2jar。缺它时站点首次切换会卡到 35 秒桥超时，这里直接给出可修复的提示。
+        if (!Directory.Exists(Path.Combine(bridgeRoot, "vendor", "dex2jar")))
+        {
+            throw new FileNotFoundException(
+                "JavaBridge 发布不完整：缺少 vendor\\dex2jar。请重新运行 build-win-release.ps1 或重新安装完整版本。");
         }
 
         var deps = new[]
@@ -3307,13 +3853,14 @@ public sealed class TvBoxRuntime : IDisposable
         psi.ArgumentList.Add("bridge.Server");
         psi.Environment["bridge.keepStdio"] = "1";
 
-        _process = Process.Start(psi) ?? throw new InvalidOperationException("JavaBridge 进程启动失败");
-        _stdin = _process.StandardInput;
-        _reader = Task.Run(() => ReadLoopAsync(_process));
-        _ = Task.Run(() => DrainErrorAsync(_process));
+        channel.Process = Process.Start(psi) ?? throw new InvalidOperationException("JavaBridge 进程启动失败");
+        channel.In = channel.Process.StandardInput;
+        channel.Ready = true;
+        channel.Reader = Task.Run(() => ReadLoopAsync(channel.Process, channel));
+        _ = Task.Run(() => DrainErrorAsync(channel.Process));
     }
 
-    private async Task ReadLoopAsync(Process process)
+    private async Task ReadLoopAsync(Process process, JvmChannel channel)
     {
         try
         {
@@ -3324,7 +3871,7 @@ public sealed class TvBoxRuntime : IDisposable
                 {
                     break;
                 }
-                DispatchLine(line);
+                DispatchLine(line, jvmChannel: channel);
             }
         }
         catch
@@ -3332,12 +3879,13 @@ public sealed class TvBoxRuntime : IDisposable
         }
         finally
         {
-            _ready = false;
+            channel.Ready = false;
+            DropLoadedForJvmChannel(channel);
             // JVM 桥同样处理：连接断了就把挂起的请求立即失败，别让它们干等超时。
             var ex = new BridgeRestartingException("JVM 桥已断开，请求作废");
-            foreach (var key in _pending.Keys)
+            foreach (var key in channel.Pending.Keys)
             {
-                if (_pending.TryRemove(key, out var tcs))
+                if (channel.Pending.TryRemove(key, out var tcs))
                 {
                     tcs.TrySetException(ex);
                 }
@@ -3429,7 +3977,8 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    private void DispatchLine(string line, bool fromArt = false, BridgeChannel? channel = null)
+    private void DispatchLine(string line, bool fromArt = false, BridgeChannel? channel = null,
+        JvmChannel? jvmChannel = null)
     {
         if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith("{"))
         {
@@ -3458,6 +4007,10 @@ public sealed class TvBoxRuntime : IDisposable
                     }
                     try
                     {
+                        if (jvmChannel is not null)
+                        {
+                            _lastJvmUiChannel = jvmChannel;
+                        }
                         UiEventReceived?.Invoke(this, new UiEventPayload(root.Clone(), fromArt));
                     }
                     catch
@@ -3480,6 +4033,11 @@ public sealed class TvBoxRuntime : IDisposable
             }
 
             // 多桥：主桥的应答可能在主桥通道，副桥的应答必须在对应副桥通道里找。
+            if (jvmChannel is not null && jvmChannel.Pending.TryRemove(id, out var jvmTcs))
+            {
+                jvmTcs.TrySetResult(root.Clone());
+                return;
+            }
             var owner = channel ?? (_channels.Count > 0 ? _channels[0] : null);
             if (owner is not null && owner.Pending.TryRemove(id, out var tcs))
             {
@@ -3502,7 +4060,10 @@ public sealed class TvBoxRuntime : IDisposable
         {
             var log = Path.Combine(DataDir(), "bridge.log");
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-            await using var writer = new StreamWriter(log, append: true, Encoding.UTF8);
+            await using var writer = new StreamWriter(log, append: true, Encoding.UTF8)
+            {
+                AutoFlush = true,
+            };
             while (!process.HasExited)
             {
                 var line = await process.StandardError.ReadLineAsync();
@@ -3613,16 +4174,13 @@ public sealed class TvBoxRuntime : IDisposable
     public void Dispose()
     {
         StopChannelHealthMonitor();
-        try
+        try { PythonSpiderRuntime.DisposeAll(); } catch { }
+        foreach (var jvm in _jvmChannels)
         {
-            _process?.Kill(entireProcessTree: true);
+            try { jvm.Process?.Kill(entireProcessTree: true); } catch { }
+            try { jvm.Process?.Dispose(); } catch { }
         }
-        catch
-        {
-        }
-        _ready = false;
-        _process = null;
-        _stdin = null;
+        _jvmChannels.Clear();
         try
         {
             foreach (var ch in _channels)

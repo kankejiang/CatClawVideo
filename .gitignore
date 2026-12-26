@@ -546,3 +546,7 @@ artifacts/
 # 签名密钥仅保留在本地，不纳入版本控制，也不上传到 GitHub
 /catclaw.keystore
 /catclaw-kt.keystore
+
+# Windows Python sidecar caches
+CatClawVideo.Win/PythonBridge/cache/
+__pycache__/

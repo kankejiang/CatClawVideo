@@ -1,0 +1,33 @@
+<Page
+    x:Class="CatClawVideo.Win.Pages.PlayPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{StaticResource BgBrush}">
+
+    <Grid Padding="38,28">
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14"
+                    MaxWidth="560">
+            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;"
+                      FontSize="42" Foreground="{StaticResource AccentBrush}"
+                      HorizontalAlignment="Center" />
+            <TextBlock Text="播放 / PLAY" Style="{StaticResource EyebrowText}"
+                       HorizontalAlignment="Center" CharacterSpacing="160" />
+            <TextBlock Text="这里会保留当前影片的详情与播放"
+                       FontFamily="{StaticResource SerifFont}" FontSize="26"
+                       Foreground="{StaticResource PaperBrush}"
+                       HorizontalAlignment="Center" />
+            <TextBlock Text="从首页或搜索里点开一部影片，详情和正在播放的内容会留在本页；切到其他 Tab 也不会中断播放。"
+                       FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                       TextWrapping="Wrap" TextAlignment="Center" LineHeight="21" />
+            <Button Style="{StaticResource PrimaryButtonStyle}" Height="42" Padding="18,0"
+                    HorizontalAlignment="Center" Click="GoHome_Click">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE80F;"
+                              FontSize="15" Foreground="{StaticResource DarkInkBrush}" />
+                    <TextBlock Text="去首页选片" FontSize="12.5"
+                               Foreground="{StaticResource DarkInkBrush}" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
+    </Grid>
+</Page>

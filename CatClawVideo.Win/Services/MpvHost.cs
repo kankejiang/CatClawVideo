@@ -75,6 +75,20 @@ public sealed class MpvHost : IDisposable
         }
     }
 
+    /// <summary>只隐藏所有 mpv 子窗口，不停止/不销毁播放会话（切离播放 Tab 用）。</summary>
+    public static void HideAllActive()
+    {
+        MpvHost[] copy;
+        lock (ActiveGate)
+        {
+            copy = ActiveHosts.ToArray();
+        }
+        foreach (var host in copy)
+        {
+            try { host.SetVisible(false); } catch { }
+        }
+    }
+
     public IntPtr Hwnd => _hwnd;
 
     public void Attach(IntPtr parentWindow, FrameworkElement area)

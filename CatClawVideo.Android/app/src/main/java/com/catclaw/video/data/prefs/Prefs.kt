@@ -317,6 +317,24 @@ object Prefs {
     fun setDiagnosticLogEnabled(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("diagnostic.enabled", value).apply()
 
+    // ── 订阅加载安全模式 ──────────────────────────────────
+
+    /** 加载订阅前写入；正常加载完成后延迟清除。进程被杀时残留，下次启动跳过恢复。 */
+    fun subscriptionLoadGuard(context: Context): String? =
+        sp(context).getString("subscription.loadGuard", null)
+
+    fun setSubscriptionLoadGuard(context: Context, value: String) {
+        // 用 commit 而不是 apply：要在下一次原生崩溃前尽量确保已落盘
+        sp(context).edit().putString("subscription.loadGuard", value).commit()
+    }
+
+    fun clearSubscriptionLoadGuard(context: Context, expected: String? = null) {
+        val current = subscriptionLoadGuard(context)
+        if (expected == null || current == expected) {
+            sp(context).edit().remove("subscription.loadGuard").commit()
+        }
+    }
+
     // ── 直播收藏 ──────────────────────────────────────────
 
     fun liveFavorites(context: Context): List<String> = readList(context, "live.favorites")

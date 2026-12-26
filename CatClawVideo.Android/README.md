@@ -467,7 +467,7 @@ adb logcat -s CatClawSelfTest
 
 ## 测试
 
-纯 JVM 单元测试（`./gradlew :app:testArm64DebugUnitTest`），**148 个用例全绿**（节选）：
+纯 JVM 单元测试（`./gradlew :app:testArm64DebugUnitTest`），**151 个用例全绿**（节选）：
 
 ```
 ParserTest > 31 tests, 31 passed
@@ -475,7 +475,7 @@ LiveVisualsTest > 16 tests, 16 passed（直播页布局形态 / 列宽 / 徽标 
 LiveSessionTest > 10 tests, 10 passed（选中源持久化 / 合并 / 返回缓存 / 外部改源 / 滚动恢复）
 LivePreviewTest > 7 tests, 7 passed（列表预览交接 gate / 同名多线路初始线路）
 LivePlayerVisualsTest > 19 tests, 19 passed（新版直播播放页：节目卡 / 回看 / 线路 / 叠加 / 状态）
-LocalCatBundleTest > 5 tests, 5 passed（本地猫源 zip 解压 / MD5 校验 / 路径穿越 / TVBox zip 配置识别）
+LocalCatBundleTest > 8 tests, 8 passed（本地猫源 zip 解压 / MD5 校验 / 路径穿越 / TVBox zip 配置识别 / 流式导入与低内存限制）
 ```
 
 覆盖的回归点包括：三重解密（含盐前缀非 4 倍数形态）、多仓展开、裸 MacCMS 自动识别、

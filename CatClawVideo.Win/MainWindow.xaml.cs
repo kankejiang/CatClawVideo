@@ -15,6 +15,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly Dictionary<string, (Button Button, FontIcon Icon, TextBlock Text)> _railItems;
     private string _lastRailPage = "home";
+    private bool _openingPlayFromPlayer;
 
     public Frame RootFrame => ContentFrame;
 
@@ -69,6 +70,7 @@ public sealed partial class MainWindow : Window
         _railItems = new()
         {
             ["home"] = (RailHome, RailHomeIcon, RailHomeText),
+            ["play"] = (RailPlay, RailPlayIcon, RailPlayText),
             ["live"] = (RailLive, RailLiveIcon, RailLiveText),
             ["search"] = (RailSearch, RailSearchIcon, RailSearchText),
             ["library"] = (RailLibrary, RailLibraryIcon, RailLibraryText),
@@ -98,7 +100,7 @@ public sealed partial class MainWindow : Window
         }
 
         // 旧版本的「片源」已并入设置：旧的 StartPage=sources 自动落到设置页。
-        var startPage = prefs.StartPage is "search" or "settings" or "live" or "library"
+        var startPage = prefs.StartPage is "play" or "search" or "settings" or "live" or "library"
             ? prefs.StartPage
             : "home";
         _lastRailPage = startPage;
@@ -206,6 +208,12 @@ public sealed partial class MainWindow : Window
 
     public void NavigateRoot(string page)
     {
+        if (page == "play")
+        {
+            ShowPlayTab();
+            return;
+        }
+        ShowContentTab();
         // 「片源」不再是顶层导航：旧入口（首页弹层「切换片源」、详情页「查看片源」等）
         // 直接进入设置下的片源管理子页，侧栏高亮「设置」，返回时回到设置首页。
         if (page == "sources")
@@ -233,6 +241,11 @@ public sealed partial class MainWindow : Window
             ? page
             : _lastRailPage;
         SetRailActive(_lastRailPage);
+        TitleSection.Text = pageType == typeof(SearchPage) ? "搜索 / SEARCH"
+            : pageType == typeof(SettingsPage) || pageType == typeof(SourceConfigPage) ? "设置 / SETTINGS"
+            : pageType == typeof(LivePage) ? "直播 / LIVE"
+            : pageType == typeof(LibraryPage) ? "我的 / LIBRARY"
+            : "首页 / HOME";
         if (ContentFrame.CurrentSourcePageType == pageType)
         {
             return;
@@ -252,12 +265,104 @@ public sealed partial class MainWindow : Window
 
     public void OpenPlayer(PlayerRequest request)
     {
+        SetPlaybackTabHostVisible(false);
         AppServices.PendingPlayer = request;
         if (ContentFrame.CurrentSourcePageType == typeof(PlayerPage))
         {
             return;
         }
         ContentFrame.Navigate(typeof(PlayerPage));
+    }
+
+    /// <summary>
+    /// 打开影片详情到常驻「播放」Tab。首页/搜索/相关推荐都走这里，
+    /// 切到其他侧栏 Tab 时 PlayFrame 只隐藏，不卸载，播放不中断。
+    /// </summary>
+    public void OpenFilmDetail(string? filmId)
+    {
+        ShowPlayTab();
+        if (PlayFrame.Content is DetailPage current &&
+            string.Equals(current.CurrentFilmId, filmId ?? "", StringComparison.Ordinal))
+        {
+            return;
+        }
+        PlayFrame.Navigate(typeof(DetailPage), filmId);
+    }
+
+    /// <summary>
+    /// 全屏播放页退出到详情：先把详情装进播放 Tab，再导航到空白壳卸载 PlayerPage。
+    /// PlayerPage 的交接标记会保证它只交付 mpv 所有权，不停止播放。
+    /// </summary>
+    public void OpenFilmDetailFromPlayer(string? filmId)
+    {
+        // 全屏页交回的 mpv 必须由一个新建/重新导航的详情页接管；
+        // 即使 PlayFrame 里还是同片详情，也不能走“同片直接返回”的短路。
+        ShowPlayTab();
+        PlayFrame.Navigate(typeof(DetailPage), filmId);
+        if (ContentFrame.Content is PlayerPage)
+        {
+            _openingPlayFromPlayer = true;
+            try
+            {
+                ContentFrame.Navigate(typeof(ShellPlaceholderPage));
+            }
+            finally
+            {
+                _openingPlayFromPlayer = false;
+            }
+            ShowPlayTab();
+        }
+    }
+
+    private void ShowPlayTab()
+    {
+        if (PlayFrame.Content is null)
+        {
+            PlayFrame.Navigate(typeof(PlayPage));
+        }
+        PlayFrame.Visibility = Visibility.Visible;
+        ContentFrame.Visibility = Visibility.Collapsed;
+        SetPlaybackTabHostVisible(true);
+        RailColumn.Width = new GridLength(88);
+        Rail.Visibility = Visibility.Visible;
+        _lastRailPage = "play";
+        SetRailActive("play");
+        TitleSection.Text = "播放 / PLAY";
+        StatusText.Text = "PLAYBACK · DETAIL";
+    }
+
+    private void ShowContentTab()
+    {
+        SetPlaybackTabHostVisible(false);
+        PlayFrame.Visibility = Visibility.Collapsed;
+        ContentFrame.Visibility = Visibility.Visible;
+    }
+
+    private void PlayFrame_Navigated(object sender, NavigationEventArgs e)
+    {
+        // 详情页/空态页都在 PlayFrame 内；只切侧栏高亮，绝不停播放。
+        _lastRailPage = "play";
+        SetRailActive("play");
+        PlayFrame.Visibility = Visibility.Visible;
+        ContentFrame.Visibility = Visibility.Collapsed;
+        SetPlaybackTabHostVisible(true);
+        RailColumn.Width = new GridLength(88);
+        Rail.Visibility = Visibility.Visible;
+        TitleSection.Text = "播放 / PLAY";
+        StatusText.Text = "PLAYBACK · DETAIL";
+    }
+
+    private void SetPlaybackTabHostVisible(bool visible)
+    {
+        if (PlayFrame.Content is DetailPage detail)
+        {
+            detail.SetPlaybackTabVisible(visible);
+        }
+        if (!visible)
+        {
+            // 保险：可能有刚重建/刚接管的 mpv 宿主还没绑定到当前详情页实例。
+            MpvHost.HideAllActive();
+        }
     }
 
     private void SetRailActive(string page)
@@ -283,19 +388,21 @@ public sealed partial class MainWindow : Window
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
     {
         var pageType = e.SourcePageType;
-        if (pageType != typeof(PlayerPage) && pageType != typeof(DetailPage))
+        if (_openingPlayFromPlayer && pageType == typeof(ShellPlaceholderPage))
         {
-            // 兜底清理：离开播放器/预览页（Home、Detail、搜索、片源、直播等）时停掉全局唯一 mpv 并释放宿主窗口。
-            // 之前返回首页后详情预览或播放器页面卸载不彻底时，音频会继续在后台播；这里统一收口，确保任何非播放页都无声。
-            // DetailPage 自己在 OnNavigatedTo/OnNavigatedFrom 管交接与释放：全屏返回时播放器要原样交给小窗，
-            // 不能在这里先 stop/destroy（否则返回必定暂停/黑屏，重新加载会打断播放）。
-            AppServices.StopAllPlayback();
+            ContentFrame.Visibility = Visibility.Collapsed;
+            PlayFrame.Visibility = Visibility.Visible;
+            return;
         }
+        // 播放页已移到常驻 PlayFrame；切 Home/Search/Settings 只隐藏 PlayFrame，
+        // 不能在这里 StopAllPlayback / 关闭播放桥，否则切 Tab 就会中断正在播放的视频。
         // 首次启动向导：整窗独占，不显示导航栏/标题栏。
         // ⚠ 必须在这里处理：本方法对「非播放器页面」会把 rail 恢复成可见，
         // 而 Navigate(OnboardingPage) 同样会触发本方法 —— 只在构造函数里隐藏会被覆盖回来。
         if (pageType == typeof(OnboardingPage))
         {
+            SetPlaybackTabHostVisible(false);
+            PlayFrame.Visibility = Visibility.Collapsed;
             RailColumn.Width = new GridLength(0);
             Rail.Visibility = Visibility.Collapsed;
             AppTitleBar.Visibility = Visibility.Collapsed;
@@ -304,6 +411,8 @@ public sealed partial class MainWindow : Window
         }
         if (pageType == typeof(PlayerPage))
         {
+            SetPlaybackTabHostVisible(false);
+            PlayFrame.Visibility = Visibility.Collapsed;
             RailColumn.Width = new GridLength(0);
             Rail.Visibility = Visibility.Collapsed;
             TitleSection.Text = "放映 / PLAYER";
@@ -314,6 +423,9 @@ public sealed partial class MainWindow : Window
         RailColumn.Width = new GridLength(88);
         Rail.Visibility = Visibility.Visible;
         StatusText.Text = CatalogStore.Films.Count > 0 ? "LIVE · LIBRARY" : "等待订阅源";
+        ContentFrame.Visibility = Visibility.Visible;
+        PlayFrame.Visibility = Visibility.Collapsed;
+        SetPlaybackTabHostVisible(false);
 
         if (pageType == typeof(DetailPage))
         {

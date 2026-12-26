@@ -461,11 +461,13 @@ fun HomeScreen(
     ) {
         when {
             sites.isEmpty() && !loading -> {
+                val safeMode = error?.takeIf { it.contains("异常退出") }
                 EmptyState(
                     icon = Icons.Default.Movie,
-                    title = "还没有片源",
-                    description = "添加 TVBox / 影视仓订阅地址，\n或直接粘贴 MacCMS 接口地址",
-                    actionText = "添加订阅",
+                    title = if (safeMode != null) "已进入安全模式" else "还没有片源",
+                    description = safeMode
+                        ?: "添加 TVBox / 影视仓订阅地址，\n或直接粘贴 MacCMS 接口地址",
+                    actionText = if (safeMode != null) "去源配置" else "添加订阅",
                     onAction = onOpenSources,
                 )
             }

@@ -38,6 +38,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
+import com.catclaw.video.data.diagnostic.AppLog
 import com.catclaw.video.data.push.PushWebRules
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
@@ -62,14 +63,25 @@ fun PushDialog(
     val address by container.pushAddress.collectAsStateWithLifecycle()
     val starting by container.pushStarting.collectAsStateWithLifecycle()
     var qr by remember { mutableStateOf<Bitmap?>(null) }
+    var startError by remember { mutableStateOf<String?>(null) }
     val compact = LocalConfiguration.current.screenHeightDp < 600
     val qrSize = if (compact) 164.dp else 212.dp
     // 源配置页与设置页都扫这张码：直接落到网页的「站点推送」标签。
-    val target = PushWebRules.sourcePageUrl(address.orEmpty())
+    val target = runCatching { PushWebRules.sourcePageUrl(address.orEmpty()) }
+        .getOrElse {
+            AppLog.w("PushDialog", "生成推送地址失败", it)
+            ""
+        }
 
     // 服务本应在 AppContainer 初始化时就起来了；这里兜底重试一次
     LaunchedEffect(Unit) {
-        if (container.pushAddress.value == null) container.startPushServer()
+        if (container.pushAddress.value == null) {
+            runCatching { container.startPushServer() }
+                .onFailure {
+                    startError = "推送服务启动失败：${it.message ?: it.javaClass.simpleName}"
+                    AppLog.e("PushDialog", "启动推送服务失败", it)
+                }
+        }
     }
 
     LaunchedEffect(target) {
@@ -104,6 +116,15 @@ fun PushDialog(
                     color = colors.textPrimary,
                 )
                 Spacer(Modifier.height(Space.xs))
+                startError?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.danger,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                }
                 Text(
                     text = "手机与电视连接同一个 Wi-Fi，用相机或浏览器扫码",
                     style = MaterialTheme.typography.labelSmall,
@@ -157,7 +178,17 @@ fun PushDialog(
 
                 Spacer(Modifier.height(if (compact) Space.md else Space.lg))
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    SecondaryButton(text = "刷新地址", onClick = { container.startPushServer() })
+                    SecondaryButton(
+                        text = "刷新地址",
+                        onClick = {
+                            startError = null
+                            runCatching { container.startPushServer() }
+                                .onFailure {
+                                    startError = "推送服务启动失败：${it.message ?: it.javaClass.simpleName}"
+                                    AppLog.e("PushDialog", "刷新推送地址失败", it)
+                                }
+                        },
+                    )
                     PrimaryButton(text = "关闭", onClick = onDismiss)
                 }
             }

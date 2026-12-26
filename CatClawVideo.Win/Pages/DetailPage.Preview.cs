@@ -28,10 +28,13 @@ public sealed partial class DetailPage
     private bool _previewResolving;
     private bool _previewPaused = true;
     private bool _previewEof;
+    private bool _previewAutoNextPending;
+    private bool _previewEofNotified;
     private bool _previewHasError;
     private bool _previewTickBusy;
     private bool _previewSuppressSeek;
     private bool _previewHandedOff;
+    private bool _previewTabVisible = true;
     private int _previewGeneration;
     private DoubleClickHook? _previewDoubleClick;
     private DateTime _previewLastHistory = DateTime.MinValue;
@@ -162,6 +165,7 @@ public sealed partial class DetailPage
         {
         }
         _previewMpv.Rebind(PreviewVideoHost);
+        _previewMpv.SetVisible(_previewTabVisible);
         StartPreviewTimer();
     }
 
@@ -326,6 +330,8 @@ public sealed partial class DetailPage
         StopPreview(resetUi: false);
         var gen = ++_previewGeneration;
         _previewKey = key;
+        _previewAutoNextPending = false;
+        _previewEofNotified = false;
         _previewInfo = null;
         _previewPosition = 0;
         _previewDuration = 0;
@@ -387,6 +393,7 @@ public sealed partial class DetailPage
             _previewMpv = new MpvHost();
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
             _previewMpv.Attach(hwnd, PreviewVideoHost);
+            _previewMpv.SetVisible(_previewTabVisible);
             await AppServices.Core.CallAsync("player.create", new JsonObject
             {
                 ["hwnd"] = _previewMpv.Hwnd.ToInt64(),
@@ -622,6 +629,17 @@ public sealed partial class DetailPage
             }
             _previewPaused = state.Paused;
             _previewEof = state.Eof;
+            if (_previewEof)
+            {
+                if (!_previewAutoNextPending)
+                {
+                    _ = HandlePreviewEofAsync();
+                }
+            }
+            else
+            {
+                _previewEofNotified = false;
+            }
             _previewSuppressSeek = true;
             PreviewSeekSlider.Maximum = Math.Max(1, _previewDuration);
             PreviewSeekSlider.Value = Math.Clamp(_previewPosition, 0, Math.Max(1, _previewDuration));
@@ -637,6 +655,103 @@ public sealed partial class DetailPage
         finally
         {
             _previewTickBusy = false;
+        }
+    }
+
+    private bool HasNextPreviewEpisode()
+    {
+        if (_film.PlayLines.Count == 0)
+        {
+            return _film.Episodes > _episode;
+        }
+        var lineIdx = Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1);
+        var line = _film.PlayLines[lineIdx];
+        if (line.Episodes.Count > 0 && _episode < line.Episodes.Count)
+        {
+            return true;
+        }
+        for (var i = lineIdx + 1; i < _film.PlayLines.Count; i++)
+        {
+            if (_film.PlayLines[i].Episodes.Count > 0)
+            {
+                return true;
+            }
+        }
+        return _film.Episodes > _episode;
+    }
+
+    private bool AdvancePreviewEpisode()
+    {
+        if (_film.PlayLines.Count == 0)
+        {
+            if (_film.Episodes <= _episode) return false;
+            _episode++;
+            _film.CurrentEpisode = _episode;
+            return true;
+        }
+        var lineIdx = Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1);
+        var line = _film.PlayLines[lineIdx];
+        if (line.Episodes.Count > 0 && _episode < line.Episodes.Count)
+        {
+            _episode++;
+            _film.CurrentEpisode = _episode;
+            return true;
+        }
+        for (var i = lineIdx + 1; i < _film.PlayLines.Count; i++)
+        {
+            if (_film.PlayLines[i].Episodes.Count == 0) continue;
+            _lineIndex = i;
+            _episode = 1;
+            _film.CurrentEpisode = 1;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 小窗 EOF：默认 3 秒倒计时后自动下一集；用户暂停、换集、换片等操作会打断。
+    /// 全屏 PlayerPage 有独立连播逻辑，这里只负责详情页内嵌小窗。
+    /// </summary>
+    private async Task HandlePreviewEofAsync()
+    {
+        if (_previewAutoNextPending || !_previewEof || !AppPrefs.Current.AutoNext)
+        {
+            return;
+        }
+        _previewAutoNextPending = true;
+        var generation = _previewGeneration;
+        try
+        {
+            if (!HasNextPreviewEpisode())
+            {
+                if (!_previewEofNotified)
+                {
+                    _previewEofNotified = true;
+                    App.MainWindow?.ShowStatus("已是最后一集");
+                }
+                return;
+            }
+            for (var left = 3; left > 0; left--)
+            {
+                App.MainWindow?.ShowStatus($"{left} 秒后自动播放下一集…");
+                await Task.Delay(1000);
+                if (generation != _previewGeneration || !_previewEof)
+                {
+                    return;
+                }
+            }
+            _previewEof = false;
+            // 先按旧集保存片尾进度，再推进到下一集。
+            await SavePreviewHistoryAsync(force: true);
+            if (!AdvancePreviewEpisode())
+            {
+                return;
+            }
+            await StartPreviewAsync();
+        }
+        finally
+        {
+            _previewAutoNextPending = false;
         }
     }
 
@@ -688,11 +803,35 @@ public sealed partial class DetailPage
             var top = PreviewStage.TransformToVisual(PageScroll).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             var bottom = top + PreviewStage.ActualHeight;
             var fullyVisible = top >= -0.5 && bottom <= PageScroll.ActualHeight + 0.5;
-            _previewMpv.SetVisible(fullyVisible);
+            _previewMpv.SetVisible(_previewTabVisible && fullyVisible);
         }
         catch
         {
             // 布局过渡帧忽略
+        }
+    }
+
+    /// <summary>
+    /// 播放 Tab 被侧栏切走时只隐藏 mpv HWND，不停止/不销毁播放会话；
+    /// 回到播放 Tab 时再显示并重算区域。
+    /// </summary>
+    public void SetPlaybackTabVisible(bool visible)
+    {
+        _previewTabVisible = visible;
+        if (_previewMpv is null || !_previewActive)
+        {
+            return;
+        }
+        try
+        {
+            if (visible)
+            {
+                _previewMpv.Rebind(PreviewVideoHost);
+            }
+            _previewMpv.SetVisible(visible);
+        }
+        catch
+        {
         }
     }
 

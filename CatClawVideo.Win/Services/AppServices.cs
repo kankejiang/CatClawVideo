@@ -32,6 +32,7 @@ public static class AppServices
     /// </summary>
     public static void StopAllPlayback()
     {
+        try { TvBoxRuntime.Instance.UnpinPlaybackSite(); } catch { }
         PendingDetailPreview = null;
         PendingDetailAutoPlay = null;
         try

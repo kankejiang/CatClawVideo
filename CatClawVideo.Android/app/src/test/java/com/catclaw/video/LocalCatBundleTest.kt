@@ -1,7 +1,11 @@
 package com.catclaw.video
 
 import com.catclaw.video.data.subscription.LocalCatBundleStore
+import com.catclaw.video.data.subscription.LocalZipImportResult
+import com.catclaw.video.data.subscription.LocalZipImporter
 import com.catclaw.video.data.subscription.LocalZipSubscriptionCandidates
+import com.catclaw.video.data.subscription.ZipImportLimits
+import com.catclaw.video.data.subscription.ZipImportTooLargeException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,6 +111,92 @@ class LocalCatBundleTest {
         assertEquals(1, candidates.size)
         assertEquals("订阅/config.json", candidates.single().entryName)
         assertArrayEquals(json, candidates.single().bytes)
+    }
+
+    @Test
+    fun streamingImporterSkipsLargeResourceButKeepsIndex() {
+        val root = Files.createTempDirectory("catbundle-stream").toFile()
+        try {
+            val index = "module.exports = { start() {} };".toByteArray()
+            val archive = zip(
+                "bundle/index.js" to index,
+                "bundle/assets/huge.bin" to ByteArray(512 * 1024) { 7 },
+            )
+            val result = LocalZipImporter.import(
+                rootDir = root,
+                bytes = archive,
+                displayName = "流式猫源",
+                limits = ZipImportLimits(
+                    maxArchiveBytes = 2L * 1024 * 1024,
+                    maxTotalBytes = 2L * 1024 * 1024,
+                    maxEntryBytes = 512L * 1024,
+                    resourceSkipBytes = 16L * 1024,
+                    maxEntries = 64,
+                ),
+            )
+            val cat = result as LocalZipImportResult.CatBundle
+            val loaded = LocalCatBundleStore.load(root, cat.imported.url)
+            assertNotNull(loaded)
+            assertArrayEquals(index, loaded!!.index.readBytes())
+            assertFalse(File(loaded.dir, "assets/huge.bin").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamingImporterReturnsTvBoxCandidatesInOnePass() {
+        val root = Files.createTempDirectory("catbundle-stream").toFile()
+        try {
+            val json = """{"sites":[{"key":"demo","name":"示例","type":0,"api":"https://example.com/"}]}"""
+                .toByteArray()
+            val archive = zip(
+                "订阅/config.json" to json,
+                "订阅/assets.bin" to ByteArray(256 * 1024) { 3 },
+            )
+            val result = LocalZipImporter.import(
+                rootDir = root,
+                bytes = archive,
+                displayName = "TVBox",
+                limits = ZipImportLimits(
+                    maxArchiveBytes = 2L * 1024 * 1024,
+                    maxTotalBytes = 2L * 1024 * 1024,
+                    maxEntryBytes = 512L * 1024,
+                    resourceSkipBytes = 16L * 1024,
+                    maxEntries = 64,
+                ),
+            )
+            val subscriptions = result as LocalZipImportResult.Subscription
+            assertEquals(1, subscriptions.candidates.size)
+            assertEquals("订阅/config.json", subscriptions.candidates.single().entryName)
+            assertArrayEquals(json, subscriptions.candidates.single().bytes)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamingImporterRejectsOversizedNonResourceEntry() {
+        val root = Files.createTempDirectory("catbundle-stream").toFile()
+        try {
+            val archive = zip("bundle/big.js" to ByteArray(64 * 1024) { 1 })
+            assertThrows(ZipImportTooLargeException::class.java) {
+                LocalZipImporter.import(
+                    rootDir = root,
+                    bytes = archive,
+                    displayName = "过大文件",
+                    limits = ZipImportLimits(
+                        maxArchiveBytes = 2L * 1024 * 1024,
+                        maxTotalBytes = 2L * 1024 * 1024,
+                        maxEntryBytes = 16L * 1024,
+                        resourceSkipBytes = 8L * 1024,
+                        maxEntries = 64,
+                    ),
+                )
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun zip(vararg files: Pair<String, ByteArray>): ByteArray {

@@ -89,18 +89,34 @@ impl Qemu {
             if cfg.data_image.is_some() { " datadev=/dev/vda" } else { "" }
         );
 
+        // TCG 默认单线程翻译；Android/ART 场景里多 vCPU 时启用 MTTCG，
+        // 可让多个 vCPU 并行翻译，不必再被单线程 TCG 串行拖住。
+        let accel_arg = if cfg.accel == "tcg"
+            && std::env::var("CATCLAW_TCG_MULTI")
+                .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+        {
+            "tcg,thread=multi".to_string()
+        }
+        else
+        {
+            cfg.accel.clone()
+        };
+        // WHPX 下直接把宿主 CPU 特性透传给 guest（ART/ARM 转译都吃这些特性）；
+        // TCG 不能用 host，继续用 max 保证兼容。
+        let cpu_arg = if accel_arg.starts_with("whpx") { "host" } else { "max" };
         let mut args: Vec<String> = vec![
             "-M".into(),
             "q35".into(),
             "-cpu".into(),
-            "max".into(),
+            cpu_arg.into(),
             "-m".into(),
             cfg.mem_mb.to_string(),
             "-smp".into(),
             cfg.smp.to_string(),
             "-nographic".into(),
             "-accel".into(),
-            cfg.accel.clone(),
+            accel_arg,
             "-L".into(),
             "share".into(),
             "-kernel".into(),

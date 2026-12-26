@@ -105,7 +105,7 @@
                                                     Height="32" Padding="10,0" CornerRadius="8" Tag="vm"
                                                     Click="RuntimeMode_Click"
                                                     AutomationProperties.Name="使用虚拟机方案">
-                                                <TextBlock x:Name="RuntimeVmText" Text="虚拟机方案" FontSize="11.5"
+                                                <TextBlock x:Name="RuntimeVmText" Text="虚拟机方案 · 推荐" FontSize="11.5"
                                                            Foreground="{StaticResource MutedBrush}" />
                                             </Button>
                                         </StackPanel>
@@ -137,7 +137,7 @@
                                                            Text="未下载 · 解压后约 350 MB"
                                                            Style="{StaticResource MonoFaintText}" Margin="0,3,0,0"
                                                            TextWrapping="Wrap" />
-                                                <TextBlock Text="下载自动经 GitHub 镜像加速（gh-proxy / ghfast / ghproxy），失败自动切换。"
+                                                <TextBlock Text="多个 GitHub 镜像并行下载，慢源自动断开；最先完成的镜像会被采用。"
                                                            Style="{StaticResource MonoFaintText}" FontSize="10"
                                                            TextWrapping="Wrap" Margin="0,3,0,0" />
                                             </StackPanel>

@@ -167,7 +167,7 @@ internal static class PlaybackRowFactory
             LineIndex = entry.LineIndex,
             EpisodeIndex = entry.EpisodeIndex,
         };
-        frame.Navigate(typeof(DetailPage), film.Id);
+        App.MainWindow?.OpenFilmDetail(film.Id);
     }
 
     /// <summary>历史条目 → 影片模型（首页「继续观看」与历史列表「继续播放」共用）。</summary>
@@ -205,6 +205,6 @@ internal static class PlaybackRowFactory
         };
         CatalogStore.Register(film);
         App.MainWindow?.NavigateRoot("home");
-        frame.Navigate(typeof(DetailPage), film.Id);
+        App.MainWindow?.OpenFilmDetail(film.Id);
     }
 }

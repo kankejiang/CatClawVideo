@@ -24,9 +24,10 @@ import com.catclaw.video.data.provider.VodRepository
 import com.catclaw.video.data.subscription.LocalCatBundleStore
 import com.catclaw.video.data.subscription.LocalImportKind
 import com.catclaw.video.data.subscription.LocalImportedSubscription
+import com.catclaw.video.data.subscription.LocalZipImportResult
+import com.catclaw.video.data.subscription.LocalZipImporter
 import com.catclaw.video.data.subscription.LocalSubscriptionStore
 import com.catclaw.video.data.subscription.LocalZipReader
-import com.catclaw.video.data.subscription.LocalZipSubscriptionCandidates
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
@@ -39,6 +40,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -415,9 +417,16 @@ class AppContainer(context: Context) {
                 this@AppContainer.pushSubscription(rawUrl, displayName, lineIndex)
         }
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            val addr = com.catclaw.video.data.push.PushServer.start(listener)
-            _pushAddress.value = addr
-            _pushStarting.value = false
+            try {
+                val addr = com.catclaw.video.data.push.PushServer.start(listener)
+                _pushAddress.value = addr
+            } catch (t: Throwable) {
+                // 部分电视固件的网卡枚举/端口绑定会直接抛异常；这里必须兜住，
+                // 否则扫码弹窗触发的后台协程异常会直接把整个进程带走。
+                AppLog.e("PushServer", "推送服务启动失败", t)
+            } finally {
+                _pushStarting.value = false
+            }
         }
     }
 
@@ -616,6 +625,17 @@ class AppContainer(context: Context) {
     private val itemIndex = mutableMapOf<String, VodItem>()
 
     private fun restoreLastSubscription() {
+        // 上次加载订阅中途进程被杀：先跳过自动恢复，保证能进设置删除问题源。
+        // 只跳过一次并清掉守卫；修好/删掉源后下次启动会正常恢复。
+        val loadGuard = com.catclaw.video.data.prefs.Prefs.subscriptionLoadGuard(appContext)
+        if (!loadGuard.isNullOrBlank()) {
+            com.catclaw.video.data.prefs.Prefs.clearSubscriptionLoadGuard(appContext, loadGuard)
+            _loading.value = false
+            _error.value =
+                "检测到上次加载订阅时异常退出，已跳过自动恢复。请进入源配置切换或删除该订阅。"
+            AppLog.w("App", "订阅安全模式：$loadGuard")
+            return
+        }
         // 列表按 added_at DESC，第一条就是最近加载的那条
         val saved = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
         val latest = saved.firstOrNull() ?: return
@@ -698,6 +718,9 @@ class AppContainer(context: Context) {
             resetHomeState()
             _loading.value = true
             _error.value = null
+            val loadGuard = rawUrl
+            com.catclaw.video.data.prefs.Prefs
+                .setSubscriptionLoadGuard(appContext, loadGuard)
             try {
                 val ref = SubscriptionRef.parse(rawUrl)
                 val index = if (lineIndex >= 0) lineIndex else ref.lineIndex
@@ -730,6 +753,18 @@ class AppContainer(context: Context) {
                         Result.failure(e)
                     }
                 )
+                if (result.isSuccess) {
+                    // 给首页/站点加载留观察窗；期间进程被杀，下次启动进入安全模式
+                    CoroutineScope(Dispatchers.IO).launch {
+                        delay(8000)
+                        com.catclaw.video.data.prefs.Prefs
+                            .clearSubscriptionLoadGuard(appContext, loadGuard)
+                    }
+                } else {
+                    com.catclaw.video.data.prefs.Prefs
+                        .clearSubscriptionLoadGuard(appContext, loadGuard)
+                }
+                result
             } finally {
                 _loading.value = false
             }
@@ -810,9 +845,16 @@ class AppContainer(context: Context) {
      * 读字节 → 按订阅规则解码并校验能解析出站点或多仓线路 → 复制到应用私有目录，
      * 返回可长期保存的 `file://` 订阅地址与建议名称。后续加载走与网络订阅相同的 [loadSubscription]。
      */
-    suspend fun importLocalSubscription(uri: android.net.Uri): Result<LocalImportedSubscription> =
+    suspend fun importLocalSubscription(
+        uri: android.net.Uri,
+        displayNameOverride: String? = null,
+    ): Result<LocalImportedSubscription> =
         withContext(Dispatchers.IO) {
+            val importGuard = "import:$uri"
+            com.catclaw.video.data.prefs.Prefs
+                .setSubscriptionLoadGuard(appContext, importGuard)
             try {
+                val zipLimits = LocalZipImporter.limits(appContext)
                 val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val buf = ByteArray(16 * 1024)
@@ -820,10 +862,10 @@ class AppContainer(context: Context) {
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
-                        if (out.size() > LocalSubscriptionStore.MAX_IMPORT_BYTES) {
+                        if (out.size() > zipLimits.maxArchiveBytes) {
                             return@withContext Result.failure(
                                 IllegalStateException(
-                                    "文件过大（超过 ${LocalSubscriptionStore.MAX_IMPORT_BYTES / 1024 / 1024} MB），不像是订阅配置或猫源包"
+                                    "文件过大（超过 ${zipLimits.maxArchiveBytes / 1024 / 1024} MB），低内存电视无法安全导入"
                                 )
                             )
                         }
@@ -834,42 +876,50 @@ class AppContainer(context: Context) {
                     return@withContext Result.failure(IllegalStateException("所选文件是空的"))
                 }
 
-                val displayName = LocalSubscriptionStore.displayName(queryFileDisplayName(uri))
+                val displayName = LocalSubscriptionStore.displayName(
+                    displayNameOverride ?: queryFileDisplayName(uri),
+                )
                 // zip 智能识别：猫源 bundle（index.js）落私有目录；TVBox/影视仓配置 zip 抽内层配置
                 if (LocalZipReader.isZip(bytes)) {
-                    val cat = LocalCatBundleStore.importZip(
-                        java.io.File(appContext.filesDir, "node-runtime"),
-                        bytes,
-                        displayName,
+                    val zipResult = LocalZipImporter.import(
+                        rootDir = java.io.File(appContext.filesDir, "node-runtime"),
+                        bytes = bytes,
+                        displayName = displayName,
+                        limits = zipLimits,
                     )
-                    if (cat != null) {
-                        return@withContext Result.success(
+                    when (zipResult) {
+                        is LocalZipImportResult.CatBundle -> return@withContext Result.success(
                             LocalImportedSubscription(
-                                url = cat.url,
+                                url = zipResult.imported.url,
                                 displayName = displayName,
                                 kind = LocalImportKind.CatBundle,
                             )
                         )
-                    }
-                    var lastError: String? = null
-                    for (candidate in LocalZipSubscriptionCandidates.extract(bytes)) {
-                        val saved = saveLocalSubscription(candidate.bytes, displayName)
-                        if (saved.isSuccess) {
-                            return@withContext Result.success(
-                                LocalImportedSubscription(
-                                    url = LocalSubscriptionStore.toUrl(saved.getOrThrow()),
-                                    displayName = displayName,
-                                    kind = LocalImportKind.Subscription,
+                        is LocalZipImportResult.Subscription -> {
+                            var lastError: String? = null
+                            for (candidate in zipResult.candidates) {
+                                val saved = saveLocalSubscription(candidate.bytes, displayName)
+                                if (saved.isSuccess) {
+                                    return@withContext Result.success(
+                                        LocalImportedSubscription(
+                                            url = LocalSubscriptionStore.toUrl(saved.getOrThrow()),
+                                            displayName = displayName,
+                                            kind = LocalImportKind.Subscription,
+                                        )
+                                    )
+                                }
+                                lastError = saved.exceptionOrNull()?.message ?: lastError
+                            }
+                            return@withContext Result.failure(
+                                IllegalStateException(
+                                    lastError ?: "压缩包里没有找到猫源 index.js 或 TVBox 订阅配置"
                                 )
                             )
                         }
-                        lastError = saved.exceptionOrNull()?.message ?: lastError
-                    }
-                    return@withContext Result.failure(
-                        IllegalStateException(
-                            lastError ?: "压缩包里没有找到猫源 index.js 或 TVBox 订阅配置"
+                        LocalZipImportResult.None -> return@withContext Result.failure(
+                            IllegalStateException("压缩包里没有找到猫源 index.js 或 TVBox 订阅配置")
                         )
-                    )
+                    }
                 }
 
                 saveLocalSubscription(bytes, displayName).fold(
@@ -885,8 +935,18 @@ class AppContainer(context: Context) {
                 )
             } catch (c: CancellationException) {
                 throw c
+            } catch (oom: OutOfMemoryError) {
+                Result.failure(
+                    IllegalStateException(
+                        "包过大或设备内存不足，已停止导入。请换更小的源包，或清理内存后重试。"
+                    )
+                )
             } catch (t: Throwable) {
-                Result.failure(IllegalStateException("读取本地文件失败：${t.message ?: t.javaClass.simpleName}"))
+                Result.failure(IllegalStateException("导入失败：${t.message ?: t.javaClass.simpleName}"))
+            } finally {
+                // 进程被系统/原生 OOM 杀掉时 finally 不执行，守卫会留给下次启动
+                com.catclaw.video.data.prefs.Prefs
+                    .clearSubscriptionLoadGuard(appContext, importGuard)
             }
         }
 

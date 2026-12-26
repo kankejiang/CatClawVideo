@@ -622,11 +622,11 @@ public sealed partial class SettingsPage : Page
         RuntimeVmText.Foreground = isVm ? paper : muted;
 
         RuntimeModeSummaryText.Text = isVm
-            ? "虚拟机方案 · Android 13 ART 虚拟机，兼容加固源"
-            : "轻量方案 · 桌面 JVM 直接解析，安装即用";
+            ? "虚拟机方案 · 推荐 · Android 13 ART 虚拟机，兼容加固源"
+            : "轻量方案 · 桌面 JVM 直接解析，安装即用（兼容性有限）";
         RuntimeModeDetailText.Text = isVm
-            ? "优点：兼容性最好，能解析 ftyguard 加固源。\n缺点：要额外下载约 350 MB 运行时；首次解析要等虚拟机启动（约 10~40 秒）；占用较多内存。"
-            : "优点：不占额外空间、启动快、占内存少、不依赖硬件虚拟化。\n缺点：无法解析 ftyguard 加固源（真实代码在加密包 + ARM64 原生库中）。";
+            ? "推荐理由：兼容性最好，能解析 ftyguard 加固源。\n代价：要额外下载约 350 MB 运行时；首次解析要等虚拟机启动（约 10~40 秒）；占用较多内存。"
+            : "仅建议在明确不需要加固源时使用。\n优点：不占额外空间、启动快、占内存少。\n缺点：无法解析 ftyguard 加固源（真实代码在加密包 + ARM64 原生库中）。";
 
         var whpx = ArtAcceleratorProbe.IsWhpxAvailable();
         RuntimeWhpxHint.Visibility = isVm && !whpx ? Visibility.Visible : Visibility.Collapsed;

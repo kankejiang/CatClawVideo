@@ -467,7 +467,7 @@ fn run() -> Result<i32, String> {
     // 握手行要在 cfg 拿走 side_bridges 之后还能用，先留一份。
     let side_for_handshake = side_bridges.clone();
 
-    let cfg = LaunchCfg {
+    let mut cfg = LaunchCfg {
         runtime_dir: runtime,
         kernel: opts
             .kernel
@@ -492,14 +492,36 @@ fn run() -> Result<i32, String> {
         bridges,
         verbose: opts.verbose,
     };
-    let mut vm = Qemu::start(&cfg)?;
+    let mut vm = match Qemu::start(&cfg) {
+        Ok(v) => v,
+        Err(err) if cfg.data_image.is_some() => {
+            // 持久盘被其它进程/杀软短暂占用时，QEMU 会直接以「拒绝访问」退出。
+            // 不能因此让整个虚拟机方案不可用：先降级到临时 /data 启动，并把原因留给日志。
+            eprintln!("[art-host] 持久盘启动失败，降级为临时 /data：{err}");
+            cfg.data_image = None;
+            Qemu::start(&cfg)?
+        }
+        Err(err) => return Err(err),
+    };
     eprintln!(
         "[art-host] 宿主端口：bridge={bridge_port} proxy={proxy_port} goproxy={goproxy_port} dns={dns_port} adb={adb_port}"
     );
 
     let addr = SocketAddr::from(([127, 0, 0, 1], bridge_port));
     let started = Instant::now();
-    let mut bridge = wait_ready(&mut vm, addr, Duration::from_secs(opts.timeout_secs))?;
+    let mut bridge = match wait_ready(&mut vm, addr, Duration::from_secs(opts.timeout_secs)) {
+        Ok(v) => v,
+        Err(err) if cfg.data_image.is_some() => {
+            // QEMU 往往已经成功 spawn，真正打开持久盘失败发生在 guest 启动阶段。
+            // 这种错误不能让整个虚拟机方案失败：重试一次临时 /data。
+            eprintln!("[art-host] 持久盘运行期失败，降级为临时 /data 重启：{err}");
+            vm.shutdown();
+            cfg.data_image = None;
+            vm = Qemu::start(&cfg)?;
+            wait_ready(&mut vm, addr, Duration::from_secs(opts.timeout_secs))?
+        }
+        Err(err) => return Err(err),
+    };
     eprintln!(
         "[art-host] guest 桥就绪，用时 {:.1}s",
         started.elapsed().as_secs_f64()

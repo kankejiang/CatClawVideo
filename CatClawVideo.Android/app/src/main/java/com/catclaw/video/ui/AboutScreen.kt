@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 internal object AboutMeta {
     const val LICENSE_URL = "https://github.com/kankejiang/CatClawVideo/blob/master/LICENSE"
     const val GROUP_URL = "https://qm.qq.com/q/Fhu3IEzqa4"
+    const val QQ_CHANNEL_URL = "https://pd.qq.com/s/5jcvxut102?b=5"
     const val REPO_URL = "https://github.com/kankejiang/CatClawVideo"
 
     fun versionName(): String = "v${BuildConfig.VERSION_NAME}"
@@ -185,6 +186,9 @@ fun AboutScreen(onBack: () -> Unit) {
                 AboutLinkRow(stringResource(R.string.licenses_title), colors) { licensesOpen = true }
                 AboutLinkRow(stringResource(R.string.about_group), colors) {
                     openAboutUrl(context, AboutMeta.GROUP_URL)
+                }
+                AboutLinkRow(stringResource(R.string.about_qq_channel), colors) {
+                    openAboutUrl(context, AboutMeta.QQ_CHANNEL_URL)
                 }
                 AboutLinkRow("GitHub", colors) { openAboutUrl(context, AboutMeta.REPO_URL) }
             }

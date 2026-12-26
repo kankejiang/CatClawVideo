@@ -130,6 +130,15 @@
                                 </Grid>
                             </Button>
                             <Border Height="1" Background="#24A3988A" Margin="16,0,0,0" />
+                            <Button Style="{StaticResource AboutRowButtonStyle}" Click="QqChannel_Click"
+                                    AutomationProperties.Name="QQ频道">
+                                <Grid Padding="16,14">
+                                    <TextBlock Text="QQ频道" FontSize="13" Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock Text="›" FontSize="17" Foreground="{StaticResource MutedBrush}"
+                                               HorizontalAlignment="Right" />
+                                </Grid>
+                            </Button>
+                            <Border Height="1" Background="#24A3988A" Margin="16,0,0,0" />
                             <Button Style="{StaticResource AboutRowButtonStyle}" Click="GitHub_Click"
                                     AutomationProperties.Name="GitHub">
                                 <Grid Padding="16,14">

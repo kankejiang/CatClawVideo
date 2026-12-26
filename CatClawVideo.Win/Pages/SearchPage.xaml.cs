@@ -99,7 +99,6 @@ public sealed partial class SearchPage : Page
     private void SearchPage_Loaded(object sender, RoutedEventArgs e)
     {
         _gridView = AppPrefs.Current.SearchGridView;
-        DispatcherQueue.TryEnqueue(() => CollapseBuiltInClear(SearchBox));
         _ = LoadSearchableSitesAsync();
         _ = LoadHotWordsAsync();
         _ = LoadDoubanHotAsync();
@@ -124,22 +123,6 @@ public sealed partial class SearchPage : Page
     // ── 搜索框 ───────────────────────────────────────────────────────────
     private void SearchBox_Loaded(object sender, RoutedEventArgs e)
     {
-        DispatcherQueue.TryEnqueue(() => CollapseBuiltInClear(SearchBox));
-    }
-
-    private static void CollapseBuiltInClear(DependencyObject root)
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Button button && button.Name == "DeleteButton")
-            {
-                button.Visibility = Visibility.Collapsed;
-                return;
-            }
-            CollapseBuiltInClear(child);
-        }
     }
 
     private void SearchBox_GotFocus(object sender, RoutedEventArgs e)
@@ -157,8 +140,10 @@ public sealed partial class SearchPage : Page
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         var raw = SearchBox.Text ?? "";
-        ClearButton.Visibility = raw.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        DispatcherQueue.TryEnqueue(() => CollapseBuiltInClear(SearchBox));
+        if (SearchButton is not null)
+        {
+            SearchButton.IsEnabled = raw.Trim().Length > 0;
+        }
         _keyword = raw.Trim();
         if (raw.Length == 0)
         {
@@ -179,10 +164,17 @@ public sealed partial class SearchPage : Page
         }
     }
 
-    private void Clear_Click(object sender, RoutedEventArgs e)
+    private void SearchButton_Click(object sender, RoutedEventArgs e)
     {
-        SearchBox.Text = "";
+        var query = (SearchBox.Text ?? "").Trim();
+        if (query.Length == 0)
+        {
+            SearchBox.Focus(FocusState.Programmatic);
+            ShowToast("先输入片名，再点搜索");
+            return;
+        }
         SearchBox.Focus(FocusState.Programmatic);
+        DoSearch(query);
     }
 
     private void KeyboardHint_Click(object sender, RoutedEventArgs e)
@@ -1038,7 +1030,7 @@ public sealed partial class SearchPage : Page
             return;
         }
         CatalogStore.Register(film);
-        Frame.Navigate(typeof(DetailPage), film.Id);
+        App.MainWindow?.OpenFilmDetail(film.Id);
     }
 
     private async Task OpenFolderAsync(Film folder)

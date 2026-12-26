@@ -83,12 +83,13 @@ fun CatClawScreen(
         if (background != null) {
             Box(modifier = Modifier.fillMaxSize()) { background() }
         }
-        // 横屏时导航栏在右侧；给整页补左右安全区，避免顶栏动作和右栏选集被系统栏裁切。
+        // 横屏时导航栏通常在右侧；只补 End 安全区。部分电视固件会把左侧 cutout/overscan
+        // 报成很大的安全区，两边都补会在侧栏和内容之间留下明显空白。
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End)
                 ),
         ) {
             if (topBar != null) {
@@ -259,8 +260,11 @@ fun CatClawSideRail(
     val colors = CatClaw.colors
     // 横屏时挖孔/刘海通常落在左侧边缘：背景延伸到挖孔区，导航内容整体右移进 88dp 安全区，
     // 否则在带挖孔的手机上 88dp 会被吃掉近一半（实测 128px/49dp），项宽被压扁、版本号被截断。
+    // 个别电视固件会把左侧 overscan 报成巨大的 displayCutout，88dp 侧栏会被撑到
+    // 一百多 dp，首页/设置左侧出现大片空白。这里最多避让 24dp。
     val cutoutStart = WindowInsets.displayCutout.asPaddingValues()
         .calculateStartPadding(LocalLayoutDirection.current)
+        .coerceAtMost(24.dp)
     BoxWithConstraints(
         modifier = modifier
             .width(Sizes.rail + cutoutStart)

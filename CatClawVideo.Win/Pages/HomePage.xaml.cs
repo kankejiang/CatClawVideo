@@ -376,12 +376,14 @@ public sealed partial class HomePage : Page
         HeroPosterSkeleton.Visibility = Visibility.Visible;
         HeroLoadingPanel.Visibility = Visibility.Visible;
         HeroBeam.Visibility = Visibility.Visible;
+        var usesVm = SpiderRuntimeMode.UsesVirtualMachine;
+        HeroStepText2.Text = usesVm ? "引擎" : "解析";
         HeroMetaRow.Visibility = Visibility.Collapsed;
         HeroQuote.Visibility = Visibility.Collapsed;
         SideStateDot.Visibility = Visibility.Visible;
         SideMiniTrack.Visibility = Visibility.Visible;
         SideWaitHint.Visibility = Visibility.Visible;
-        SideWaitHint.Text = "冷启动 · 首次会比较慢";
+        SideWaitHint.Text = usesVm ? "冷启动 · 首次会比较慢" : "轻量方案 · 桌面 JVM";
         HomeSkeleton.Visibility = Visibility.Visible;
         HomeEmpty.Visibility = Visibility.Collapsed;
         HomeLoadMore.Visibility = Visibility.Collapsed;
@@ -389,7 +391,9 @@ public sealed partial class HomePage : Page
         ApplyWaitStage(HomeLoadStage.Config);
         ApplyWaitProgress(0);
         HeroElapsedText.Text = "已等待 0.0 秒";
-        HeroWaitHint.Text = "首次冷启动 10–90 秒 · TCG 软件模拟较慢";
+        HeroWaitHint.Text = usesVm
+            ? "首次冷启动 10–90 秒 · 未开启 WHPX 时走 TCG 软件模拟"
+            : "轻量方案 · 桌面 JVM 直接解析，不会启动虚拟机";
 
         StartWaitAnimations();
         _waitTimer?.Start();
@@ -447,7 +451,7 @@ public sealed partial class HomePage : Page
         SideWaitHint.Text = idx switch
         {
             0 => "读取本地配置…",
-            1 => "冷启动 · 首次会比较慢",
+            1 => SpiderRuntimeMode.UsesVirtualMachine ? "冷启动 · 首次会比较慢" : "桌面 JVM 解析中…",
             2 => "等待站点响应…",
             _ => "整理影片与线路…",
         };
@@ -479,10 +483,17 @@ public sealed partial class HomePage : Page
         var text = WaitStageLabels[idx];
         if (_waitStage == HomeLoadStage.Engine)
         {
-            var live = TvBoxRuntime.Instance.ArtStartupStatus;
-            if (!string.IsNullOrWhiteSpace(live))
+            if (!SpiderRuntimeMode.UsesVirtualMachine)
             {
-                text = live;
+                text = "正在准备桌面 JVM 解析器";
+            }
+            else
+            {
+                var live = TvBoxRuntime.Instance.ArtStartupStatus;
+                if (!string.IsNullOrWhiteSpace(live))
+                {
+                    text = live;
+                }
             }
         }
         else if (!string.IsNullOrWhiteSpace(_waitDetail))
@@ -552,7 +563,13 @@ public sealed partial class HomePage : Page
 
         HeroElapsedText.Text = $"已等待 {totalMs / 1000.0:0.0} 秒";
         var engineLive = _waitStage == HomeLoadStage.Engine ? TvBoxRuntime.Instance.ArtStartupStatus : "";
-        if (_waitStage == HomeLoadStage.Engine && !string.IsNullOrWhiteSpace(engineLive))
+        if (!SpiderRuntimeMode.UsesVirtualMachine)
+        {
+            // 轻量方案不启动 QEMU/ART，不能继续显示「TCG 软件模拟」这类 VM 文案。
+            HeroWaitHint.Text = "轻量方案 · 桌面 JVM 直接解析，不会启动虚拟机";
+            SideWaitHint.Text = "轻量方案 · 桌面 JVM";
+        }
+        else if (_waitStage == HomeLoadStage.Engine && !string.IsNullOrWhiteSpace(engineLive))
         {
             var isTcg = engineLive.Contains("TCG", StringComparison.OrdinalIgnoreCase);
             HeroWaitHint.Text = isTcg
@@ -1992,6 +2009,9 @@ public sealed partial class HomePage : Page
     private async Task SwitchSiteFromHomeAsync(SiteChoice choice, TextBlock status)
     {
         _siteSwitching = true;
+        // 切站是用户的新任务：先把旧站点仍挂着的 load/call 作废，
+        // 不再让它们排在新任务前面等 28~35 秒。
+        TvBoxRuntime.Instance.CancelActiveJvmWork("切换站点");
         SiteProgress.IsActive = true;
         status.Text = $"正在加载 {choice.DisplayName}…";
         try
@@ -2043,7 +2063,7 @@ public sealed partial class HomePage : Page
             LineIndex = 0,
             EpisodeIndex = Math.Max(0, film.CurrentEpisode - 1),
         };
-        Frame.Navigate(typeof(DetailPage), film.Id);
+        App.MainWindow?.OpenFilmDetail(film.Id);
     }
 
     private async void HeroDetail_Click(object sender, RoutedEventArgs e)
@@ -2060,7 +2080,7 @@ public sealed partial class HomePage : Page
             }
             return;
         }
-        Frame.Navigate(typeof(DetailPage), _heroFilm.Id);
+        App.MainWindow?.OpenFilmDetail(_heroFilm.Id);
     }
 
     private async void Poster_Click(object sender, RoutedEventArgs e)
@@ -2077,7 +2097,7 @@ public sealed partial class HomePage : Page
             }
             return;
         }
-        Frame.Navigate(typeof(DetailPage), vm.Film.Id);
+        App.MainWindow?.OpenFilmDetail(vm.Film.Id);
     }
 
     private async Task ReloadAfterCloudAsync()

@@ -110,7 +110,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 全宽圆角搜索框（横向/桌面版没有大标题页头；右侧键盘提示 + 清空） -->
+        <!-- 全宽圆角搜索框（横向/桌面版没有大标题页头；右侧搜索按钮 + 键盘提示 + 清空） -->
         <Border x:Name="SearchFrame" Grid.Row="0" Margin="22,18,22,12" Height="52"
                 Background="{StaticResource AndroidSurfaceBrush}" BorderBrush="{StaticResource AndroidHairlineStrongBrush}"
                 BorderThickness="1" CornerRadius="14" Padding="15,0,10,0">
@@ -128,21 +128,20 @@
                          TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown"
                          Loaded="SearchBox_Loaded" GotFocus="SearchBox_GotFocus" LostFocus="SearchBox_LostFocus"
                          AutomationProperties.Name="搜索影片、演员、站点" />
-                <Button x:Name="KeyboardHintButton" Grid.Column="2" Width="32" Height="32" Padding="0"
+                <Button x:Name="SearchButton" Grid.Column="2" Width="64" Height="32" Padding="0"
+                        Background="{StaticResource AccentBrush}" BorderThickness="0" CornerRadius="16"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        IsEnabled="False" Click="SearchButton_Click"
+                        ToolTipService.ToolTip="搜索当前关键词"
+                        AutomationProperties.Name="搜索">
+                    <TextBlock Text="搜索" FontSize="12" Foreground="{StaticResource DarkInkBrush}" />
+                </Button>
+                <Button x:Name="KeyboardHintButton" Grid.Column="3" Width="32" Height="32" Padding="0"
                         Background="Transparent" BorderThickness="0" CornerRadius="16"
                         HorizontalAlignment="Center" VerticalAlignment="Center" Click="KeyboardHint_Click"
                         ToolTipService.ToolTip="键盘输入：直接输入片名，按回车搜索"
                         AutomationProperties.Name="键盘输入提示">
                     <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE765;" FontSize="17"
-                              Foreground="{StaticResource AndroidTextSecondaryBrush}" />
-                </Button>
-                <Button x:Name="ClearButton" Grid.Column="3" Width="28" Height="28" Padding="0"
-                        Background="{StaticResource AndroidSurfaceElevatedBrush}"
-                        BorderBrush="{StaticResource AndroidHairlineBrush}" BorderThickness="1" CornerRadius="14"
-                        HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
-                        Click="Clear_Click" ToolTipService.ToolTip="清空"
-                        AutomationProperties.Name="清空搜索">
-                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="11"
                               Foreground="{StaticResource AndroidTextSecondaryBrush}" />
                 </Button>
             </Grid>

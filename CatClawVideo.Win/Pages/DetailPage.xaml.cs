@@ -10,6 +10,9 @@ namespace CatClawVideo.Win.Pages;
 
 public sealed partial class DetailPage : Page
 {
+    /// <summary>供常驻播放 Tab 判断“同一部片的详情已经打开”，避免重复导航打断播放。</summary>
+    public string CurrentFilmId => _film?.Id ?? "";
+
     private static readonly Windows.UI.Color[] CastColors =
     {
         Windows.UI.Color.FromArgb(255, 183, 90, 67),
@@ -872,7 +875,7 @@ public sealed partial class DetailPage : Page
         // 换片前先把小窗 mpv 停掉并关掉它的壳流连接：否则旧流还挂在 guest 壳的中转服务上，
         // 新详情/新流和旧流叠在一起，夸父盘这类单连接壳流容易让后续 detailContent 超时/卡死。
         StopPreview(resetUi: false);
-        Frame.Navigate(typeof(DetailPage), vm.Film.Id);
+        App.MainWindow?.OpenFilmDetail(vm.Film.Id);
     }
 
     private void Back_Click(object sender, RoutedEventArgs e)

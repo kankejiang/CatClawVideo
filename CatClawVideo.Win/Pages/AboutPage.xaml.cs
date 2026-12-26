@@ -56,6 +56,9 @@ public sealed partial class AboutPage : Page
     private async void Group_Click(object sender, RoutedEventArgs e) =>
         await OpenUrlAsync(AboutUpdateService.GroupUrl);
 
+    private async void QqChannel_Click(object sender, RoutedEventArgs e) =>
+        await OpenUrlAsync(AboutUpdateService.QqChannelUrl);
+
     private async void GitHub_Click(object sender, RoutedEventArgs e) =>
         await OpenUrlAsync(AboutUpdateService.RepoUrl);
 
