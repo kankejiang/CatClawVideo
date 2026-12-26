@@ -411,8 +411,11 @@ public sealed partial class MainWindow : Window
         }
         if (pageType == typeof(PlayerPage))
         {
-            SetPlaybackTabHostVisible(false);
             PlayFrame.Visibility = Visibility.Collapsed;
+            // 播放 Tab 打开时 ContentFrame 被收起；全屏播放页仍导航在 ContentFrame，
+            // 不恢复可见会导致 PlayerPage 永远不 Loaded：只有窗口/标题栏，没有视频，
+            // 全屏 presenter 也不会执行。
+            ContentFrame.Visibility = Visibility.Visible;
             RailColumn.Width = new GridLength(0);
             Rail.Visibility = Visibility.Collapsed;
             TitleSection.Text = "放映 / PLAYER";

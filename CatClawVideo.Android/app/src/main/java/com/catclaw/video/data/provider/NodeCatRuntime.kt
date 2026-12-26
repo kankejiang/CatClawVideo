@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.diagnostic.BootTrace
 import com.catclaw.video.data.subscription.LocalCatBundleStore
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -167,6 +168,7 @@ object NodeCatRuntime {
      */
     @Synchronized
     private fun ensureRuntime(context: Context): Runtime {
+        BootTrace.mark("node.ensure.begin", "abi=${Build.SUPPORTED_ABIS.joinToString(",")}")
         val existing = runtime
         if (existing != null) {
             if (sessionThread?.isAlive == true) return existing
@@ -194,9 +196,12 @@ object NodeCatRuntime {
             val argv = arrayOf("node", bootstrap.absolutePath, data.absolutePath, status.absolutePath)
             val thread = Thread({
                 try {
+                    BootTrace.mark("node.native.start.begin", "bootstrap=${bootstrap.length()}B")
                     val code = NodeBridge.start(argv)
+                    BootTrace.mark("node.native.exit", "code=$code")
                     Log.i(TAG, "Node 运行时退出 code=$code")
                 } catch (t: Throwable) {
+                    BootTrace.mark("node.native.error", "${t.javaClass.simpleName}: ${t.message}")
                     Log.e(TAG, "Node 运行时启动异常", t)
                     runCatching { errorFile.writeText(t.toString()) }
                 }
@@ -216,6 +221,7 @@ object NodeCatRuntime {
                 if (controlPort > 0) {
                     val created = Runtime(controlPort)
                     runtime = created
+                    BootTrace.mark("node.ready", "controlPort=$controlPort node=${parsed?.optString("node")}")
                     Log.i(TAG, "Node 猫源监督进程就绪 controlPort=$controlPort node=${parsed?.optString("node")}")
                     return created
                 }
@@ -224,8 +230,10 @@ object NodeCatRuntime {
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
         if (!thread.isAlive) {
+            BootTrace.mark("node.start.failed", errorFile.takeIf { it.isFile }?.readText()?.take(300).orEmpty())
             throw IOException("猫源 Node 启动失败：" + errorFile.takeIf { it.isFile }?.readText()?.take(600).orEmpty())
         }
+        BootTrace.mark("node.start.timeout")
         throw IOException("猫源 Node 启动超时，请稍后重试")
     }
 

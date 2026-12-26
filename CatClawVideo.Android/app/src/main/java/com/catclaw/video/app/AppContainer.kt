@@ -12,6 +12,7 @@ import com.catclaw.video.data.push.PushWebRules
 import com.catclaw.video.data.push.SubscriptionPushResult
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.diagnostic.AppLog
+import com.catclaw.video.data.diagnostic.BootTrace
 import com.catclaw.video.data.model.ParseRule
 import com.catclaw.video.data.model.PlayRequest
 import com.catclaw.video.data.model.SpiderKind
@@ -629,6 +630,7 @@ class AppContainer(context: Context) {
         // 只跳过一次并清掉守卫；修好/删掉源后下次启动会正常恢复。
         val loadGuard = com.catclaw.video.data.prefs.Prefs.subscriptionLoadGuard(appContext)
         if (!loadGuard.isNullOrBlank()) {
+            BootTrace.mark("subscription.restore.safe_mode", "guard=$loadGuard")
             com.catclaw.video.data.prefs.Prefs.clearSubscriptionLoadGuard(appContext, loadGuard)
             _loading.value = false
             _error.value =
@@ -639,6 +641,7 @@ class AppContainer(context: Context) {
         // 列表按 added_at DESC，第一条就是最近加载的那条
         val saved = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
         val latest = saved.firstOrNull() ?: return
+        BootTrace.mark("subscription.restore.begin", "url=${latest.url.take(160)}")
         // 先置 loading：首页首帧就不会先闪一下「还没有片源」再跳成骨架
         _loading.value = true
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -722,9 +725,11 @@ class AppContainer(context: Context) {
             com.catclaw.video.data.prefs.Prefs
                 .setSubscriptionLoadGuard(appContext, loadGuard)
             try {
+                BootTrace.mark("subscription.load.begin", "url=${rawUrl.take(160)} line=$lineIndex")
                 val ref = SubscriptionRef.parse(rawUrl)
                 val index = if (lineIndex >= 0) lineIndex else ref.lineIndex
                 val result = loadSubscriptionInternal(ref.url, index, depth = 0)
+                BootTrace.mark("subscription.load.result", "success=${result.isSuccess} sites=${result.getOrNull()?.size ?: -1}")
                 result.fold(
                     onSuccess = { sites ->
                         _sites.value = sites
@@ -779,7 +784,11 @@ class AppContainer(context: Context) {
 
         val catSource = com.catclaw.video.data.provider.NodeCatRuntime.isCatSourceUrl(url)
         val local = !catSource && SubscriptionDecoder.isLocalUrl(url)
-        val decoded = when {
+        BootTrace.mark(
+            "subscription.internal.begin",
+            "depth=$depth cat=$catSource local=$local url=${url.take(160)}",
+        )
+        val decoded: String = when {
             // 本地导入的订阅（file://…）：读应用私有目录里的副本，不发网络请求
             local -> when (val r = SubscriptionDecoder.fetchLocal(url)) {
                 is SubscriptionDecoder.Result.Ok -> r.text
@@ -787,8 +796,12 @@ class AppContainer(context: Context) {
             }
             catSource -> {
                 try {
-                    com.catclaw.video.data.provider.NodeCatRuntime.loadConfigJson(appContext, url)
+                    BootTrace.mark("subscription.node_config.begin", "url=${url.take(160)}")
+                    val nodeConfig = com.catclaw.video.data.provider.NodeCatRuntime.loadConfigJson(appContext, url)
+                    BootTrace.mark("subscription.node_config.ok")
+                    nodeConfig
                 } catch (t: Throwable) {
+                    BootTrace.mark("subscription.node_config.error", "${t.javaClass.simpleName}: ${t.message}")
                     return Result.failure(IllegalStateException("猫源导入失败：${t.message}", t))
                 }
             }
@@ -804,14 +817,15 @@ class AppContainer(context: Context) {
         } else {
             url.substringBeforeLast('/', "").let { if (it.isEmpty()) url else "$it/" }
         }
-        val host = when {
+        val host: String = when {
             local -> "本地订阅"
             LocalCatBundleStore.isUrl(url) -> "本地猫源"
-            else -> runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
+            else -> runCatching { java.net.URI(url).host }.getOrNull() ?: url
         }
 
         return when (val parsed = TvBoxConfigParser.parse(decoded, host, baseUrl, depth, lineIndex)) {
             is TvBoxConfigParser.LoadResult.Sites -> {
+                BootTrace.mark("subscription.parse.ok", "host=$host sites=${parsed.sites.size} chars=${decoded.length}")
                 // 把订阅声明的 VIP 解析器 flags 下发给爬虫运行时
                 // （playerContent 第三参；缺了它很多网盘/VIP 源返回空）
                 repo.spiderRuntime.vipParseFlags = parsed.vipFlags

@@ -2,6 +2,7 @@ package com.catclaw.video.data.subscription
 
 import android.app.ActivityManager
 import android.content.Context
+import com.catclaw.video.data.diagnostic.BootTrace
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -76,6 +77,7 @@ object LocalZipImporter {
         displayName: String,
         limits: ZipImportLimits,
     ): LocalZipImportResult {
+        BootTrace.mark("zip.import.begin", "bytes=${bytes.size} name=${displayName.take(80)}")
         if (bytes.size > limits.maxArchiveBytes) {
             throw ZipImportTooLargeException(
                 "压缩包过大（超过 ${limits.maxArchiveBytes / MB} MB），低内存电视无法安全导入",
@@ -87,6 +89,7 @@ object LocalZipImporter {
         val bundlesRoot = File(rootDir, LocalCatBundleStore.DIR_NAME).apply { mkdirs() }
         val existing = File(bundlesRoot, hash)
         if (File(existing, "index.js").isFile) {
+            BootTrace.mark("zip.import.existing_bundle", "hash=$hash")
             return LocalZipImportResult.CatBundle(
                 LocalCatBundleStore.Imported(
                     url = LocalCatBundleStore.url(hash),
@@ -216,6 +219,7 @@ object LocalZipImporter {
         hash: String,
         displayName: String,
     ): LocalZipImportResult {
+        BootTrace.mark("zip.import.cat_bundle.begin", "hash=$hash")
         val indexName = indexNames.minWithOrNull(
             compareBy({ it.count { ch -> ch == '/' } }, { it.length }, { it }),
         ) ?: return LocalZipImportResult.None
@@ -261,6 +265,7 @@ object LocalZipImporter {
         if (!File(target, "index.js").isFile) {
             throw IllegalStateException("猫源包缺少 index.js")
         }
+        BootTrace.mark("zip.import.cat_bundle.ok", "hash=$hash")
         return LocalZipImportResult.CatBundle(
             LocalCatBundleStore.Imported(
                 url = LocalCatBundleStore.url(hash),

@@ -31,7 +31,10 @@ class DiagnosticLogStore private constructor(context: Context) : DiagnosticSink 
     /** 开关落在 [Prefs] 里，设置页与查看页读到的是同一份。 */
     override var enabled: Boolean
         get() = Prefs.diagnosticLogEnabled(appContext)
-        set(value) = Prefs.setDiagnosticLogEnabled(appContext, value)
+        set(value) {
+            Prefs.setDiagnosticLogEnabled(appContext, value)
+            BootTrace.mark("diagnostic.enabled", value.toString())
+        }
 
     override fun write(level: LogLevel, timestamp: String, tag: String, message: String) {
         log.append(DiagnosticLogRules.format(timestamp, level, tag, message))
@@ -58,7 +61,11 @@ class DiagnosticLogStore private constructor(context: Context) : DiagnosticSink 
     /** 导出诊断包（整份日志 + 一份设备信息），给系统分享用。 */
     suspend fun exportPackage(): File = withContext(Dispatchers.IO) {
         val entries = entries()
-        DiagnosticPackage(logFile = File(log.path()), cacheDir = appContext.cacheDir)
+        DiagnosticPackage(
+            logFile = File(log.path()),
+            cacheDir = appContext.cacheDir,
+            bootFile = BootTrace.path(appContext),
+        )
             .build(
                 header = DiagnosticReport.header(
                     appVersion = BuildConfig.VERSION_NAME,

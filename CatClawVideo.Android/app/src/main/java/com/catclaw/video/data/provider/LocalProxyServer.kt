@@ -1,6 +1,7 @@
 package com.catclaw.video.data.provider
 
 import android.util.Log
+import com.catclaw.video.data.diagnostic.BootTrace
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -59,6 +60,7 @@ class LocalProxyServer(private val runtime: SpiderJarRuntime) {
      */
     fun start(): Boolean {
         if (running.get()) return true
+        BootTrace.mark("proxy.start.begin")
         for (candidate in PORT_RANGE) {
             try {
                 val ss = ServerSocket(candidate, 16, InetAddress.getByName("127.0.0.1"))
@@ -68,6 +70,7 @@ class LocalProxyServer(private val runtime: SpiderJarRuntime) {
                 running.set(true)
                 SpiderJarRuntime.injectProxyPort(candidate)
                 log("[proxy] 本地代理已启动：127.0.0.1:$candidate")
+                BootTrace.mark("proxy.start.ok", "port=$candidate")
                 pool.execute { acceptLoop(ss) }
                 return true
             } catch (_: Throwable) {
@@ -75,6 +78,7 @@ class LocalProxyServer(private val runtime: SpiderJarRuntime) {
             }
         }
         log("[proxy] 启动失败：${PORT_RANGE.first}..${PORT_RANGE.last} 全部被占")
+        BootTrace.mark("proxy.start.failed")
         return false
     }
 

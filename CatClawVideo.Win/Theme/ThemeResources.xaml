@@ -71,7 +71,8 @@
     <FontFamily x:Key="SerifFont">SimSun</FontFamily>
     <FontFamily x:Key="SansFont">Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFont">Cascadia Mono</FontFamily>
-    <FontFamily x:Key="IconFont">Segoe Fluent Icons</FontFamily>
+    <!-- Win10 没有 Segoe Fluent Icons，必须回退到系统自带的 MDL2；否则所有图标显示为豆腐块。 -->
+    <FontFamily x:Key="IconFont">Segoe MDL2 Assets</FontFamily>
 
     <Style x:Key="TextBlockBase" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource SansFont}" />

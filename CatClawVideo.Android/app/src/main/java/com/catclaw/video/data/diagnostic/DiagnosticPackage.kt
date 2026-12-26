@@ -15,6 +15,7 @@ import java.util.zip.ZipOutputStream
 class DiagnosticPackage(
     private val logFile: File,
     private val cacheDir: File,
+    private val bootFile: File? = null,
 ) {
 
     /** 返回生成的 zip；日志文件还不存在时也会出一份只含 device.txt 的包。 */
@@ -32,6 +33,11 @@ class DiagnosticPackage(
             if (logFile.isFile) {
                 zip.putNextEntry(ZipEntry("debug.log"))
                 zip.write(logFile.readBytes())
+                zip.closeEntry()
+            }
+            if (bootFile != null && bootFile.isFile) {
+                zip.putNextEntry(ZipEntry("boot.log"))
+                zip.write(bootFile.readBytes())
                 zip.closeEntry()
             }
             // 崩溃栈是排查「启动闪退」唯一有效的信息，必须跟诊断包一起发出去
