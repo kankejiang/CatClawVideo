@@ -18,6 +18,9 @@ class CatClawApp : Application(), coil.ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // `:node` 进程只负责跑 libnode：不初始化 QuickJS / 诊断 / Coil / TVBox 宿主，
+        // 也不写主进程的 boot.log 与 crash.log（否则会覆盖主进程的崩溃现场）。
+        if (isNodeProcess()) return
         BootTrace.install(this)
         BootTrace.mark("app.create.begin")
         instance = this
@@ -65,10 +68,21 @@ class CatClawApp : Application(), coil.ImageLoaderFactory {
     var currentActivityProvider: (() -> android.app.Activity?)? = null
         private set
 
+    /** 本进程是不是猫源宿主进程（`<包名>:node`）。 */
+    private fun isNodeProcess(): Boolean =
+        processName().endsWith(":node")
+
     companion object {
         lateinit var instance: CatClawApp
             private set
 
         fun context(): Context = instance
+
+        private fun processName(): String = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                return@runCatching Application.getProcessName()
+            }
+            java.io.File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n')
+        }.getOrDefault("")
     }
 }

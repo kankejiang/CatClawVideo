@@ -55,6 +55,11 @@ object NodeCatRuntime {
         // 读超时必须足够长，否则客户端超时后监督进程仍在加载。
         .readTimeout(RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .build()
+    /** 探活专用：控制端口在本机，慢一点就等于「进程没了」，别等 10 秒。 */
+    private val pingHttp = OkHttpClient.Builder()
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .build()
 
     private data class Active(val md5: String, val index: File, val config: File?, val sourceUrl: String)
     private data class Session(val md5: String, val port: Int)
@@ -62,7 +67,6 @@ object NodeCatRuntime {
 
     @Volatile private var runtime: Runtime? = null
     @Volatile private var session: Session? = null
-    @Volatile private var sessionThread: Thread? = null
     @Volatile private var active: Active? = null
     @Volatile private var launchAttempted = false
 
@@ -99,7 +103,6 @@ object NodeCatRuntime {
 
     @Synchronized
     fun invoke(route: String, endpoint: String, body: JSONObject): String {
-        if (sessionThread?.isAlive != true) throw IOException("猫源运行时已退出，请重启应用后再试")
         val current = session ?: throw IOException("猫源运行时尚未启动")
         val path = route.trimEnd('/') + "/" + endpoint.trimStart('/')
         // Node 跑在进程内（libnode via JNI），V8 一旦 abort 整个 App 一起没；
@@ -118,6 +121,12 @@ object NodeCatRuntime {
                 "cat.invoke.fail",
                 "$endpoint ${System.currentTimeMillis() - startedAt}ms ${t.javaClass.simpleName}: ${t.message}",
             )
+            // 连接被拒 / 端口没了 → :node 进程已死，清状态让下一次加载重开进程
+            if (t is IOException) {
+                runtime = null
+                session = null
+                launchAttempted = false
+            }
             throw t
         }
     }
@@ -203,10 +212,13 @@ object NodeCatRuntime {
         )
         val existing = runtime
         if (existing != null) {
-            if (sessionThread?.isAlive == true) return existing
+            if (isControlAlive(existing)) return existing
+            // 控制端口不通 = :node 进程已经没了（native 崩溃或被系统杀掉）。
+            // 清干净后**继续往下走**：直接重开一个 :node 进程，用户不需要手点第二次。
+            BootTrace.mark("node.runtime.dead", "controlPort=${existing.controlPort}")
             runtime = null
             session = null
-            throw IOException("猫源 Node 运行时已退出，请重启应用后再试")
+            launchAttempted = false
         }
         // 两个 flavor 各带同 ABI 的 libnode / libc++_shared / libcatclawnode（arm64-v8a + armeabi-v7a）。
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "armeabi-v7a" }) {
@@ -237,27 +249,21 @@ object NodeCatRuntime {
             }
             val bootstrap = File(root, "bootstrap.js")
             val capMb = heapCapMb(mem, is32Bit)
-            BootTrace.mark("node.heap.cap", "oldSpace=${capMb}MB semi=${if (is32Bit) 4 else 8}MB")
-            val argv = buildArgv(bootstrap, data, status, is32Bit, capMb)
-            val thread = Thread({
-                try {
-                    BootTrace.mark(
-                        "node.native.start.begin",
-                        "bootstrap=${bootstrap.length()}B flags=${argv.size - 4}",
-                    )
-                    val code = NodeBridge.start(argv)
-                    BootTrace.mark("node.native.exit", "code=$code")
-                    Log.i(TAG, "Node 运行时退出 code=$code")
-                } catch (t: Throwable) {
+            val flags = nodeFlags(is32Bit, capMb)
+            BootTrace.mark("node.heap.cap", "oldSpace=${capMb}MB flags=$flags")
+            BootTrace.mark(
+                "node.native.start.begin",
+                "bootstrap=${bootstrap.length()}B process=:node",
+            )
+            // 不再在 UI 进程里直接 node::Start：交给 :node 独立进程，native 崩溃不再带走 App
+            runCatching { NodeHostService.start(context, bootstrap, data, status, flags) }
+                .onFailure { t ->
                     BootTrace.mark("node.native.error", "${t.javaClass.simpleName}: ${t.message}")
-                    Log.e(TAG, "Node 运行时启动异常", t)
                     runCatching { errorFile.writeText(t.toString()) }
+                    throw IOException("无法启动猫源宿主进程：${t.message}")
                 }
-            }, "catclaw-nodejs").apply { isDaemon = true; start() }
-            sessionThread = thread
             launchAttempted = true
         }
-        val thread = sessionThread ?: throw IOException("猫源 Node 运行时未启动")
         val deadline = System.currentTimeMillis() + RUNTIME_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             if (errorFile.isFile) {
@@ -269,15 +275,20 @@ object NodeCatRuntime {
                 if (controlPort > 0) {
                     val created = Runtime(controlPort)
                     runtime = created
-                    BootTrace.mark("node.ready", "controlPort=$controlPort node=${parsed?.optString("node")}")
-                    Log.i(TAG, "Node 猫源监督进程就绪 controlPort=$controlPort node=${parsed?.optString("node")}")
+                    BootTrace.mark(
+                        "node.ready",
+                        "controlPort=$controlPort node=${parsed?.optString("node")} pid=${parsed?.optInt("pid", 0)}",
+                    )
+                    Log.i(
+                        TAG,
+                        "Node 监督进程就绪(:node) controlPort=$controlPort node=${parsed?.optString("node")}",
+                    )
                     return created
                 }
             }
-            if (!thread.isAlive) break
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
-        if (!thread.isAlive) {
+        if (errorFile.isFile) {
             BootTrace.mark("node.start.failed", errorFile.takeIf { it.isFile }?.readText()?.take(300).orEmpty())
             throw IOException("猫源 Node 启动失败：" + errorFile.takeIf { it.isFile }?.readText()?.take(600).orEmpty())
         }
@@ -317,22 +328,13 @@ object NodeCatRuntime {
     }
 
     /**
-     * Node 启动参数（argv[0] 固定 "node"，其后是 V8 flags，最后三个是位置参数）。
+     * Node 的 V8 flags（`:node` 进程会在前面补 `node`、后面补脚本与位置参数）。
      *
      * <p>为什么必须显式限制堆：32 位 ARM 上 V8 的默认老生代上限远高于 1.5 GB 电视的
-     * 实际余量；堆顶到上限时 V8 会 abort，而 libnode 是**进程内嵌**的，App 会跟着一起死
-     * （实测 TCL 32 位电视上多次复现，Java 侧没有任何栈）。半空间压小 + `--optimize-for-size`
-     * 进一步降低峰值。</p>
+     * 实际余量。半空间压小 + `--optimize-for-size` 进一步降低峰值。</p>
      */
-    private fun buildArgv(
-        bootstrap: File,
-        data: File,
-        status: File,
-        is32Bit: Boolean,
-        capMb: Long,
-    ): Array<String> {
-        val args = ArrayList<String>(8)
-        args += "node"
+    private fun nodeFlags(is32Bit: Boolean, capMb: Long): List<String> {
+        val args = ArrayList<String>(4)
         args += "--max-old-space-size=$capMb"
         if (is32Bit) {
             args += "--max-semi-space-size=4"
@@ -340,11 +342,22 @@ object NodeCatRuntime {
         } else {
             args += "--max-semi-space-size=8"
         }
-        args += bootstrap.absolutePath
-        args += data.absolutePath
-        args += status.absolutePath
-        return args.toTypedArray()
+        return args
     }
+
+    /**
+     * `:node` 进程是否还活着 —— 直接打控制端口的 /state。
+     *
+     * <p>不能靠线程/进程对象判断：Node 在别的进程里，只能靠它自己的 HTTP 服务探活。
+     * 1.2 秒连不上就当死了（本机回环不该慢），避免在电视上卡住 UI。</p>
+     */
+    private fun isControlAlive(rt: Runtime): Boolean = runCatching {
+        val request = Request.Builder()
+            .url("http://127.0.0.1:${rt.controlPort}/state")
+            .header("Connection", "close")
+            .build()
+        pingHttp.newCall(request).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
 
     @Synchronized
     private fun ensureSession(context: Context, bundle: Active): Session {

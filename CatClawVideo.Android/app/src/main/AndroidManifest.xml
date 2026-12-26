@@ -65,6 +65,12 @@
             </intent-filter>
         </activity>
 
+        <!-- 猫源 Node 运行时宿主：跑在独立进程，libnode 的 native 崩溃不会带走主界面 -->
+        <service
+            android:name=".data.provider.NodeHostService"
+            android:exported="false"
+            android:process=":node" />
+
         <!-- 诊断日志包导出：仅暴露应用 cacheDir，不申请额外存储权限 -->
         <provider
             android:name="androidx.core.content.FileProvider"

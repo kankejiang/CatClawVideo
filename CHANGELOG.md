@@ -1,5 +1,27 @@
 # 更新日志
 
+## 0.6.3 后续修复（未发版）
+
+> 依据 22:34 的诊断包：**V8 堆只用了 30MB / 上限 392~451MB，根本不是内存不够**，
+> 进程却仍在 bundle 就绪后 4~17 秒被杀 → 判定为 libnode 在 32 位上的 **native 崩溃**。
+> 因此不再调内存参数，改为**把 Node 放进独立进程**：最坏只是猫源不可用，App 不受牵连。
+
+### Android
+- **猫源 Node 运行时移入独立进程 `:node`**（`NodeHostService` + `android:process=":node"`）：
+  libnode 是进程内嵌的（`node::Start` 走 JNI），native abort/segv 会连带整个 App；
+  隔离后崩溃只结束 `:node`。
+- **存活探活与自动重启**：主进程改用控制端口 `/state`（1.2s 超时）判断运行时是否还在；
+  探到已死时清状态并**立即重开**一个 `:node` 进程，用户不需要手点第二次。
+  `node::Start` 一个进程只能调一次，所以 Node 退出后宿主进程自杀，让新进程干净接管。
+- **`CatClawApp` 在 `:node` 进程跳过主进程初始化**（QuickJS / 诊断 / Coil / TVBox 宿主），
+  避免覆盖主进程的 `boot.log` / `crash.log`。
+- **新增埋点**：`[node.runtime.dead]`（探活失败）、`[node.native.start.begin] process=:node`、
+  `[node.ready] ... pid=N`。
+- **验证**（Android 14 模拟器 arm64）：装好后加载猫源 → `ps` 出现
+  `com.catclaw.video.kt:node`；`kill -9` 该进程后**主进程仍在**，下一次加载记录
+  `[node.runtime.dead]` 并自动拉起新进程（`[node.ready] pid=4865`）；
+  单元测试 151/151 通过。版本号保持 0.6.3（未发版）。
+
 ## 0.6.3 — 2026-12-26
 
 > **Android 32 位猫源闪退第二轮**：0.6.2 让 TCL 32 位电视上的猫源**能起来了**
