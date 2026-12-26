@@ -65,6 +65,13 @@ class DiagnosticLogStore private constructor(context: Context) : DiagnosticSink 
             logFile = File(log.path()),
             cacheDir = appContext.cacheDir,
             bootFile = BootTrace.path(appContext),
+            // 猫源（Node）运行时的日志与启动错误：原生崩溃时 Java 侧无栈，靠它们定位
+            extraFiles = buildList {
+                val runtimeDir = File(appContext.filesDir, "node-runtime")
+                // bootstrap 以 dataRoot（work/）为工作目录，日志落在 work/ 下
+                add(File(runtimeDir, "work/supervisor.log"))
+                add(File(runtimeDir, "runtime-status.json.err"))
+            },
         )
             .build(
                 header = DiagnosticReport.header(

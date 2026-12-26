@@ -1,5 +1,56 @@
 # 更新日志
 
+## 0.6.2 — 2026-12-26
+
+> **双端修复版**：Android 专项修复 32 位 / 低内存电视上的**猫源闪退**（附诊断包补强与
+> 启动轨迹），并补上「大堆内存」与关闭自动恢复时的可执行提示；Windows 修复 **Win10 图标
+> 豆腐块**与**播放 Tab 全屏只有标题栏没有画面**。
+>
+> 闪退现象：TCL 等 32 位 / 1.5 GB 内存电视上加载猫源（`index.js.md5` / 本地 zip 猫源）后，
+> 应用在 10~17 秒内整进程闪退，三种不同猫源均复现，Java 侧没有任何异常栈。
+
+### Windows
+- **Win10 图标全部显示为豆腐块**：图标字体原先写死 `Segoe Fluent Icons`，该字体只有
+  Windows 11 才有；改为系统自带的 `Segoe MDL2 Assets`，Win10 / Win11 都能正常显示。
+- **播放 Tab 下全屏只有标题栏、没有画面**：打开播放 Tab 时收起 `ContentFrame`，
+  而全屏播放页仍导航在该 Frame 里，导致 `PlayerPage` 永远不 `Loaded`——全屏 presenter
+  不执行。现在进入播放页时恢复 `ContentFrame` 可见，真全屏正常。
+- 本版 Windows 侧仅上述两项，其余继承 0.6.1。
+
+### Android
+- **定位（无 adb 也能看出来）**：诊断包 `boot.log` 显示三次崩溃都发生在
+  `node.ready` 之后、`subscription.node_config.ok` 之前，且从未出现
+  `node.native.exit` / `node.native.error` → 属 native 层被杀（libnode 内存耗尽触发 LMK
+  或 native 崩溃），`CrashReporter` 的 Java 未捕获异常处理器抓不到，所以包里没有 `crash.log`。
+- **V8 堆上限**：给 `node::Start` 显式加启动参数——32 位包
+  `--max-old-space-size=192 --max-semi-space-size=4 --optimize-for-size`，64 位包
+  `--max-old-space-size=512 --max-semi-space-size=8`。此前 libnode 用的是 V8 默认上限，
+  远超 1.5 GB 电视的实际余量。
+- **内存闸门**：启动 Node 前读 `ActivityManager.MemoryInfo`，32 位进程可用内存低于
+  320 MB（64 位 256 MB）时**直接拒绝启动**并提示「可用内存不足…请清理后台或改用普通
+  TVBox / MacCMS 订阅」，不再把整个进程陪进去。位宽判断用 `Process.is64Bit()`
+  （32 位包装在 64 位电视上跑的仍是 32 位进程）。
+- **安全模式提示分场景**：若上次死在猫源加载且本机是 32 位，提示改为可执行建议
+  （换普通订阅 / 删除猫源 / 清内存后手动重试），不再只说「异常退出」。
+- **诊断包补强**（下次换别人的电视也能自证）：
+  - 打包 Node 监督进程日志 `node-runtime/work/supervisor.log` 与 `runtime-status.json.err`
+    （此前漏带，而它正是 native 崩溃时唯一能说明「bundle 加载到哪一步」的线索）；
+  - 顺带修正既有 bug：`supervisor.log` 实际写在 `work/` 下，代码却在 `node-runtime/`
+    根目录找它，导致体积截断与打包都落空；
+  - `boot.log` 增加 `[boot.prev_exit]`：每次启动回填上一次会话最后停留的阶段，
+    native 崩溃 / LMK 后重启即可看到「上次死在哪一步」，无需 adb；
+  - `node.ensure.begin` 埋点补上 `avail / total / 已用 Java 堆`。
+- **修 Activity 重建导致代理端口泄漏**：`AppContainer` 改为进程级单例
+  （`AppContainer.get`）。此前在 Composable 里 `remember { AppContainer(context) }`，
+  电视上 Activity 一重建就新建容器并再起一份本地代理，旧实例没人停 → 端口从 9978
+  顺延到 9979（真机日志实证），状态也要重拉一遍。
+- **验证**：`:app:assembleArm32Release` / `:app:assembleArm64Release` 均通过；
+  `testArm64DebugUnitTest` **151 / 151 通过**；`aapt2` 核对 `versionCode 19 /
+  versionName 0.6.2`、分别只含 `armeabi-v7a` / `arm64-v8a`；`apksigner` 验签通过，
+  证书与 0.6.1 相同（`f7d616a6…e634`），可直接覆盖安装。两组 V8 参数已用同版本
+  Node（v24）实测可被接受（退出码 0；非法值会退出码 9），不会因参数写错而拒绝启动。
+  ⚠️ 本次无 32 位真机 / 模拟器可用，内存上限的实际效果需目标电视复测确认。
+
 ## 0.6.1 — 2026-12-26
 
 > **稳定性与兼容性修复版本**：Android 修复本地导入/扫码闪退链路、低内存 ZIP 导入与订阅崩溃安全模式，并修正横屏布局；Windows 修复片源开关与订阅持久化，默认推荐虚拟机方案，补齐 Python 源侧车与并行镜像下载。

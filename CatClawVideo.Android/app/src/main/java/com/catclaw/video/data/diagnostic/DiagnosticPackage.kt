@@ -16,6 +16,8 @@ class DiagnosticPackage(
     private val logFile: File,
     private val cacheDir: File,
     private val bootFile: File? = null,
+    /** 额外附加文件（如 Node 监督进程日志）；条目名取文件名。 */
+    private val extraFiles: List<File> = emptyList(),
 ) {
 
     /** 返回生成的 zip；日志文件还不存在时也会出一份只含 device.txt 的包。 */
@@ -44,6 +46,17 @@ class DiagnosticPackage(
             if (crashFile != null && crashFile.isFile) {
                 zip.putNextEntry(ZipEntry("crash.log"))
                 zip.write(crashFile.readBytes())
+                zip.closeEntry()
+            }
+            // Node 猫源死在 native 里时 Java 侧没有任何栈，supervisor.log 是唯一能说明
+            // 「bundle 加载到哪一步」的线索，必须一起带走（文件本身已在写入端限长）。
+            val written = HashSet<String>()
+            extraFiles.forEach { extra ->
+                if (!extra.isFile || extra.length() <= 0) return@forEach
+                val name = extra.name
+                if (!written.add(name)) return@forEach
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(extra.readBytes())
                 zip.closeEntry()
             }
         }

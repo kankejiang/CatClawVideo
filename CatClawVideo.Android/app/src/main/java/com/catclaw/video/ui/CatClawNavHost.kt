@@ -65,8 +65,9 @@ object Routes {
 @Composable
 fun CatClawNavHost() {
     val context = LocalContext.current
-    // 容器在 NavHost 之上创建：切页不重建，订阅/站点状态与已经加载的爬虫实例都保留
-    val container = remember { AppContainer(context) }
+    // 容器在 NavHost 之上创建：切页不重建，订阅/站点状态与已经加载的爬虫实例都保留。
+    // 用进程级单例（AppContainer.get）：Activity 重建时不会再多起一个代理服务/丢状态。
+    val container = remember { AppContainer.get(context) }
     val snackbar = remember { CatClawSnackbarState() }
     val rootNav = rememberNavController()
 

@@ -25,10 +25,22 @@ object BootTrace {
     fun install(context: Context) {
         synchronized(lock) {
             val target = File(context.filesDir, "diagnostic/boot.log")
+            // 上一次会话最后落在哪个阶段：进程被 native 崩溃 / LMK 杀掉时 Java 侧没有栈，
+            // 只剩 boot.log 里最后一行。赶在写入新的 BOOT 之前把它摘出来，回填成
+            // [boot.prev_exit]，这样「上次死在哪」在重启后仍然可读（不需要 adb）。
+            val previousTail = runCatching {
+                if (!target.isFile) return@runCatching null
+                target.readLines().lastOrNull { it.isNotBlank() }
+            }.getOrNull()
             file = target
             target.parentFile?.mkdirs()
             rotateIfNeeded(target)
             writeLine(target, "BOOT", buildDeviceLine(context))
+            if (previousTail != null) {
+                // 行格式：`2026-12-26 17:59:03.498	[stage] detail`
+                val stage = previousTail.substringAfter('\t', previousTail).trim().take(180)
+                writeLine(target, "boot.prev_exit", stage)
+            }
         }
     }
 

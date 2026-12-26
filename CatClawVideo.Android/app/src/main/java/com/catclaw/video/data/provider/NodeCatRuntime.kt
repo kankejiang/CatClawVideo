@@ -1,5 +1,6 @@
 package com.catclaw.video.data.provider
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -33,6 +34,9 @@ object NodeCatRuntime {
     private val MD5_RE = "^[a-fA-F0-9]{32}$".toRegex()
     private const val RUNTIME_TIMEOUT_MS = 45_000L
     private const val RELOAD_TIMEOUT_MS = 300_000L
+    /** 32 位设备可用内存闸门：低于该值直接拒绝启动，避免 libnode 把进程拖死（LMK）。 */
+    private const val MIN_AVAIL_MB_32 = 320L
+    private const val MIN_AVAIL_MB_64 = 256L
     private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -168,7 +172,15 @@ object NodeCatRuntime {
      */
     @Synchronized
     private fun ensureRuntime(context: Context): Runtime {
-        BootTrace.mark("node.ensure.begin", "abi=${Build.SUPPORTED_ABIS.joinToString(",")}")
+        // 用进程真实位宽，而不是设备能力：32 位包装在 64 位电视上跑的仍是 32 位进程，
+        // 加载的是 32 位 libnode，内存上限必须按 32 位那套收紧。
+        val is32Bit = runCatching { !android.os.Process.is64Bit() }.getOrDefault(true)
+        val mem = memorySnapshot(context)
+        BootTrace.mark(
+            "node.ensure.begin",
+            "abi=${Build.SUPPORTED_ABIS.joinToString(",")} avail=${mem.first}MB " +
+                "total=${mem.second}MB vm=${mem.third}MB",
+        )
         val existing = runtime
         if (existing != null) {
             if (sessionThread?.isAlive == true) return existing
@@ -180,6 +192,16 @@ object NodeCatRuntime {
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "armeabi-v7a" }) {
             throw IOException("当前设备 ABI 不受支持，猫源内置 Node.js 运行时仅支持 arm64-v8a / armeabi-v7a")
         }
+        // 32 位电视（1.5GB RAM 级别）启动 libnode 失败会直接把整个进程带走，
+        // 且 Java 侧抓不到任何栈。先在 Java 侧做内存闸门：不够就不启动，给出可读提示。
+        val needMb = if (is32Bit) MIN_AVAIL_MB_32 else MIN_AVAIL_MB_64
+        if (mem.first < needMb) {
+            BootTrace.mark("node.memory.gate", "avail=${mem.first}MB need=${needMb}MB")
+            throw IOException(
+                "可用内存不足（${mem.first} MB），猫源运行时需要至少 $needMb MB 空闲内存。" +
+                    "请清理后台应用后重试，或改用普通 TVBox / MacCMS 订阅。",
+            )
+        }
         val root = root(context)
         snapshot(context)
         val data = File(root, "work").apply { mkdirs() }
@@ -189,14 +211,18 @@ object NodeCatRuntime {
             status.delete()
             errorFile.delete()
             runCatching {
-                val log = File(root, "supervisor.log")
+                // supervisor.log 由 bootstrap 写在 dataRoot（即 work/）下，不是 node-runtime/ 根
+                val log = File(data, "supervisor.log")
                 if (log.isFile && log.length() > 256 * 1024) log.writeText("")
             }
             val bootstrap = File(root, "bootstrap.js")
-            val argv = arrayOf("node", bootstrap.absolutePath, data.absolutePath, status.absolutePath)
+            val argv = buildArgv(bootstrap, data, status, is32Bit)
             val thread = Thread({
                 try {
-                    BootTrace.mark("node.native.start.begin", "bootstrap=${bootstrap.length()}B")
+                    BootTrace.mark(
+                        "node.native.start.begin",
+                        "bootstrap=${bootstrap.length()}B flags=${argv.size - 4}",
+                    )
                     val code = NodeBridge.start(argv)
                     BootTrace.mark("node.native.exit", "code=$code")
                     Log.i(TAG, "Node 运行时退出 code=$code")
@@ -235,6 +261,48 @@ object NodeCatRuntime {
         }
         BootTrace.mark("node.start.timeout")
         throw IOException("猫源 Node 启动超时，请稍后重试")
+    }
+
+    /** (可用物理内存 MB, 总物理内存 MB, 已用 Java 堆 MB)——只用于埋点与内存闸门。 */
+    private fun memorySnapshot(context: Context): Triple<Long, Long, Long> {
+        var avail = 0L
+        var total = 0L
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            avail = info.availMem / (1024 * 1024)
+            total = info.totalMem / (1024 * 1024)
+        }
+        // 注意：本类里有个同名 data class Runtime（控制端口），这里必须写全限定名
+        val rt = java.lang.Runtime.getRuntime()
+        val heapMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+        return Triple(avail, total, heapMb)
+    }
+
+    /**
+     * Node 启动参数（argv[0] 固定 "node"，其后是 V8 flags，最后三个是位置参数）。
+     *
+     * <p>为什么必须显式限制堆：32 位 ARM 上 V8 的默认老生代上限远高于 1.5 GB 电视的
+     * 实际余量，bundle 加载期间堆一涨就被 LMK 把整个进程杀掉，Java 侧连栈都抓不到
+     * （实测 TCL 32 位电视上三次复现）。32 位包压到 192MB 老生代 + 4MB 半空间并开启
+     * `--optimize-for-size` 降低峰值；64 位留 512MB，避免影响正常大源。</p>
+     */
+    private fun buildArgv(bootstrap: File, data: File, status: File, is32Bit: Boolean): Array<String> {
+        val args = ArrayList<String>(8)
+        args += "node"
+        if (is32Bit) {
+            args += "--max-old-space-size=192"
+            args += "--max-semi-space-size=4"
+            args += "--optimize-for-size"
+        } else {
+            args += "--max-old-space-size=512"
+            args += "--max-semi-space-size=8"
+        }
+        args += bootstrap.absolutePath
+        args += data.absolutePath
+        args += status.absolutePath
+        return args.toTypedArray()
     }
 
     @Synchronized

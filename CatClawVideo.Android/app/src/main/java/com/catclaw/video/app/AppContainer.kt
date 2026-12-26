@@ -633,8 +633,17 @@ class AppContainer(context: Context) {
             BootTrace.mark("subscription.restore.safe_mode", "guard=$loadGuard")
             com.catclaw.video.data.prefs.Prefs.clearSubscriptionLoadGuard(appContext, loadGuard)
             _loading.value = false
-            _error.value =
+            val isCatSource = com.catclaw.video.data.provider.NodeCatRuntime.isCatSourceUrl(loadGuard)
+            val is32Bit = runCatching { !android.os.Process.is64Bit() }.getOrDefault(false)
+            // 32 位电视上猫源（Node）加载失败会把进程直接带走，普通订阅不会。
+            // 这种情况单说「异常退出」没有指导意义，直接把可执行建议给到用户。
+            _error.value = if (isCatSource && is32Bit) {
+                "检测到上次加载猫源时进程被系统终止（本机为 32 位设备，猫源运行内存受限）。" +
+                    "已跳过自动恢复；建议改用普通 TVBox / MacCMS 订阅，或在源配置里删除该猫源。" +
+                    "如仍要尝试，请先清理后台应用释放内存后再手动加载。"
+            } else {
                 "检测到上次加载订阅时异常退出，已跳过自动恢复。请进入源配置切换或删除该订阅。"
+            }
             AppLog.w("App", "订阅安全模式：$loadGuard")
             return
         }
@@ -1215,5 +1224,23 @@ class AppContainer(context: Context) {
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { refreshSavedSubscriptions() }
         }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: AppContainer? = null
+
+        /**
+         * 进程内唯一的容器。
+         *
+         * <p>以前在 Composable 里 `remember { AppContainer(context) }`，Activity 每次重建
+         * （电视上换分辨率、切前后台、系统回收 UI）都会新建一个容器：代理服务再起一份、
+         * 旧的那份没人停 → 端口从 9978 顺延到 9979（真机日志实证），状态也要重拉一遍。
+         * 容器里只有 applicationContext 与进程级服务，本来就该是单例。</p>
+         */
+        fun get(context: Context): AppContainer =
+            instance ?: synchronized(this) {
+                instance ?: AppContainer(context.applicationContext).also { instance = it }
+            }
     }
 }
