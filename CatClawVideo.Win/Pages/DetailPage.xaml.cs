@@ -245,7 +245,7 @@ public sealed partial class DetailPage : Page
         EpisodeCountText.Text = _film.Episodes > 0
             ? $"共 {_film.Episodes} 集 · 当前第 {_episode} 集"
             : "单片";
-        DetailPlayText.Text = _film.Episodes > 0 ? $"小窗播放 · 第 {_episode} 集" : "小窗播放";
+        DetailPlayText.Text = _film.Episodes > 0 ? $"悬浮窗播放 · 第 {_episode} 集" : "悬浮窗播放";
         var hasLines = _film.PlayLines.Count > 0;
         DetailRetryButton.Visibility = _film.IsReal && !_detailLoading && !hasLines
             ? Visibility.Visible
@@ -753,7 +753,7 @@ public sealed partial class DetailPage : Page
         _episode = Math.Max(1, vm.EpisodeNumber);
         _film.CurrentEpisode = _episode;
         BuildEpisodes();
-        DetailPlayText.Text = _film.Episodes > 0 ? $"小窗播放 · 第 {_episode} 集" : "小窗播放";
+        DetailPlayText.Text = _film.Episodes > 0 ? $"悬浮窗播放 · 第 {_episode} 集" : "悬浮窗播放";
         Play_Click(sender, e);
     }
 

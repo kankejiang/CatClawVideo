@@ -29,6 +29,9 @@ public sealed class MpvHost : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyWindow(IntPtr hwnd);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(
         IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
@@ -189,6 +192,31 @@ public sealed class MpvHost : IDisposable
         {
             return;
         }
+        _visible = true;
+        ShowWindow(_hwnd, 5); // SW_SHOW
+        UpdateBounds();
+    }
+
+    /// <summary>
+    /// 把同一个 mpv 渲染 HWND 迁移到另一个顶层窗口（详情页内嵌小窗 ↔ 悬浮播放窗）。
+    /// 不重启播放器、不重新 load，只改变父子窗口和坐标基准；关闭悬浮窗后原路迁回即可。
+    /// </summary>
+    public void Reparent(IntPtr parentWindow, FrameworkElement area)
+    {
+        if (_hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+        if (_area is not null)
+        {
+            _area.LayoutUpdated -= Area_LayoutUpdated;
+            _area.SizeChanged -= Area_SizeChanged;
+        }
+        SetParent(_hwnd, parentWindow);
+        _area = area;
+        area.LayoutUpdated += Area_LayoutUpdated;
+        area.SizeChanged += Area_SizeChanged;
+        _last = default;
         _visible = true;
         ShowWindow(_hwnd, 5); // SW_SHOW
         UpdateBounds();

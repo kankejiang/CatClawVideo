@@ -34,8 +34,10 @@ public sealed partial class DetailPage
     private bool _previewTickBusy;
     private bool _previewSuppressSeek;
     private bool _previewHandedOff;
+    private bool _previewFloating;
     private bool _previewTabVisible = true;
     private int _previewGeneration;
+    private FloatingPlayerWindow? _floatingPlayerWindow;
     private DoubleClickHook? _previewDoubleClick;
     private DateTime _previewLastHistory = DateTime.MinValue;
     private double _previewPosition;
@@ -43,6 +45,12 @@ public sealed partial class DetailPage
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        if (_floatingPlayerWindow is not null)
+        {
+            _floatingPlayerWindow.CloseFloating();
+            _floatingPlayerWindow = null;
+            _previewFloating = false;
+        }
         _previewDoubleClick?.Dispose();
         _previewDoubleClick = null;
         _crossLeaving = true;
@@ -791,10 +799,89 @@ public sealed partial class DetailPage
         App.MainWindow?.OpenPlayer(request);
     }
 
+    private async void FloatingPlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_film.IsReal)
+        {
+            Play_Click(sender, e);
+            return;
+        }
+        if (_previewFloating)
+        {
+            _floatingPlayerWindow?.Activate();
+            return;
+        }
+        if (!_previewActive || !_previewCoreReady)
+        {
+            await StartPreviewAsync();
+        }
+        if (_previewActive && _previewCoreReady && _previewMpv is not null)
+        {
+            await OpenFloatingPlayerAsync();
+        }
+    }
+
+    private async Task OpenFloatingPlayerAsync()
+    {
+        if (_previewFloating || _previewMpv is null)
+        {
+            return;
+        }
+        var aspect = 16.0 / 9.0;
+        try
+        {
+            var state = await AppServices.Core.CallAsync<PlayerStateDto>("player.state");
+            if (state.Width > 0 && state.Height > 0)
+            {
+                aspect = (double)state.Width / state.Height;
+            }
+        }
+        catch
+        {
+        }
+        var mainHwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
+        try
+        {
+            _previewFloating = true;
+            _floatingPlayerWindow = new FloatingPlayerWindow(
+                _previewMpv,
+                mainHwnd,
+                aspect,
+                _film.Title,
+                ReturnPreviewFromFloating);
+            _floatingPlayerWindow.ShowFloating(mainHwnd);
+        }
+        catch (Exception ex)
+        {
+            _previewFloating = false;
+            _floatingPlayerWindow = null;
+            ShowPreviewError("悬浮窗播放失败：" + ex.Message);
+        }
+    }
+
+    private void ReturnPreviewFromFloating()
+    {
+        if (!_previewFloating)
+        {
+            return;
+        }
+        _previewFloating = false;
+        _floatingPlayerWindow = null;
+        try
+        {
+            var mainHwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
+            _previewMpv?.Reparent(mainHwnd, PreviewVideoHost);
+            _previewMpv?.SetVisible(_previewTabVisible);
+        }
+        catch
+        {
+        }
+    }
+
     /// <summary>小窗滚出视口时隐藏置顶 mpv HWND，避免它悬在页面其他内容上；音频继续。</summary>
     private void PageScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        if (_previewMpv is null || !_previewActive)
+        if (_previewMpv is null || !_previewActive || _previewFloating)
         {
             return;
         }

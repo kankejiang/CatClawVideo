@@ -9,13 +9,6 @@
                   HorizontalScrollBarVisibility="Disabled" ViewChanged="PageScroll_ViewChanged">
         <StackPanel Margin="38,0,38,56">
             <Grid x:Name="DetailHeaderRow" Margin="0,18,0,14">
-                <Button Style="{StaticResource TextButtonStyle}" Click="Back_Click" HorizontalAlignment="Left">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72B;" FontSize="16"
-                                  Foreground="{StaticResource MutedBrush}" />
-                        <TextBlock Text="返回" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
-                    </StackPanel>
-                </Button>
                 <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button x:Name="DetailRetryButton" Visibility="Collapsed" Style="{StaticResource GhostButtonStyle}"
                             Height="32" Padding="10,0" Click="DetailRetry_Click" AutomationProperties.Name="重试加载详情"
@@ -148,7 +141,7 @@
 
                     <StackPanel x:Name="PreviewActions" Orientation="Horizontal" Spacing="8">
                         <Button x:Name="DetailPlayButton" Style="{StaticResource PrimaryButtonStyle}" Height="42"
-                                Padding="14,0" Click="Play_Click">
+                                Padding="14,0" Click="FloatingPlay_Click">
                             <StackPanel Orientation="Horizontal" Spacing="7">
                                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;" FontSize="15"
                                           Foreground="{StaticResource DarkInkBrush}" />

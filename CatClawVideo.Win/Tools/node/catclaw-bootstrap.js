@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 // CatClaw 猫源运行时监督进程（Android 内置 libnode 与 Windows node.exe 共用）。
 //
@@ -52,6 +52,25 @@ function logLine(message) {
   }
 }
 
+// 内存摘要：V8 堆 / RSS / 外部内存。用于判断「是撞到 --max-old-space-size 上限 abort，
+// 还是 RSS（含 native）被系统 LMK，抑或与内存无关的 native 崩溃」。
+let requestCount = 0;
+function memoryBrief() {
+  try {
+    const m = process.memoryUsage();
+    const mb = (value) => Math.round((value || 0) / 1048576);
+    let heapLimit = 0;
+    try {
+      heapLimit = Math.round(require('v8').getHeapStatistics().heap_size_limit / 1048576);
+    } catch (_) {
+    }
+    return `rss=${mb(m.rss)}MB heap=${mb(m.heapUsed)}/${mb(m.heapTotal)}MB` +
+        (heapLimit ? `/${heapLimit}MB` : '') + ` ext=${mb(m.external)}MB`;
+  } catch (_) {
+    return 'mem=?';
+  }
+}
+
 function writeJsonAtomic(file, value) {
   const text = JSON.stringify(value);
   const tmp = `${file}.${process.pid}.tmp`;
@@ -87,7 +106,31 @@ function installServerFactory() {
   const servers = [];
   pendingServers = servers;
   globalThis.catServerFactory = function catServerFactory(handler) {
-    const server = http.createServer(handler);
+    // 包一层：把每个 /spider 请求的路径、耗时与内存打进 supervisor.log。
+    // 32 位电视上 Node 是**进程内嵌**的（libnode 走 JNI），V8 一旦 abort 整个 App 就没了，
+    // Java 侧拿不到任何栈；只有这行日志能说明「最后一个请求是什么、当时堆多大」。
+    const server = http.createServer((req, res) => {
+      const startedAt = Date.now();
+      requestCount += 1;
+      const seq = requestCount;
+      const reqPath = String((req && req.url) || '').slice(0, 120);
+      try {
+        res.once('finish', () => {
+          if (seq <= 500) {
+            const mem = seq % 20 === 0 ? ' ' + memoryBrief() : '';
+            logLine(`请求#${seq} ${reqPath} ${Date.now() - startedAt}ms${mem}`);
+          }
+        });
+        handler(req, res);
+      } catch (err) {
+        logLine(`请求处理器抛异常 ${reqPath}: ` + ((err && (err.stack || err.message)) || err));
+        try {
+          res.statusCode = 500;
+          res.end('error');
+        } catch (_) {
+        }
+      }
+    });
     servers.push(server);
     return server;
   };
@@ -121,6 +164,14 @@ process.on('uncaughtException', (err) => {
 });
 process.on('unhandledRejection', (reason) => {
   logLine('unhandledRejection: ' + (reason && (reason.stack || reason.message) || reason));
+});
+// 进程正常/被要求退出时留痕：如果日志里出现 exit 而宿主没收到 node.native.exit，
+// 说明是 native 层直接 abort/segv（V8 致命错误不会走这里）。
+process.on('exit', (code) => {
+  logLine('process.exit code=' + code + ' ' + memoryBrief());
+});
+process.on('warning', (warn) => {
+  logLine('warning: ' + (warn && (warn.stack || warn.message) || warn));
 });
 
 // 记录加载 bundle 之前的全局变量与 process 监听器基线，切换时把 bundle 加进来的东西删掉。
@@ -281,6 +332,7 @@ async function loadBundle(request) {
     throw new Error(`猫源入口不存在：${indexPath}`);
   }
   const roots = normalizeRoots(request.roots, indexPath);
+  logLine(`reload 开始 md5=${md5 || '-'} ${memoryBrief()} ${indexPath}`);
   await unloadCurrent();
   statusState = 'loading';
   lastError = '';
@@ -447,5 +499,10 @@ controlServer.listen(0, '127.0.0.1', () => {
   controlPort = controlServer.address().port;
   statusState = 'idle';
   logLine(`控制服务就绪 port=${controlPort} node=${process.version}`);
+  // 内存心跳：崩溃后回看这条曲线，就能区分「堆顶到上限」和「堆没涨但进程没了」。
+  // 用 nativeSetInterval 且不登记到 activeIntervals：切 bundle 时不能把心跳清掉。
+  nativeSetInterval(() => {
+    logLine('心跳 ' + memoryBrief());
+  }, 15000);
   writeStatus({ state: 'idle' });
 });
