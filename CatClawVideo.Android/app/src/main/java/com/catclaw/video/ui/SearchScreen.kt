@@ -742,7 +742,7 @@ private fun SiteFilterDropdown(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = selectedKey?.let(siteName) ?: "全部站点",
+                text = selectedKey?.let(siteName) ?: "筛选",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (selectedKey == null) CatClaw.colors.textSecondary else CatClaw.colors.brand,
                 maxLines = 1,

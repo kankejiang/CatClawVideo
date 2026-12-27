@@ -630,6 +630,33 @@
     });
   }
 
+  // 站点推送页里的「添加直播源订阅」：和配置页的直播源切换共用 /action?do=liveApi。
+  var liveSourceForm = $('liveSourceForm');
+  var liveSourceUrl = $('liveSourceUrl');
+  if (liveSourceUrl) {
+    liveSourceUrl.addEventListener('input', function () {
+      markInvalid(liveSourceUrl, false);
+    });
+  }
+  if (liveSourceForm) {
+    liveSourceForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (liveSourceForm.getAttribute('aria-busy') === 'true') return;
+      var url = requireHttpInput(liveSourceUrl, '请先填写直播源地址。');
+      if (!url) return;
+      setFormBusy(liveSourceForm, true);
+      postForm('/action', { do: 'liveApi', url: url }, 15000).then(function (response) {
+        if (!response.ok) throw new Error(text(response.text, '直播源保存失败。').slice(0, 180));
+        toast('直播源已添加，电视端立即切换。', 'success');
+        liveSourceUrl.value = '';
+      }, function (error) {
+        toast(text(error && error.message, '直播源保存失败。'), 'error');
+      }).then(function () {
+        setFormBusy(liveSourceForm, false);
+      });
+    });
+  }
+
   var liveForm = $('liveForm');
   var liveUrl = $('liveUrl');
   if (liveUrl) {

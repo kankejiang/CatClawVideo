@@ -470,41 +470,61 @@ fun FilterSheet(
                 }
             }
             Spacer(Modifier.height(Space.sm))
-            LazyColumn(
-                modifier = Modifier.weight(1f, fill = false),
-                contentPadding = PaddingValues(bottom = Space.md),
-                verticalArrangement = Arrangement.spacedBy(Space.lg),
-            ) {
-                items(groups, key = { it.key }) { group ->
-                    Column {
-                        Text(
-                            text = group.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CatClaw.colors.textSecondary,
-                        )
-                        Spacer(Modifier.height(Space.sm))
-                        androidx.compose.foundation.layout.FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                            verticalArrangement = Arrangement.spacedBy(Space.sm),
-                        ) {
-                            group.values.forEach { value ->
-                                val active = selected[group.key] == value.param
-                                CatClawChip(
-                                    text = value.display.ifBlank { "全部" },
-                                    selected = active,
-                                    onClick = {
-                                        if (active) selected.remove(group.key)
-                                        else selected[group.key] = value.param
-                                    },
-                                    modifier = if (
-                                        group === groups.firstOrNull() &&
-                                        value === group.values.firstOrNull()
-                                    ) {
-                                        Modifier.focusRequester(firstFocus)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
+            if (groups.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(vertical = Space.lg),
+                ) {
+                    Text(
+                        text = "当前站点/分类没有提供筛选参数",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = "筛选项由订阅和站点返回；可以在「切换站点」里换一个提供筛选的源。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    contentPadding = PaddingValues(bottom = Space.md),
+                    verticalArrangement = Arrangement.spacedBy(Space.lg),
+                ) {
+                    items(groups, key = { it.key }) { group ->
+                        Column {
+                            Text(
+                                text = group.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                                verticalArrangement = Arrangement.spacedBy(Space.sm),
+                            ) {
+                                group.values.forEach { value ->
+                                    val active = selected[group.key] == value.param
+                                    CatClawChip(
+                                        text = value.display.ifBlank { "全部" },
+                                        selected = active,
+                                        onClick = {
+                                            if (active) selected.remove(group.key)
+                                            else selected[group.key] = value.param
+                                        },
+                                        modifier = if (
+                                            group === groups.firstOrNull() &&
+                                            value === group.values.firstOrNull()
+                                        ) {
+                                            Modifier.focusRequester(firstFocus)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

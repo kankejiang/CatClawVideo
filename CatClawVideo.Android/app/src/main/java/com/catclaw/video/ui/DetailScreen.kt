@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -1739,9 +1740,11 @@ private fun DetailPlayer(
     var controlsVisible by remember { mutableStateOf(true) }
     /** 遥控器焦点在进度条上时，上下键要能离开 Slider，不能被它吞掉。 */
     var seekFocused by remember { mutableStateOf(false) }
+    var previewFocused by remember { mutableStateOf(false) }
     val giantPlayFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val fullscreenFocus = remember { FocusRequester() }
+    val previewFocus = remember { FocusRequester() }
     var controlsFocused by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(initialHandoff?.positionMs ?: 0L) }
     var durationMs by remember {
@@ -2002,7 +2005,23 @@ private fun DetailPlayer(
     }
 
     val miniShape = RoundedCornerShape(Radius.sm)
-    val rootModifier = if (mini) {
+    val previewInteraction = Modifier
+        .focusRequester(previewFocus)
+        .focusable()
+        .onFocusChanged { previewFocused = it.isFocused }
+        .onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown &&
+                (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+            ) {
+                openFullscreen()
+                true
+            } else {
+                false
+            }
+        }
+        .border(2.dp, if (previewFocused) colors.brand else Color.Transparent, miniShape)
+
+    val rootModifier = (if (mini) {
         modifier
             .offset {
                 IntOffset(dragOffset.value.x.roundToInt(), dragOffset.value.y.roundToInt())
@@ -2020,6 +2039,13 @@ private fun DetailPlayer(
                 // 实测高度回填给父层的等高占位项（竖屏视频比 16:9 更高）；小窗尺寸不参与占位
                 if (size.height > 0) onFrameHeightChanged(with(density) { size.height.toDp() })
             }
+    }).then(previewInteraction)
+
+    // 播放器一就绪就把遥控焦点放到画面上：确认键直接全屏，不必先猜焦点在哪。
+    LaunchedEffect(player != null) {
+        if (player != null) {
+            runCatching { previewFocus.requestFocus() }
+        }
     }
 
     Box(modifier = rootModifier) {

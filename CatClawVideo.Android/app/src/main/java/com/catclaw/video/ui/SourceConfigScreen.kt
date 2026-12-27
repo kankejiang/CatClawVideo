@@ -46,12 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
 import com.catclaw.video.data.model.VodSite
+import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.subscription.LocalCatBundleStore
 import com.catclaw.video.data.subscription.LocalImportKind
 import com.catclaw.video.data.subscription.LocalSubscriptionStore
@@ -101,9 +103,9 @@ fun SourceConfigScreen(
 ) {
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val sites by container.sites.collectAsStateWithLifecycle()
     val currentSite by container.currentSite.collectAsStateWithLifecycle()
-    val loading by container.loading.collectAsStateWithLifecycle()
     val error by container.error.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
@@ -128,6 +130,13 @@ fun SourceConfigScreen(
     var importingLocal by remember { mutableStateOf(false) }
     /** 本地导入失败的说明（文件不对 / 读不出来），与加载失败的 [error] 分开显示。 */
     var importError by remember { mutableStateOf<String?>(null) }
+    var sourceKindTab by remember { mutableStateOf(SourceKindTab.Vod) }
+    var liveUrls by remember { mutableStateOf(Prefs.liveUrls(context)) }
+    var liveInput by remember { mutableStateOf("") }
+    var liveError by remember { mutableStateOf<String?>(null) }
+    var activeLiveUrl by remember { mutableStateOf(Prefs.liveActiveUrl(context)) }
+    /** 用户手动改过输入框后，启动恢复的 activeSubscriptionUrl 不能再覆盖。 */
+    var inputDirty by remember { mutableStateOf(false) }
 
     val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
     val activeSubscriptionUrl by container.activeSubscriptionUrl.collectAsStateWithLifecycle()
@@ -196,12 +205,15 @@ fun SourceConfigScreen(
     // 只跟随订阅地址本身（不跟随 loading），避免用户在本地切换站点时冲掉正在输入的链接。
     LaunchedEffect(activeSubscriptionUrl) {
         val active = activeSubscriptionUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (loading) container.loading.first { !it }
         if (autoFilledNameUrl != null && autoFilledNameUrl != active) {
             nameInput = ""
             autoFilledNameUrl = null
         }
-        input = active
+        // 启动自动恢复可能持续很久；用户已经在输入新订阅时不要抢回输入框。
+        if (!inputDirty || input.isBlank()) {
+            input = active
+            inputDirty = false
+        }
     }
 
     // 自研文件选择器：第三方电视固件自带的 SAF 文件选择器会闪退，这里直接走 File API。
@@ -244,6 +256,25 @@ fun SourceConfigScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
+                    item(key = "source-kind-tabs") {
+                        Row(
+                            modifier = Modifier.padding(top = Space.sm),
+                            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                        ) {
+                            CatClawChip(
+                                text = "点播源",
+                                selected = sourceKindTab == SourceKindTab.Vod,
+                                onClick = { sourceKindTab = SourceKindTab.Vod },
+                            )
+                            CatClawChip(
+                                text = "直播源 ${liveUrls.size}",
+                                selected = sourceKindTab == SourceKindTab.Live,
+                                onClick = { sourceKindTab = SourceKindTab.Live },
+                            )
+                        }
+                    }
+
+                    if (sourceKindTab == SourceKindTab.Vod) {
                     item(key = "form") {
                         Panel(modifier = Modifier.padding(top = Space.sm)) {
                             Text(
@@ -266,7 +297,6 @@ fun SourceConfigScreen(
                                 },
                                 placeholder = "订阅名称（可选）",
                                 leadingIcon = Icons.Default.Edit,
-                                enabled = !loading,
                                 helperText = "留空时按订阅地址自动命名",
                             )
                             Spacer(Modifier.height(Space.sm))
@@ -278,10 +308,10 @@ fun SourceConfigScreen(
                                         autoFilledNameUrl = null
                                     }
                                     input = it
+                                    inputDirty = true
                                 },
                                 placeholder = "https://example.com/tvbox.json",
                                 leadingIcon = Icons.Default.Settings,
-                                enabled = !loading,
                                 helperText = "已保存的订阅会在启动时自动恢复",
                             )
                             Spacer(Modifier.height(Space.md))
@@ -300,7 +330,6 @@ fun SourceConfigScreen(
                                             }
                                         }
                                     },
-                                    loading = loading,
                                     enabled = input.isNotBlank(),
                                 )
                                 if (input.isNotEmpty()) {
@@ -319,7 +348,7 @@ fun SourceConfigScreen(
                                 subtitle = "选择 TVBox / 影视仓配置，或含 index.js 的猫源 zip 包",
                                 trailingDescription = "从本地文件导入",
                                 onClick = {
-                                    if (!importingLocal && !loading) {
+                                    if (!importingLocal) {
                                         importError = null
                                         showLocalFilePicker = true
                                     }
@@ -433,6 +462,96 @@ fun SourceConfigScreen(
                             description = "在上面的输入框粘贴订阅地址，或从本地导入 TVBox 配置 / 猫源 zip",
                                 compact = true,
                             )
+                        }
+                    }
+                    } else {
+                        item(key = "live-form") {
+                            Panel(modifier = Modifier.padding(top = Space.sm)) {
+                                Text(
+                                    text = "添加直播源",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = CatClaw.colors.textPrimary,
+                                )
+                                Spacer(Modifier.height(Space.xs))
+                                Text(
+                                    text = "支持 M3U / M3U8 和 TVBox 直播源地址；添加后会立即切换到这个源。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CatClaw.colors.textTertiary,
+                                )
+                                Spacer(Modifier.height(Space.md))
+                                CatClawTextField(
+                                    value = liveInput,
+                                    onValueChange = {
+                                        liveInput = it
+                                        liveError = null
+                                    },
+                                    placeholder = "https://example.com/live.m3u",
+                                    leadingIcon = Icons.Default.Settings,
+                                    isError = liveError != null,
+                                    errorText = liveError,
+                                )
+                                Spacer(Modifier.height(Space.sm))
+                                PrimaryButton(
+                                    text = "添加并切换",
+                                    onClick = {
+                                        val raw = liveInput.trim()
+                                        if (!raw.startsWith("http://") && !raw.startsWith("https://")) {
+                                            liveError = "请输入 http(s) 开头的直播源地址"
+                                        } else {
+                                            Prefs.addLiveUrl(context, raw)
+                                            Prefs.setLiveActiveUrl(context, raw)
+                                            Prefs.setLiveMergeAll(context, false)
+                                            liveUrls = Prefs.liveUrls(context)
+                                            activeLiveUrl = raw
+                                            liveInput = ""
+                                            liveError = null
+                                            snackbar.show("已添加直播源：${Uri.parse(raw).host ?: raw}")
+                                        }
+                                    },
+                                    enabled = liveInput.isNotBlank(),
+                                )
+                            }
+                        }
+
+                        if (liveUrls.isEmpty()) {
+                            item(key = "live-empty") {
+                                EmptyState(
+                                    icon = Icons.Default.Settings,
+                                    title = "还没有直播源",
+                                    description = "在上面粘贴 M3U / M3U8 地址，或从订阅里自带直播源同步。",
+                                    compact = true,
+                                )
+                            }
+                        } else {
+                            item(key = "live-header") {
+                                SectionHeader(
+                                    title = "已保存的直播源",
+                                    subtitle = "共 ${liveUrls.size} 条，点「使用」切换",
+                                    modifier = Modifier.padding(top = Space.md),
+                                )
+                            }
+                            items(liveUrls, key = { it }) { url ->
+                                LiveSourceConfigRow(
+                                    url = url,
+                                    active = url == activeLiveUrl,
+                                    onUse = {
+                                        Prefs.setLiveActiveUrl(context, url)
+                                        Prefs.setLiveMergeAll(context, false)
+                                        activeLiveUrl = url
+                                        snackbar.show("已切换直播源：${Uri.parse(url).host ?: url}")
+                                    },
+                                    onDelete = {
+                                        Prefs.removeLiveUrl(context, url)
+                                        val remaining = Prefs.liveUrls(context)
+                                        liveUrls = remaining
+                                        if (activeLiveUrl == url) {
+                                            activeLiveUrl = remaining.firstOrNull()
+                                            Prefs.setLiveActiveUrl(context, activeLiveUrl)
+                                        }
+                                        snackbar.show("已移除直播源")
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -610,6 +729,65 @@ private fun SourceActionBanner(
             tint = colors.textTertiary,
             modifier = Modifier.size(18.dp),
         )
+    }
+}
+
+private enum class SourceKindTab { Vod, Live }
+
+@Composable
+private fun LiveSourceConfigRow(
+    url: String,
+    active: Boolean,
+    onUse: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = CatClaw.colors
+    val host = Uri.parse(url).host ?: url
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CatClawShape.card)
+            .background(if (active) colors.brandSoft else colors.surfaceElevated)
+            .border(
+                1.dp,
+                if (active) colors.brand.copy(alpha = 0.55f) else colors.hairline,
+                CatClawShape.card,
+            )
+            .padding(horizontal = Space.md, vertical = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = host,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = url,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (active) {
+            Text(
+                text = "使用中",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.brand,
+            )
+        } else {
+            GhostButton(text = "使用", onClick = onUse)
+        }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Default.DeleteOutline,
+                contentDescription = "移除直播源",
+                tint = colors.textTertiary,
+            )
+        }
     }
 }
 

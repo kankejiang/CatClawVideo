@@ -65,6 +65,9 @@ object NodeCatRuntime {
     private data class Session(val md5: String, val port: Int)
     private data class Runtime(val controlPort: Int)
 
+    /** Node 进程还活着，但接口返回了 HTTP 非 2xx；不能当成 runtime 断开。 */
+    private class NodeHttpException(message: String) : IOException(message)
+
     @Volatile private var runtime: Runtime? = null
     @Volatile private var session: Session? = null
     @Volatile private var active: Active? = null
@@ -121,8 +124,10 @@ object NodeCatRuntime {
                 "cat.invoke.fail",
                 "$endpoint ${System.currentTimeMillis() - startedAt}ms ${t.javaClass.simpleName}: ${t.message}",
             )
-            // 连接被拒 / 端口没了 → :node 进程已死，清状态让下一次加载重开进程
-            if (t is IOException) {
+            // 只有连接层失败（拒绝连接/超时等）才代表 :node 进程可能已经没了。
+            // HTTP 404/500 是站点接口业务错误，Node 进程仍活着，清 session 会让
+            // 后续所有猫源调用都误报「猫源运行时尚未启动」。
+            if (t is IOException && t !is NodeHttpException) {
                 runtime = null
                 session = null
                 launchAttempted = false
@@ -468,7 +473,9 @@ object NodeCatRuntime {
         try {
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} $body".take(500))
+                if (!resp.isSuccessful) {
+                    throw NodeHttpException("HTTP ${resp.code} $body".take(500))
+                }
                 return body
             }
         } catch (e: java.net.SocketTimeoutException) {

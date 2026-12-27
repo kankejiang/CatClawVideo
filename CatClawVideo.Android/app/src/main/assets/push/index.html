@@ -112,6 +112,24 @@
         <li><span>2</span>扫码后粘贴订阅地址</li>
         <li><span>3</span>多仓订阅再选择一条线路</li>
       </ol>
+
+      <section class="panel-card" aria-labelledby="liveSourceTitle">
+        <h3 class="card-title" id="liveSourceTitle">添加直播源订阅</h3>
+        <p class="card-desc">M3U / M3U8 或 TVBox 直播源地址；添加后会保存到电视并立即切换。</p>
+        <form id="liveSourceForm" novalidate>
+          <label class="visually-hidden" for="liveSourceUrl">直播源地址</label>
+          <div class="search-row">
+            <input class="text-input url-input" id="liveSourceUrl" type="url" inputmode="url"
+                   enterkeyhint="go" autocapitalize="off" autocomplete="off" spellcheck="false"
+                   placeholder="https://example.com/live.m3u">
+            <button class="btn btn-primary search-submit" type="submit">
+              <span class="btn-label">添加直播源</span>
+              <span class="btn-loading"><span class="spinner" aria-hidden="true"></span>正在保存…</span>
+            </button>
+          </div>
+        </form>
+        <p class="field-hint">支持 M3U / M3U8 与 TVBox 直播 txt；地址只发送到这台电视。</p>
+      </section>
     </section>
 
     <!-- 遥控推片 -->

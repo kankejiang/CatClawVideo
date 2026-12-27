@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -440,17 +441,16 @@ fun HomeScreen(
 
     CatClawScreen(
         topBar = {
-            if (!landscape) {
-                HomeTopBar(
-                    siteName = currentSite?.name,
-                    siteCount = sites.count { it.playable },
-                    filterAvailable = filterGroups.isNotEmpty(),
-                    activeFilterCount = currentFilters.size,
-                    onFilter = { showFilterSheet = true },
-                    onSwitchSite = { showSitePicker = true },
-                    onSearch = onOpenSearch,
-                )
-            }
+            // 横屏也保留右上角入口：切站/筛选不能只存在于竖屏顶栏。
+            HomeTopBar(
+                siteName = currentSite?.name,
+                siteCount = sites.count { it.playable },
+                filterAvailable = filterGroups.isNotEmpty(),
+                activeFilterCount = currentFilters.size,
+                onFilter = { showFilterSheet = true },
+                onSwitchSite = { showSitePicker = true },
+                onSearch = onOpenSearch,
+            )
         },
         bottomBar = bottomBar,
         background = {
@@ -517,6 +517,7 @@ fun HomeScreen(
                             onOpenItem = { openItem(it) },
                             onOpenHistory = onOpenHistory,
                             onOpenSearch = onOpenSearch,
+                            onFilter = { showFilterSheet = true },
                             onSwitchSite = { showSitePicker = true },
                             onOpenSources = onOpenSources,
                             onRetry = {
@@ -560,9 +561,9 @@ fun HomeScreen(
             )
         }
 
-        if (showFilterSheet && selectedCategory != null && filterGroups.isNotEmpty()) {
+        if (showFilterSheet) {
             FilterSheet(
-                categoryName = selectedCategory.name,
+                categoryName = selectedCategory?.name ?: currentSite?.name ?: "当前站点",
                 groups = filterGroups,
                 initial = currentFilters,
                 onApply = { applied ->
@@ -630,45 +631,36 @@ private fun HomeTopBar(
                 maxLines = 1,
             )
             Text(
-                text = if (siteCount > 0) "$siteCount 个站点可用" else "尚未添加片源",
+                text = if (siteCount > 0) {
+                    (siteName?.takeIf { it.isNotBlank() }?.let { "$it · " } ?: "") + "$siteCount 个站点可用"
+                } else {
+                    "尚未添加片源"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textTertiary,
                 maxLines = 1,
             )
         }
         CatClawChip(
-            text = siteName ?: "选择片源",
+            text = "切换站点",
             selected = false,
             onClick = onSwitchSite,
             leadingIcon = Icons.Default.SwapHoriz,
-            modifier = Modifier.widthIn(max = 104.dp),
+            modifier = Modifier.widthIn(max = 116.dp),
         )
-        if (filterAvailable) {
-            Box(contentAlignment = Alignment.TopEnd) {
-                IconButton(onClick = onFilter) {
-                    Icon(
-                        Icons.Default.FilterList,
-                        contentDescription = "筛选",
-                        tint = if (activeFilterCount > 0) colors.brand else colors.textSecondary,
-                    )
-                }
-                if (activeFilterCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 6.dp, end = 6.dp)
-                            .size(15.dp)
-                            .clip(RoundedCornerShape(Space.sm))
-                            .background(colors.brand),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "$activeFilterCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onBrand,
-                        )
-                    }
-                }
-            }
+        TextButton(onClick = onFilter) {
+            Icon(
+                Icons.Default.FilterList,
+                contentDescription = null,
+                tint = if (activeFilterCount > 0) colors.brand else colors.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (activeFilterCount > 0) "筛选 $activeFilterCount" else "筛选",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeFilterCount > 0) colors.brand else colors.textSecondary,
+            )
         }
         IconButton(onClick = onSearch) {
             Icon(Icons.Default.Search, contentDescription = "搜索", tint = colors.textSecondary)
@@ -775,6 +767,7 @@ private fun HomeGrid(
     onOpenItem: (VodItem) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSearch: () -> Unit,
+    onFilter: () -> Unit,
     onSwitchSite: () -> Unit,
     onOpenSources: () -> Unit,
     onRetry: () -> Unit,
@@ -800,7 +793,7 @@ private fun HomeGrid(
                     SectionHeader(
                         title = if (homeRec == 2) "观看历史" else "继续观看",
                         kicker = if (homeRec == 2) "HISTORY" else "CONTINUE",
-                        actionText = "全部",
+                        actionText = "历史",
                         onAction = onOpenHistory,
                     )
                     Spacer(Modifier.height(Space.sm))
@@ -862,8 +855,8 @@ private fun HomeGrid(
                 title = "片库",
                 kicker = "LIBRARY",
                 modifier = Modifier.padding(top = Space.sm),
-                actionText = "搜索",
-                onAction = onOpenSearch,
+                actionText = "筛选",
+                onAction = onFilter,
             )
         }
 

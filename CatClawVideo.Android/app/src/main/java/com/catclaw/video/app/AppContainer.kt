@@ -625,6 +625,9 @@ class AppContainer(context: Context) {
     /** 首页/搜索列表里回查条目（详情页路由只带 key+id）。 */
     private val itemIndex = mutableMapOf<String, VodItem>()
 
+    /** 每次加载订阅递增；旧的启动恢复结果不能覆盖用户刚发起的新订阅。 */
+    private val subscriptionLoadEpoch = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun restoreLastSubscription() {
         // 上次加载订阅中途进程被杀：先跳过自动恢复，保证能进设置删除问题源。
         // 只跳过一次并清掉守卫；修好/删掉源后下次启动会正常恢复。
@@ -655,7 +658,12 @@ class AppContainer(context: Context) {
         _loading.value = true
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { loadSubscription(latest.url) }
-                .onFailure { _error.value = "恢复上次订阅失败：${it.message}" }
+                .onFailure {
+                    // 用户启动了新订阅时旧恢复会以取消结束，不要覆盖新请求的状态。
+                    if (it !is CancellationException) {
+                        _error.value = "恢复上次订阅失败：${it.message}"
+                    }
+                }
         }
     }
 
@@ -726,6 +734,7 @@ class AppContainer(context: Context) {
         displayName: String? = null,
     ): Result<List<VodSite>> =
         withContext(Dispatchers.IO) {
+            val epoch = subscriptionLoadEpoch.incrementAndGet()
             // 换订阅：首页旧分类/列表全部作废，避免新订阅首屏还挂着上一个订阅的内容
             resetHomeState()
             _loading.value = true
@@ -738,6 +747,10 @@ class AppContainer(context: Context) {
                 val ref = SubscriptionRef.parse(rawUrl)
                 val index = if (lineIndex >= 0) lineIndex else ref.lineIndex
                 val result = loadSubscriptionInternal(ref.url, index, depth = 0)
+                if (epoch != subscriptionLoadEpoch.get()) {
+                    // 用户已经点了另一条订阅（或扫码推送了新的源），本次启动恢复作废。
+                    return@withContext Result.failure(CancellationException("订阅加载已被新的请求取代"))
+                }
                 BootTrace.mark("subscription.load.result", "success=${result.isSuccess} sites=${result.getOrNull()?.size ?: -1}")
                 result.fold(
                     onSuccess = { sites ->
@@ -780,7 +793,9 @@ class AppContainer(context: Context) {
                 }
                 result
             } finally {
-                _loading.value = false
+                if (epoch == subscriptionLoadEpoch.get()) {
+                    _loading.value = false
+                }
             }
         }
 
