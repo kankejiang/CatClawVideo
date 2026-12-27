@@ -300,8 +300,18 @@
                     <TextBlock Text="可不填；不填时接入后会按订阅地址自动填写。" FontSize="10.5"
                                Foreground="{StaticResource FaintBrush}" Margin="0,5,0,0" />
                     <TextBlock Text="地址" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="120" Margin="0,14,0,7" />
-                    <TextBox x:Name="SourceAddressBox" Style="{StaticResource FormTextBoxStyle}"
-                             PlaceholderText="https://… 或本地 JSON 路径" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SourceAddressBox" Grid.Column="0"
+                                 Style="{StaticResource FormTextBoxStyle}"
+                                 PlaceholderText="https://… 或本地文件路径（.json/.txt/.py/.zip）" />
+                        <Button Grid.Column="1" Style="{StaticResource GhostButtonStyle}" Height="40"
+                                Padding="14,0" Content="浏览…" Click="BrowseSource_Click"
+                                ToolTipService.ToolTip="选择本地订阅、Python 源或 ZIP" />
+                    </Grid>
                     <TextBlock Text="类型" Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="120" Margin="0,14,0,7" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="TypeAuto" Style="{StaticResource ChipButtonStyle}" Height="34" CornerRadius="8"
@@ -318,7 +328,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7BA;" FontSize="14"
                                       Foreground="{StaticResource MutedBrush}" VerticalAlignment="Top" />
-                            <TextBlock Text="支持 CatClaw v1、MacCMS JSON 与 TVBox 明文订阅。加密订阅、spider 源暂不解析。"
+                            <TextBlock Text="支持 JSON/TXT 订阅、ZIP、以及本地 .py Python 源；.m3u/.m3u8 请到直播页导入。"
                                        FontSize="11.5" Foreground="{StaticResource FaintBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>

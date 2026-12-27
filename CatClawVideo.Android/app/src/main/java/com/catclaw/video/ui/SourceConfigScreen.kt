@@ -226,7 +226,11 @@ fun SourceConfigScreen(
             importingLocal = false
             imported.fold(
                 onSuccess = { file ->
-                    val label = if (file.kind == LocalImportKind.CatBundle) "已读取本地猫源" else "已读取本地订阅"
+                    val label = when (file.kind) {
+                        LocalImportKind.CatBundle -> "已读取本地猫源"
+                        LocalImportKind.PythonSource -> "已读取 Python 源"
+                        else -> "已读取本地订阅"
+                    }
                     snackbar.show("$label：${file.displayName}")
                     nameInput = file.displayName
                     autoFilledNameUrl = null
@@ -284,7 +288,7 @@ fun SourceConfigScreen(
                             )
                             Spacer(Modifier.height(Space.xs))
                             Text(
-                                text = "支持 TVBox / 影视仓订阅、单仓 json、MacCMS 接口，也可以从本地导入 TVBox 配置或猫源 zip 包。",
+                                text = "支持 TVBox / 影视仓订阅、单仓 json、MacCMS 接口；本地可导入 JSON/TXT、猫源 ZIP、独立 Python .py 源。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CatClaw.colors.textTertiary,
                             )
@@ -344,8 +348,8 @@ fun SourceConfigScreen(
                             Spacer(Modifier.height(Space.md))
                             SourceActionBanner(
                                 icon = Icons.Default.FolderOpen,
-                                title = if (importingLocal) "正在识别本地文件…" else "从本地导入订阅 / 猫源",
-                                subtitle = "选择 TVBox / 影视仓配置，或含 index.js 的猫源 zip 包",
+                                title = if (importingLocal) "正在识别本地文件…" else "从本地导入订阅 / 猫源 / Python 源",
+                                subtitle = "支持 JSON/TXT、含 index.js 的猫源 ZIP，以及独立 .py Python 爬虫",
                                 trailingDescription = "从本地文件导入",
                                 onClick = {
                                     if (!importingLocal) {

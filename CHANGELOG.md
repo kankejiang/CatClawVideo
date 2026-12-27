@@ -1,26 +1,39 @@
 # 更新日志
 
-## 0.6.3 后续修复（未发版）
+## 0.6.4 — 2026-12-27
 
-> 依据 22:34 的诊断包：**V8 堆只用了 30MB / 上限 392~451MB，根本不是内存不够**，
-> 进程却仍在 bundle 就绪后 4~17 秒被杀 → 判定为 libnode 在 32 位上的 **native 崩溃**。
-> 因此不再调内存参数，改为**把 Node 放进独立进程**：最坏只是猫源不可用，App 不受牵连。
+> **双端功能更新**：Windows 增加独立悬浮播放窗与本地 Python / 多格式源导入；
+> Android 完成源配置点播/直播分类、扫码 Web UI 添加直播源、筛选与遥控小窗全屏，
+> 并支持本地 `.py` 脚本直接导入。猫源 Node 运行时已在独立 `:node` 进程中运行。
+
+### Windows
+- **悬浮播放窗**：详情页「小窗播放」改为把当前 mpv 会话迁移到独立悬浮窗，支持拖动、
+  边缘缩放、视频比例锁定；鼠标移入顶部展开拖动/最小化/最大化/关闭标题栏，关闭后
+  视频原样回到详情页。
+- **初始尺寸修复**：悬浮窗不再使用固定像素或继承最大化状态，按显示器工作区约
+  四分之一初始化，并在激活后二次校正窗口状态。
+- **本地源导入**：添加片源支持本地路径和文件选择器，支持 JSON/TXT、ZIP、独立
+  `.py` Python 源；`.py` 会自动包装为单站 TVBox 配置，Python 侧车直接读取本地脚本。
+- **共享 Node supervisor**：同步 Android 的请求耗时/内存心跳/异常日志，便于定位猫源问题。
 
 ### Android
+- **本地 Python 源**：本地导入独立 `.py` 时自动复制脚本并包装成单站 TVBox 配置
+  （`file://` API）；保留 JSON/TXT/ZIP 与猫源 bundle 导入。
 - **猫源 Node 运行时移入独立进程 `:node`**（`NodeHostService` + `android:process=":node"`）：
-  libnode 是进程内嵌的（`node::Start` 走 JNI），native abort/segv 会连带整个 App；
-  隔离后崩溃只结束 `:node`。
-- **存活探活与自动重启**：主进程改用控制端口 `/state`（1.2s 超时）判断运行时是否还在；
-  探到已死时清状态并**立即重开**一个 `:node` 进程，用户不需要手点第二次。
-  `node::Start` 一个进程只能调一次，所以 Node 退出后宿主进程自杀，让新进程干净接管。
-- **`CatClawApp` 在 `:node` 进程跳过主进程初始化**（QuickJS / 诊断 / Coil / TVBox 宿主），
-  避免覆盖主进程的 `boot.log` / `crash.log`。
-- **新增埋点**：`[node.runtime.dead]`（探活失败）、`[node.native.start.begin] process=:node`、
-  `[node.ready] ... pid=N`。
-- **验证**（Android 14 模拟器 arm64）：装好后加载猫源 → `ps` 出现
-  `com.catclaw.video.kt:node`；`kill -9` 该进程后**主进程仍在**，下一次加载记录
-  `[node.runtime.dead]` 并自动拉起新进程（`[node.ready] pid=4865`）；
-  单元测试 151/151 通过。版本号保持 0.6.3（未发版）。
+  libnode native abort/segv 不再带走主进程；控制端口 `/state` 探活失败后自动重开进程。
+- **源配置与推送**：源配置新增点播源/直播源分类；扫码 Web UI 增加「添加直播源订阅」；
+  启动加载期间不再锁住新订阅输入，旧恢复结果不会覆盖新请求。
+- **播放与筛选**：横屏首页增加筛选/切换站点入口；片库筛选支持空筛选提示；
+  详情小窗获得遥控焦点，确认键直接全屏；修复筛选弹层点击无反应。
+
+### 验证
+- Windows WinUI `0.6.4` 安装包构建成功；`CatClawVideo.exe` 文件版本 `0.6.4.0`。
+- Android arm32/arm64 双包构建成功；`versionCode 21 / versionName 0.6.4`；
+  `testArm64DebugUnitTest` **151 / 151**；`apksigner` 证书与上版一致。
+- Windows Python 侧车实际加载 `椰子4K.py` 并成功调用 `homeContent` 返回分类与影片。
+- ⚠️ Windows 本地导入在当前 Debug 测试进程的 DSH 文件沙箱中写入 `imports.json` 被拒绝，
+  已确认解析和 Python 加载链路正常；正常启动环境待复测。
+- ⚠️ Android 32 位真机本地 Python 源 / 遥控全屏待电视端复测。
 
 ## 0.6.3 — 2026-12-26
 

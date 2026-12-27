@@ -10,8 +10,8 @@ data class LocalImportedSubscription(
     val kind: LocalImportKind = LocalImportKind.Subscription,
 )
 
-/** 本地导入的类型：普通订阅配置，或本地猫源 bundle（zip）。 */
-enum class LocalImportKind { Subscription, CatBundle }
+/** 本地导入的类型：普通订阅配置、本地猫源 bundle（zip），或独立 Python 爬虫。 */
+enum class LocalImportKind { Subscription, CatBundle, PythonSource }
 
 /**
  * 本地导入的订阅文件。

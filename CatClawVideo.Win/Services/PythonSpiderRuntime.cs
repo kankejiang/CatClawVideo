@@ -234,6 +234,15 @@ public sealed class PythonSpiderRuntime : IDisposable
             throw new InvalidOperationException("Python 站点没有脚本地址");
         }
         raw = raw.Split(';')[0].Trim();
+        if (raw.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            var local = new Uri(raw).LocalPath;
+            if (!File.Exists(local))
+            {
+                throw new FileNotFoundException("Python 脚本文件不存在", local);
+            }
+            return Path.GetFullPath(local);
+        }
         if (File.Exists(raw))
         {
             return Path.GetFullPath(raw);

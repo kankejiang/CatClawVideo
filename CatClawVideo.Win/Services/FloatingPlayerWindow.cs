@@ -168,19 +168,31 @@ public sealed class FloatingPlayerWindow : Window
     public void ShowFloating(IntPtr ownerWindow)
     {
         var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = 640;
+        // 初始占屏幕工作区的四分之一：先取半宽，再按视频比例算高；
+        // 超高视频（竖屏/4:3）再受半高约束，避免一打开就接近全屏。
+        var width = Math.Max(320, work.Width / 2);
         var height = (int)Math.Round(width / _aspect);
-        if (height > 720)
+        var maxHeight = Math.Max(180, work.Height / 2);
+        if (height > maxHeight)
         {
-            height = 720;
-            width = (int)Math.Round(height * _aspect);
+            height = maxHeight;
+            width = Math.Max(320, (int)Math.Round(height * _aspect));
         }
-        width = Math.Max(320, width);
-        height = Math.Max(180, height);
         var x = work.X + Math.Max(16, work.Width - width - 32);
         var y = work.Y + Math.Max(16, work.Height - height - 32);
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
         Activate();
+        // 激活时 WinUI 可能把新窗口恢复成默认/最大化尺寸，先还原再放在右下角。
+        try { _presenter?.Restore(); } catch { }
+        var target = new RectInt32(x, y, width, height);
+        AppWindow.MoveAndResize(target);
+        // 再补一次，避免个别机器在 Activate 的布局回调里覆盖初始尺寸。
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!_closed && _presenter?.State != OverlappedPresenterState.Maximized)
+            {
+                AppWindow.MoveAndResize(target);
+            }
+        });
         _host.Reparent(_hwnd, _videoHost);
         _host.SetVisible(true);
         _hoverTimer.Start();

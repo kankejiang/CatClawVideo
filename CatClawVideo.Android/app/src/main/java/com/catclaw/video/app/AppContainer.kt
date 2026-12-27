@@ -33,6 +33,7 @@ import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.google.gson.JsonObject
+import com.google.gson.JsonArray
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -914,9 +915,8 @@ class AppContainer(context: Context) {
                     return@withContext Result.failure(IllegalStateException("所选文件是空的"))
                 }
 
-                val displayName = LocalSubscriptionStore.displayName(
-                    displayNameOverride ?: queryFileDisplayName(uri),
-                )
+                val originalName = displayNameOverride ?: queryFileDisplayName(uri)
+                val displayName = LocalSubscriptionStore.displayName(originalName)
                 // zip 智能识别：猫源 bundle（index.js）落私有目录；TVBox/影视仓配置 zip 抽内层配置
                 if (LocalZipReader.isZip(bytes)) {
                     val zipResult = LocalZipImporter.import(
@@ -958,6 +958,28 @@ class AppContainer(context: Context) {
                             IllegalStateException("压缩包里没有找到猫源 index.js 或 TVBox 订阅配置")
                         )
                     }
+                }
+
+                // 独立 Python 爬虫（TVBox hipy / .py）不是订阅配置；包装成单站 TVBox 配置
+                // 后再走同一套导入和 PythonLoader。api 用 file:// 让 PythonPlugin 直接读本地脚本。
+                if (originalName?.endsWith(".py", ignoreCase = true) == true ||
+                    looksLikePythonSource(bytes)
+                ) {
+                    val script = saveLocalPythonScript(bytes, displayName)
+                    val config = buildPythonSourceConfig(script, displayName)
+                    val saved = saveLocalSubscription(config.toByteArray(Charsets.UTF_8), displayName)
+                    return@withContext saved.fold(
+                        onSuccess = { file ->
+                            Result.success(
+                                LocalImportedSubscription(
+                                    url = LocalSubscriptionStore.toUrl(file),
+                                    displayName = displayName,
+                                    kind = LocalImportKind.PythonSource,
+                                ),
+                            )
+                        },
+                        onFailure = { Result.failure(it) },
+                    )
                 }
 
                 saveLocalSubscription(bytes, displayName).fold(
@@ -1013,6 +1035,41 @@ class AppContainer(context: Context) {
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(IllegalStateException("保存本地订阅失败：${it.message}")) },
             )
+    }
+
+    private fun saveLocalPythonScript(bytes: ByteArray, displayName: String): java.io.File {
+        val dir = java.io.File(appContext.filesDir, "local-python").apply { mkdirs() }
+        val hash = LocalSubscriptionStore.sha256Hex(bytes).take(16)
+        val file = java.io.File(dir, "python-$hash.py")
+        if (!file.isFile || file.length() != bytes.size.toLong()) {
+            file.writeBytes(bytes)
+        }
+        return file
+    }
+
+    private fun buildPythonSourceConfig(script: java.io.File, displayName: String): String {
+        val key = "local_py_" + LocalSubscriptionStore.sha256Hex(script.absolutePath.toByteArray())
+            .take(10)
+        val site = JsonObject().apply {
+            addProperty("key", key)
+            addProperty("name", displayName)
+            addProperty("type", 3)
+            addProperty("api", LocalSubscriptionStore.toUrl(script))
+            addProperty("searchable", 1)
+            addProperty("quickSearch", 1)
+        }
+        val sites = JsonArray().apply { add(site) }
+        return JsonObject().apply { add("sites", sites) }.toString()
+    }
+
+    private fun looksLikePythonSource(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val text = runCatching {
+            String(bytes, 0, minOf(bytes.size, 64 * 1024), Charsets.UTF_8)
+        }.getOrDefault("")
+        return text.contains("@header(") ||
+            (text.contains("class Spider") &&
+                (text.contains("def homeContent") || text.contains("def playerContent")))
     }
 
     /** 文件选择器给的 uri 一般没有可读路径，显示名要从 OpenableColumns.DISPLAY_NAME 查。 */

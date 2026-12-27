@@ -149,6 +149,38 @@ public sealed partial class SourceConfigPage : Page
         SourceAddressBox.Focus(FocusState.Programmatic);
     }
 
+    private async void BrowseSource_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!));
+            foreach (var ext in new[]
+                     {
+                         ".json", ".txt", ".py", ".js", ".jar", ".zip",
+                         ".m3u", ".m3u8", ".xml", ".conf", ".cfg", ".ini",
+                     })
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null)
+            {
+                SourceAddressBox.Text = file.Path;
+                if (SourceNameBox.Text.Trim().Length == 0)
+                {
+                    SourceNameBox.Text = Path.GetFileNameWithoutExtension(file.Name);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            SourceError.Text = "打开文件选择器失败：" + ex.Message;
+            SourceError.Visibility = Visibility.Visible;
+        }
+    }
+
     private void CloseAdd_Click(object sender, RoutedEventArgs e)
     {
         SourceModal.Visibility = Visibility.Collapsed;
@@ -380,12 +412,18 @@ public sealed partial class SourceConfigPage : Page
             SourceError.Visibility = Visibility.Visible;
             return;
         }
-        if (!address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+        var localPath = TvBoxConfigService.TryNormalizeLocalSourcePath(address);
+        if (localPath is null &&
+            !address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
             !address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            SourceError.Text = "地址要以 http:// 或 https:// 开头";
+            SourceError.Text = "地址要以 http(s):// 开头，或选择一个存在的本地文件";
             SourceError.Visibility = Visibility.Visible;
             return;
+        }
+        if (localPath is not null)
+        {
+            address = localPath;
         }
         SourceError.Visibility = Visibility.Collapsed;
         if (_sources.Any(x => string.Equals(x.Address, address, StringComparison.OrdinalIgnoreCase)))
@@ -450,7 +488,11 @@ public sealed partial class SourceConfigPage : Page
             _sources[index] = row.WithStatus(label, true,
                 count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
                 cachePath: saved?.CachePath ?? "",
-                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需虚拟机方案）");
+                kind: usability is not null
+                    ? "tvbox · ftyguard 加固（需虚拟机方案）"
+                    : config.Sites.Any(PythonSpiderRuntime.IsPythonSite)
+                        ? "python · 已导入"
+                        : "tvbox · 已导入");
         }
         catch (Exception ex)
         {

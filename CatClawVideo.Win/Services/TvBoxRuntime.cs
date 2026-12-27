@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace CatClawVideo.Win.Services;
 
@@ -254,6 +256,12 @@ public static class TvBoxConfigService
     public static async Task<TvBoxConfigDoc> LoadFromUrlAsync(string url, string? displayName = null,
         bool activate = false)
     {
+        // 本地文件（含 .py / .json / .txt）和网络订阅走同一个入口：
+        // Windows 的添加片源框一直提示“支持本地 JSON 路径”，但旧实现只放行 http(s)。
+        if (TryNormalizeLocalSourcePath(url) is { Length: > 0 } localPath)
+        {
+            return await LoadFromLocalSourceAsync(localPath, displayName, activate).ConfigureAwait(false);
+        }
         string decodedText;
         string finalUrl;
         string? previousBundle = null;
@@ -332,6 +340,228 @@ public static class TvBoxConfigService
             }
         }
         return doc;
+    }
+
+    /// <summary>
+    /// 把用户输入的本地文件地址规范成绝对路径；不是本地文件返回 null。
+    /// 支持 `C:\...`、相对路径和 `file://`。
+    /// </summary>
+    public static string? TryNormalizeLocalSourcePath(string raw)
+    {
+        var text = (raw ?? "").Trim().Trim('"');
+        if (text.Length == 0) return null;
+        try
+        {
+            if (text.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                text = new Uri(text).LocalPath;
+            }
+            if (!File.Exists(text)) return null;
+            return Path.GetFullPath(text);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 本地订阅/脚本导入。扩展名只是线索，最终按文件内容识别：
+    /// JSON/TXT 配置、ZIP 包内配置、独立 .py Python 源（自动包成单站 TVBox 配置）。
+    /// </summary>
+    private static async Task<TvBoxConfigDoc> LoadFromLocalSourceAsync(
+        string localPath, string? displayName, bool activate)
+    {
+        var info = new FileInfo(localPath);
+        if (info.Length == 0)
+        {
+            throw new InvalidOperationException("本地文件是空的");
+        }
+        if (info.Length > 64L * 1024 * 1024)
+        {
+            throw new InvalidOperationException("本地文件超过 64 MB，不像是订阅配置或爬虫脚本");
+        }
+        var bytes = await File.ReadAllBytesAsync(localPath).ConfigureAwait(false);
+        var sourcePath = localPath;
+        var text = "";
+        var isPythonScript = localPath.EndsWith(".py", StringComparison.OrdinalIgnoreCase);
+        var isZip = bytes.Length >= 2 && bytes[0] == 'P' && bytes[1] == 'K';
+
+        if (isZip)
+        {
+            (sourcePath, text, isPythonScript) = ExtractLocalZip(bytes, localPath);
+        }
+        else if (!isPythonScript)
+        {
+            text = Encoding.UTF8.GetString(bytes);
+            isPythonScript = LooksLikePythonSource(text);
+        }
+
+        string configText;
+        if (isPythonScript)
+        {
+            // 独立 .py 直接引用原文件，不再复制到 LocalAppData：部分 Windows
+            // 安全策略会阻止应用在应用数据下新建 .py，但读取用户导入的脚本正常。
+            var script = isZip ? SaveLocalPythonScript(bytes, localPath) : localPath;
+            var name = string.IsNullOrWhiteSpace(displayName)
+                ? GuessPythonSourceName(text, localPath)
+                : displayName.Trim();
+            configText = BuildPythonSourceConfig(script, name);
+        }
+        else
+        {
+            configText = text.TrimStart('\uFEFF', '\0', ' ', '\t', '\r', '\n');
+            if (configText.StartsWith("@header", StringComparison.OrdinalIgnoreCase) ||
+                LooksLikePythonSource(configText))
+            {
+                var script = SaveLocalPythonScript(Encoding.UTF8.GetBytes(configText), localPath);
+                var name = string.IsNullOrWhiteSpace(displayName)
+                    ? GuessPythonSourceName(configText, localPath)
+                    : displayName.Trim();
+                configText = BuildPythonSourceConfig(script, name);
+            }
+        }
+
+        TvBoxConfigDoc doc;
+        try
+        {
+            doc = Parse(configText, "local:" + sourcePath);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException(
+                "本地文件不是可识别的订阅配置（支持 JSON/TXT、ZIP、独立 .py Python 源）：" + ex.Message, ex);
+        }
+        if (doc.Sites.Count == 0)
+        {
+            throw new InvalidOperationException("本地文件解析后没有站点（sites 为空）");
+        }
+
+        var cache = CacheSnapshot(localPath, doc, configText);
+        var saved = SaveImported(new ImportedSource(
+            string.IsNullOrWhiteSpace(displayName) ? SuggestName(localPath) : displayName.Trim(),
+            localPath, cache, doc.Sites.Count, DateTimeOffset.Now));
+        if (!saved)
+        {
+            throw new InvalidOperationException(
+                "本地订阅已解析，但导入列表保存失败；请检查数据目录权限后重试。");
+        }
+        if (activate)
+        {
+            _activeSourceCleared = false;
+            lock (Gate)
+            {
+                _config = doc;
+                _configCachePath = cache;
+            }
+            WriteActiveSourcePath(cache);
+        }
+        return doc;
+    }
+
+    private static (string SourcePath, string Text, bool IsPython) ExtractLocalZip(
+        byte[] bytes, string zipPath)
+    {
+        using var archive = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        ZipArchiveEntry? selected = null;
+        foreach (var entry in archive.Entries)
+        {
+            if (entry.Length == 0 || entry.Length > 32L * 1024 * 1024) continue;
+            var name = entry.FullName.ToLowerInvariant();
+            if (name.EndsWith(".py") || name.EndsWith(".json") || name.EndsWith(".txt") ||
+                name.EndsWith(".conf") || name.EndsWith(".cfg"))
+            {
+                selected = entry;
+                if (name.EndsWith(".py")) break;
+            }
+        }
+        if (selected is null)
+        {
+            throw new InvalidOperationException("ZIP 里没有找到 .json / .txt / .py 订阅配置");
+        }
+        using var stream = selected.Open();
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        var data = memory.ToArray();
+        var isPython = selected.FullName.EndsWith(".py", StringComparison.OrdinalIgnoreCase);
+        var text = isPython ? "" : Encoding.UTF8.GetString(data);
+        if (!isPython && LooksLikePythonSource(text))
+        {
+            isPython = true;
+        }
+        if (isPython)
+        {
+            var script = SaveLocalPythonScript(data, Path.ChangeExtension(zipPath, ".py"));
+            var name = Path.GetFileNameWithoutExtension(selected.Name);
+            return (zipPath, BuildPythonSourceConfig(script, name), false);
+        }
+        return (zipPath, text, false);
+    }
+
+    private static string SaveLocalPythonScript(byte[] bytes, string sourcePath)
+    {
+        var dir = Path.Combine(DataRoot(), "python-sources");
+        Directory.CreateDirectory(dir);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+            .ToLowerInvariant()[..16];
+        var path = Path.Combine(dir, hash + ".py");
+        if (!File.Exists(path) || new FileInfo(path).Length != bytes.Length)
+        {
+            File.WriteAllBytes(path, bytes);
+        }
+        return path;
+    }
+
+    private static bool LooksLikePythonSource(string text)
+    {
+        var head = text.Length > 64 * 1024 ? text[..(64 * 1024)] : text;
+        return head.Contains("@header(", StringComparison.Ordinal) ||
+               (head.Contains("class Spider", StringComparison.Ordinal) &&
+                (head.Contains("def homeContent", StringComparison.Ordinal) ||
+                 head.Contains("def playerContent", StringComparison.Ordinal)));
+    }
+
+    private static string GuessPythonSourceName(string text, string path)
+    {
+        try
+        {
+            var match = Regex.Match(text ?? "",
+                @"title\s*[:=]\s*['""]([^'""]+)['""]", RegexOptions.IgnoreCase);
+            if (match.Success && match.Groups[1].Value.Trim().Length > 0)
+            {
+                var value = match.Groups[1].Value.Trim();
+                return value.Length <= 60 ? value : value[..60];
+            }
+        }
+        catch
+        {
+        }
+        var stem = Path.GetFileNameWithoutExtension(path);
+        return string.IsNullOrWhiteSpace(stem)
+            ? "本地 Python 源"
+            : stem.Length <= 60 ? stem : stem[..60];
+    }
+
+    private static string BuildPythonSourceConfig(string scriptPath, string name)
+    {
+        var root = new JsonObject
+        {
+            ["sites"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["key"] = "local_py_" + Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(
+                            Encoding.UTF8.GetBytes(scriptPath)))[..10].ToLowerInvariant(),
+                    ["name"] = name,
+                    ["type"] = 3,
+                    ["api"] = scriptPath,
+                    ["searchable"] = 1,
+                    ["quickSearch"] = 1,
+                },
+            },
+        };
+        return root.ToJsonString();
     }
 
     /// <summary>导入过的订阅里缓存的明文配置路径（当前活动的那份）。</summary>
@@ -554,6 +784,14 @@ public static class TvBoxConfigService
     /// <summary>按地址猜一个能显示的名字：饭太硬.cc → 饭太硬。</summary>
     public static string SuggestName(string url)
     {
+        var local = TryNormalizeLocalSourcePath(url);
+        if (local is not null)
+        {
+            var stem = Path.GetFileNameWithoutExtension(local);
+            return string.IsNullOrWhiteSpace(stem)
+                ? "本地订阅"
+                : stem.Length <= 60 ? stem : stem[..60];
+        }
         try
         {
             var uri = new Uri(url);
