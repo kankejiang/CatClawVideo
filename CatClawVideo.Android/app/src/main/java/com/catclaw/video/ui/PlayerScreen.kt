@@ -712,6 +712,25 @@ fun PlayerScreen(
         }
     }
 
+    /** 切集/换线后立即把「新集 + 0 进度」写进历史，不等下一次播放进度回调。 */
+    fun saveEpisodeHistory(targetEpisode: Int, targetSource: Int = sourceIndex) {
+        if (item.sourceKey == "push" || item.sourceKey == "local") return
+        val src = sourceList.getOrNull(targetSource) ?: return
+        val ep = src.episodes.getOrNull(targetEpisode) ?: return
+        val name = ep.name.trim().ifEmpty { "第${targetEpisode + 1}集" }
+        runCatching {
+            container.db.upsertHistory(
+                item,
+                src.name,
+                name,
+                0L,
+                0L,
+                keepMax = com.catclaw.video.data.prefs.Prefs.historyLimit(context),
+                mergeSameName = com.catclaw.video.data.prefs.Prefs.historyMerge(context),
+            )
+        }
+    }
+
     /** 手动上一集 / 下一集：先落旧集进度，再换同线路相邻集；到边界时按钮已禁用。 */
     fun switchEpisode(delta: Int) {
         val episodes = sourceList.getOrNull(sourceIndex)?.episodes.orEmpty()
@@ -719,6 +738,7 @@ fun PlayerScreen(
         saveProgress()
         pendingSeekMs = 0L
         episodeIndex = target
+        saveEpisodeHistory(target)
         showControls()
         val targetName = episodes.getOrNull(target)?.name?.trim().orEmpty()
         hudText = buildString {
@@ -1904,6 +1924,7 @@ fun PlayerScreen(
                     val lineChanged = newSource != sourceIndex
                     sourceIndex = newSource
                     episodeIndex = newEpisode
+                    saveEpisodeHistory(newEpisode, newSource)
                     if (lineChanged) lineEpoch++
                 }
             },

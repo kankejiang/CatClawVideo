@@ -74,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -268,6 +269,27 @@ internal fun DetailContentScreen(
     fun playSelected(index: Int, startPositionMs: Long = 0L, autoNext: Boolean = false) {
         if (autoNext) autoNextSignal++
         selectedEpisodeIndex = index.coerceAtLeast(0)
+        // 选集后立刻把「当前集 + 当前进度」写进历史，不等播放器 3 秒回调；
+        // 详情页内嵌播放器原来完全没有历史写入，切集后重进会回到旧集。
+        val historySource = currentSource
+        val historyEpisode = historySource?.episodes?.getOrNull(selectedEpisodeIndex)
+        if (historySource != null && historyEpisode != null &&
+            item.sourceKey != "push" && item.sourceKey != "local"
+        ) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    container.db.upsertHistory(
+                        item,
+                        historySource.name,
+                        historyEpisode.name,
+                        startPositionMs.coerceAtLeast(0L),
+                        0L,
+                        keepMax = Prefs.historyLimit(context),
+                        mergeSameName = Prefs.historyMerge(context),
+                    )
+                }
+            }
+        }
         if (Prefs.showPreview(context)) {
             playSignal++
         } else {
@@ -473,6 +495,46 @@ internal fun DetailContentScreen(
                         onPlay(item, source, ep, index, positionMs)
                     }
                 }
+                // 旋转只会切换详情页横/竖布局；播放器内容用 movableContent 跨分支移动，
+                // 避免 DetailPlayer 被销毁后重建 ExoPlayer、重新解析和重新缓冲。
+                var playerActive by remember { mutableStateOf(false) }
+                var slotHeight by remember { mutableStateOf<Dp?>(null) }
+                val playerSlot = remember(
+                    item.sourceKey,
+                    item.id,
+                    source,
+                    selectedSourceIndex,
+                    selectedEpisodeIndex,
+                    playSignal,
+                    startPos,
+                    autoNextSignal,
+                ) {
+                    movableContentOf<Modifier, Boolean, Boolean, () -> Unit> { modifier, mini, wide, onMiniTap ->
+                        DetailPlayer(
+                            container = container,
+                            item = item,
+                            source = source,
+                            sourceIndex = selectedSourceIndex,
+                            episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                            playSignal = playSignal,
+                            startPositionMs = startPos,
+                            wide = wide,
+                            autoNextSignal = autoNextSignal,
+                            onFullscreen = onFullscreen,
+                            onRecover = onRecover,
+                            onEnded = {
+                                if (selectedEpisodeIndex + 1 < episodes.size) {
+                                    playSelected(selectedEpisodeIndex + 1, autoNext = true)
+                                }
+                            },
+                            modifier = modifier,
+                            mini = mini,
+                            onMiniTap = onMiniTap,
+                            onActiveChanged = { playerActive = it },
+                            onFrameHeightChanged = { slotHeight = it },
+                        )
+                    }
+                }
                 if (landscape) {
                     DetailLandscape(
                         container = container,
@@ -507,6 +569,7 @@ internal fun DetailContentScreen(
                         onAutoNextEpisode = { playSelected(it, autoNext = true) },
                         onFullscreen = onFullscreen,
                         onRecover = onRecover,
+                        playerSlot = playerSlot,
                     )
                 } else {
                     // 竖屏：播放窗口改为浮在列表之上的常驻层（不再是 LazyGrid 的普通项）。
@@ -517,10 +580,6 @@ internal fun DetailContentScreen(
                     val density = LocalDensity.current
                     val config = LocalConfiguration.current
                     val screenW = config.screenWidthDp.dp
-                    /** 播放窗口占位高度：DetailPlayer 实测后回填（竖屏视频会比 16:9 更高）。 */
-                    var slotHeight by remember { mutableStateOf<Dp?>(null) }
-                    /** DetailPlayer 当前是否持有可播放的播放器（没起播/已停止时不做小窗）。 */
-                    var playerActive by remember { mutableStateOf(false) }
                     val slotHeightDp = slotHeight ?: if (wide) 340.dp else screenW * 9f / 16f
                     val slotHeightPx = with(density) { slotHeightDp.roundToPx() }
                     val scrolledPastPlayer by remember(slotHeightPx) {
@@ -629,51 +688,31 @@ internal fun DetailContentScreen(
                         if (showPreview) {
                             val miniWidth = DetailMiniPlayerRules.miniWidthDp(screenW.value).dp
                             val miniHeight = DetailMiniPlayerRules.miniHeightDp(screenW.value).dp
-                            DetailPlayer(
-                                container = container,
-                                item = item,
-                                source = source,
-                                sourceIndex = selectedSourceIndex,
-                                episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
-                                playSignal = playSignal,
-                                startPositionMs = startPos,
-                                wide = wide,
-                                autoNextSignal = autoNextSignal,
-                                onFullscreen = onFullscreen,
-                                onRecover = onRecover,
-                                onEnded = {
-                                    // 自动连播：交给父层判断有没有下一集
-                                    if (selectedEpisodeIndex + 1 < episodes.size) {
-                                        playSelected(selectedEpisodeIndex + 1, autoNext = true)
-                                    }
-                                },
-                                modifier = if (mini) {
-                                    // 悬浮小窗：右上角 16:9 小窗（拖动/点击手势在 DetailPlayer 内部处理）
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = Space.md, end = Space.md)
-                                        .size(miniWidth, miniHeight)
-                                } else {
-                                    // 大窗：跟着列表一起滚（占位项滚多少，窗口上移多少），
-                                    // 滚动由 offset lambda 在布局阶段读取，不触发重组。
-                                    Modifier
-                                        .align(Alignment.TopCenter)
-                                        .offset {
-                                            val y = if (gridState.firstVisibleItemIndex == 0) {
-                                                -gridState.firstVisibleItemScrollOffset
-                                            } else {
-                                                -slotHeightPx
-                                            }
-                                            IntOffset(0, y)
+                            val playerModifier = if (mini) {
+                                // 悬浮小窗：右上角 16:9 小窗（拖动/点击手势在 DetailPlayer 内部处理）
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = Space.md, end = Space.md)
+                                    .size(miniWidth, miniHeight)
+                            } else {
+                                // 大窗：跟着列表一起滚（占位项滚多少，窗口上移多少），
+                                // 滚动由 offset lambda 在布局阶段读取，不触发重组。
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset {
+                                        val y = if (gridState.firstVisibleItemIndex == 0) {
+                                            -gridState.firstVisibleItemScrollOffset
+                                        } else {
+                                            -slotHeightPx
                                         }
-                                        .widthIn(max = 1200.dp)
-                                        .fillMaxWidth()
-                                },
-                                mini = mini,
-                                onMiniTap = { scope.launch { gridState.animateScrollToItem(0) } },
-                                onActiveChanged = { playerActive = it },
-                                onFrameHeightChanged = { slotHeight = it },
-                            )
+                                        IntOffset(0, y)
+                                    }
+                                    .widthIn(max = 1200.dp)
+                                    .fillMaxWidth()
+                            }
+                            playerSlot(playerModifier, mini, wide) {
+                                scope.launch { gridState.animateScrollToItem(0) }
+                            }
                         }
                     }
                 }
@@ -829,6 +868,7 @@ private fun DetailLandscape(
     onAutoNextEpisode: (Int) -> Unit,
     onFullscreen: (Int, Long) -> Unit,
     onRecover: (() -> Unit)?,
+    playerSlot: @Composable (Modifier, Boolean, Boolean, () -> Unit) -> Unit,
 ) {
     val episodeFocusRequesters = remember(visibleEpisodes.size) {
         List(visibleEpisodes.size.coerceAtLeast(1)) { FocusRequester() }
@@ -877,24 +917,7 @@ private fun DetailLandscape(
                     .background(Color.Black),
             ) {
                 if (showPreview) {
-                    DetailPlayer(
-                        container = container,
-                        item = item,
-                        source = source,
-                        sourceIndex = selectedSourceIndex,
-                        episodeIndex = selectedEpisodeIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
-                        playSignal = playSignal,
-                        startPositionMs = startPositionMs,
-                        wide = false,
-                        autoNextSignal = autoNextSignal,
-                        onFullscreen = onFullscreen,
-                        onRecover = onRecover,
-                        onEnded = {
-                            if (selectedEpisodeIndex + 1 < episodes.size) {
-                                onAutoNextEpisode(selectedEpisodeIndex + 1)
-                            }
-                        },
-                    )
+                    playerSlot(Modifier.fillMaxWidth().aspectRatio(16f / 9f), false, false) {}
                 } else {
                     Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
                         CoverImage(
@@ -1750,6 +1773,7 @@ private fun DetailPlayer(
     var durationMs by remember {
         mutableLongStateOf(initialHandoff?.player?.duration?.coerceAtLeast(0L) ?: 0L)
     }
+    var lastPreviewHistoryAt by remember { mutableLongStateOf(0L) }
     var startSignal by remember { mutableIntStateOf(0) }
     var retrySignal by remember { mutableIntStateOf(0) }
     /** 上次看到的自动连播计数：用来区分「用户点的起播」和「播完自动切的」。 */
@@ -1778,12 +1802,32 @@ private fun DetailPlayer(
     // 每次进入 / 离开小窗都把拖动位移清零，避免带着上次的偏移回来
     LaunchedEffect(mini) { dragOffset.snapTo(Offset.Zero) }
 
+    fun savePreviewHistory(force: Boolean = false) {
+        if (item.sourceKey == "push" || item.sourceKey == "local") return
+        val p = player ?: return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        if (!force && pos < 3_000L) return
+        runCatching {
+            container.db.upsertHistory(
+                item,
+                source.name,
+                episode?.name.orEmpty(),
+                pos,
+                p.duration.coerceAtLeast(0L),
+                keepMax = Prefs.historyLimit(context),
+                mergeSameName = Prefs.historyMerge(context),
+            )
+        }
+        lastPreviewHistoryAt = System.currentTimeMillis()
+    }
+
     /**
      * 小窗被滑走：停止并释放播放器（不是暂停），回到未起播的封面态。
      * 之后点列表里的集数（或大窗中央的播放键）会重新解析起播。
      */
     fun stopPlaybackOnDismiss() {
         val p = player
+        savePreviewHistory(force = true)
         previewListener?.let { old -> runCatching { p?.removeListener(old) } }
         previewListener = null
         playerView?.player = null
@@ -1804,6 +1848,7 @@ private fun DetailPlayer(
 
     DisposableEffect(Unit) {
         onDispose {
+            savePreviewHistory(force = true)
             playerView?.player = null
             // 交接给全屏页的播放器由播放页负责释放：这里 release 会让全屏画面当场断流
             if (!handedOff) player?.release()
@@ -1932,6 +1977,9 @@ private fun DetailPlayer(
         while (playing) {
             positionMs = player?.currentPosition ?: 0L
             durationMs = player?.duration?.coerceAtLeast(0) ?: 0L
+            if (System.currentTimeMillis() - lastPreviewHistoryAt >= 5_000L) {
+                savePreviewHistory()
+            }
             delay(500)
         }
     }
