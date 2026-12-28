@@ -82,6 +82,9 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         TryResizeWindow();
 
+        // 关闭主窗口时一并关停已移交出去的悬浮播放（窗口 / 解码），否则会残留
+        Closed += (_, _) => FloatingPlayback.Shutdown();
+
         // 主题与启动页都来自 prefs.json（设置页写；这里只读）。
         var prefs = AppPrefs.Current;
         var savedTheme = string.IsNullOrWhiteSpace(prefs.Theme) ? ThemeService.LoadSaved() : prefs.Theme;
@@ -358,9 +361,11 @@ public sealed partial class MainWindow : Window
         {
             detail.SetPlaybackTabVisible(visible);
         }
-        if (!visible)
+        if (!visible && !FloatingPlayback.IsActive)
         {
             // 保险：可能有刚重建/刚接管的 mpv 宿主还没绑定到当前详情页实例。
+            // 悬浮窗正在播时绝不能 HideAllActive：它的宿主已经挂到悬浮窗上，
+            // 一隐藏整个悬浮窗就黑屏（切到首页/直播/搜索时曾出现「悬浮窗黑屏」）。
             MpvHost.HideAllActive();
         }
     }

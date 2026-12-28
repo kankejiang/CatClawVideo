@@ -36,8 +36,11 @@ public sealed partial class DetailPage
     private bool _previewHandedOff;
     private bool _previewFloating;
     private bool _previewTabVisible = true;
+    /// <summary>页面是否仍在导航栈里；离开后悬浮窗的回调不能再碰页面控件。</summary>
+    private bool _pageAlive = true;
     private int _previewGeneration;
     private FloatingPlayerWindow? _floatingPlayerWindow;
+    private bool _floatingSwitchBusy;
     private DoubleClickHook? _previewDoubleClick;
     private DateTime _previewLastHistory = DateTime.MinValue;
     private double _previewPosition;
@@ -45,11 +48,40 @@ public sealed partial class DetailPage
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _pageAlive = false;
+        // 悬浮窗正在播时**不关它**：把窗口与 mpv 宿主移交给进程级持有者，
+        // 切到别的 tab 继续播。以前这里直接 CloseFloating()，关闭回调会把 mpv
+        // 宿主 Reparent 回主窗口并 SetVisible(true)，于是在新页面上盖出一块黑屏。
+        var detachedFloating = false;
         if (_floatingPlayerWindow is not null)
         {
-            _floatingPlayerWindow.CloseFloating();
+            detachedFloating = _previewFloating;
+            if (detachedFloating)
+            {
+                FloatingPlayback.MarkDetached();
+            }
+            else
+            {
+                _floatingPlayerWindow.CloseFloating();
+            }
             _floatingPlayerWindow = null;
             _previewFloating = false;
+        }
+        if (detachedFloating)
+        {
+            // 关键顺序：先把页面与宿主的关联全部断开，再做任何会触发重排的动作。
+            // 否则 CancelCrossSourceSearch 引起的布局变化会让 PageScroll_ViewChanged 认为
+            // 「已经不在悬浮」，顺手把共享的 mpv HWND 隐藏 —— 悬浮窗就整块黑了。
+            _pageAlive = false;
+            _previewFloating = false;
+            _previewActive = false;
+            _previewCoreReady = false;
+            _previewResolving = false;
+            _previewPaused = true;
+            _previewGeneration++;
+            _previewTimer?.Stop();
+            _ = SavePreviewHistoryAsync(force: true);
+            _previewMpv = null;
         }
         _previewDoubleClick?.Dispose();
         _previewDoubleClick = null;
@@ -57,8 +89,15 @@ public sealed partial class DetailPage
         CancelCrossSourceSearch(closeOverlay: true);
         var handoff = _previewHandedOff;
         _previewHandedOff = false;
-        // 交接给全屏时不能 player.destroy：PlayerPage 会 player.create 接管并销毁旧例，避免双杀/黑屏。
-        StopPreview(resetUi: false, handoff: handoff);
+        if (detachedFloating)
+        {
+            // 播放器与宿主已交给 FloatingPlayback：不再走 StopPreview（会 player.destroy）
+        }
+        else
+        {
+            // 交接给全屏时不能 player.destroy：PlayerPage 会 player.create 接管并销毁旧例，避免双杀/黑屏。
+            StopPreview(resetUi: false, handoff: handoff);
+        }
         base.OnNavigatedFrom(e);
     }
 
@@ -317,6 +356,9 @@ public sealed partial class DetailPage
         {
             return;
         }
+        // 上一个影片的悬浮播放还开着（切走 tab 时会被移交出去）：先关掉，
+        // 否则 player.create 会撞在一起，出现双实例 / 黑屏。
+        FloatingPlayback.ShutdownIfDetached();
         var lineIdx = _film.PlayLines.Count > 0
             ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
             : 0;
@@ -335,7 +377,28 @@ public sealed partial class DetailPage
             return;
         }
 
-        StopPreview(resetUi: false);
+        // 悬浮窗正在播时切集（含自动连播）：必须复用同一个 mpv 实例与 HWND。
+        // 走 StopPreview 会 dispose 宿主，悬浮窗手里的子窗口当场消失 —— 表现就是黑屏。
+        var reuseHost = _previewFloating && _previewMpv is not null && FloatingPlayback.IsActive;
+        if (reuseHost)
+        {
+            _previewGeneration++;
+            _previewTimer?.Stop();
+            try
+            {
+                AppServices.Core.Call("player.stop");
+            }
+            catch
+            {
+            }
+            _previewCoreReady = false;
+            _previewActive = false;
+            _previewPaused = true;
+        }
+        else
+        {
+            StopPreview(resetUi: false);
+        }
         var gen = ++_previewGeneration;
         _previewKey = key;
         _previewAutoNextPending = false;
@@ -398,15 +461,24 @@ public sealed partial class DetailPage
 
         try
         {
-            _previewMpv = new MpvHost();
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
-            _previewMpv.Attach(hwnd, PreviewVideoHost);
-            _previewMpv.SetVisible(_previewTabVisible);
-            await AppServices.Core.CallAsync("player.create", new JsonObject
+            if (reuseHost)
             {
-                ["hwnd"] = _previewMpv.Hwnd.ToInt64(),
-            });
-            _previewCoreReady = true;
+                // 播放器与 HWND 都还在（画面正渲染在悬浮窗里）：只停旧媒体，不重建
+                _previewMpv!.SetVisible(true);
+                _previewCoreReady = true;
+            }
+            else
+            {
+                _previewMpv = new MpvHost();
+                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
+                _previewMpv.Attach(hwnd, PreviewVideoHost);
+                _previewMpv.SetVisible(_previewTabVisible);
+                await AppServices.Core.CallAsync("player.create", new JsonObject
+                {
+                    ["hwnd"] = _previewMpv.Hwnd.ToInt64(),
+                });
+                _previewCoreReady = true;
+            }
             if (gen != _previewGeneration)
             {
                 StopPreview(resetUi: true);
@@ -843,19 +915,206 @@ public sealed partial class DetailPage
         try
         {
             _previewFloating = true;
+            var binding = new FloatingPlayerBinding
+            {
+                EpisodeState = GetFloatingEpisodeState,
+                PlayEpisode = SwitchFloatingEpisodeAsync,
+            };
             _floatingPlayerWindow = new FloatingPlayerWindow(
                 _previewMpv,
                 mainHwnd,
                 aspect,
                 _film.Title,
-                ReturnPreviewFromFloating);
+                OnFloatingWindowClosed,
+                binding);
             _floatingPlayerWindow.ShowFloating(mainHwnd);
+            FloatingPlayback.Attach(_floatingPlayerWindow, _previewMpv);
         }
         catch (Exception ex)
         {
             _previewFloating = false;
             _floatingPlayerWindow = null;
             ShowPreviewError("悬浮窗播放失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>悬浮窗的集状态快照：当前线路的全部集名 + 当前集下标。</summary>
+    private FloatingEpisodeState GetFloatingEpisodeState()
+    {
+        if (_film.PlayLines.Count > 0)
+        {
+            var lineIdx = Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1);
+            var line = _film.PlayLines[lineIdx];
+            var count = line.Episodes.Count > 0 ? line.Episodes.Count : 1;
+            var names = new List<string>(count);
+            for (var i = 0; i < count; i++)
+            {
+                names.Add(line.Episodes.Count > 0
+                    ? EpisodeDisplayName(line.Episodes[i].Name, i + 1, count)
+                    : "正片");
+            }
+            var idx = Math.Clamp(_episode - 1, 0, count - 1);
+            return new FloatingEpisodeState(idx, count, names);
+        }
+        var total = Math.Max(1, _film.Episodes);
+        var fallback = new List<string>(total);
+        for (var i = 0; i < total; i++)
+        {
+            fallback.Add(_film.Episodes > 0 ? $"第 {i + 1} 集" : "正片");
+        }
+        return new FloatingEpisodeState(Math.Clamp(_episode - 1, 0, total - 1), total, fallback);
+    }
+
+    /// <summary>
+    /// 悬浮窗内上一集/下一集/选集：复用同一个 mpv 实例与 HWND 只换媒体。
+    /// 先解析新地址再停旧流（解析失败时旧集继续播，不黑屏）；脱离详情页后也照常工作。
+    /// </summary>
+    private async Task SwitchFloatingEpisodeAsync(int index)
+    {
+        if (_floatingSwitchBusy)
+        {
+            return;
+        }
+        if (!_previewFloating && !FloatingPlayback.IsActive)
+        {
+            return;
+        }
+        var lineIdx = _film.PlayLines.Count > 0
+            ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
+            : 0;
+        var line = _film.PlayLines.Count > 0 ? _film.PlayLines[lineIdx] : null;
+        var total = line is not null && line.Episodes.Count > 0 ? line.Episodes.Count : Math.Max(1, _film.Episodes);
+        if (index < 0 || index >= total)
+        {
+            return;
+        }
+        var currentIdx = Math.Clamp(_episode - 1, 0, total - 1);
+        if (index == currentIdx)
+        {
+            return;
+        }
+        _floatingSwitchBusy = true;
+        var attached = _pageAlive && _previewFloating && _previewMpv is not null && !FloatingPlayback.Detached;
+        var gen = ++_previewGeneration;
+        _previewAutoNextPending = false;
+        try
+        {
+            App.MainWindow?.ShowStatus($"正在切换第 {index + 1} 集…");
+            PlayInfoDto? info = null;
+            try
+            {
+                info = await RealCatalogService.ResolvePlayAsync(_film, lineIdx, index);
+            }
+            catch (Exception ex)
+            {
+                info = new PlayInfoDto { Title = _film.Title, Note = ex.Message };
+            }
+            if (gen != _previewGeneration || !(_previewFloating || FloatingPlayback.IsActive))
+            {
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(info?.Url))
+            {
+                App.MainWindow?.ShowStatus("切换失败：" + (info?.Note ?? "片源没有返回可播放的地址"));
+                return;
+            }
+            var start = await ResolvePreviewStartAsync(lineIdx, index);
+            if (gen != _previewGeneration || !(_previewFloating || FloatingPlayback.IsActive))
+            {
+                return;
+            }
+            // 换集前先抓一次实时进度并落盘（脱离详情页后页面定时器已停，字段是旧值）。
+            try
+            {
+                var st = await AppServices.Core.CallAsync<PlayerStateDto>("player.state");
+                if (st.TimePos is >= 0)
+                {
+                    _previewPosition = st.TimePos.Value;
+                }
+                if (st.Duration is > 0)
+                {
+                    _previewDuration = st.Duration.Value;
+                }
+            }
+            catch
+            {
+            }
+            await SavePreviewHistoryAsync(force: true);
+            var headers = new JsonObject();
+            foreach (var pair in info.Headers)
+            {
+                headers[pair.Key] = pair.Value;
+            }
+            try
+            {
+                AppServices.Core.Call("player.stop");
+            }
+            catch
+            {
+            }
+            try
+            {
+                await AppServices.Core.CallAsync("player.load", new JsonObject
+                {
+                    ["url"] = info.Url,
+                    ["title"] = _film.Title,
+                    ["headers"] = headers,
+                    ["start"] = start,
+                });
+            }
+            catch (Exception ex)
+            {
+                _previewActive = false;
+                _previewCoreReady = false;
+                _previewPaused = true;
+                App.MainWindow?.ShowStatus("切换失败：" + ex.Message);
+                return;
+            }
+            if (gen != _previewGeneration)
+            {
+                return;
+            }
+            _episode = index + 1;
+            _film.CurrentEpisode = _episode;
+            _previewKey = $"{lineIdx}|{index}";
+            _previewInfo = info;
+            _previewPosition = start;
+            _previewDuration = 0;
+            _previewPaused = false;
+            _previewEof = false;
+            _previewHasError = false;
+            _previewResolving = false;
+            _previewCoreReady = true;
+            _previewActive = true;
+            if (attached && _pageAlive)
+            {
+                PreviewVideoHost.Visibility = Visibility.Visible;
+                BackdropImage.Visibility = Visibility.Collapsed;
+                PreviewScrim.Visibility = Visibility.Collapsed;
+                PosterChip.Visibility = Visibility.Collapsed;
+                PreviewBigPlay.Visibility = Visibility.Collapsed;
+                PreviewLoading.Visibility = Visibility.Collapsed;
+                PreviewLoadingRing.IsActive = false;
+                PreviewErrorBox.Visibility = Visibility.Collapsed;
+                PreviewSeekSlider.IsEnabled = true;
+                PreviewSeekSlider.Maximum = Math.Max(1, _previewDuration);
+                PreviewSeekSlider.Value = 0;
+                PreviewCurTime.Text = FormatPreviewTime(start);
+                PreviewDurTime.Text = "00:00";
+                PreviewPlayIcon.Glyph = "\uE769";
+                UpdatePreviewMetaText();
+                StartPreviewTimer();
+            }
+            _ = SavePreviewHistoryAsync(force: true);
+            App.MainWindow?.ShowStatus($"第 {_episode} 集");
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("切换失败：" + ex.Message);
+        }
+        finally
+        {
+            _floatingSwitchBusy = false;
         }
     }
 
@@ -878,10 +1137,27 @@ public sealed partial class DetailPage
         }
     }
 
+    /// <summary>
+    /// 悬浮窗被用户关闭时的回调。
+    ///
+    /// <p>页面还在 → 照旧把画面接回详情页小窗；页面已离开（切了 tab）→ 播放归
+    /// <see cref="FloatingPlayback"/> 所有，直接整体关停，绝不再往页面控件上挂。</p>
+    /// </summary>
+    private void OnFloatingWindowClosed()
+    {
+        if (_pageAlive && !FloatingPlayback.Detached)
+        {
+            ReturnPreviewFromFloating();
+            return;
+        }
+        FloatingPlayback.Shutdown();
+    }
+
     /// <summary>小窗滚出视口时隐藏置顶 mpv HWND，避免它悬在页面其他内容上；音频继续。</summary>
     private void PageScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        if (_previewMpv is null || !_previewActive || _previewFloating)
+        // 悬浮播放时宿主挂在悬浮窗上，这里一次 SetVisible(false) 就会让悬浮窗变黑
+        if (_previewMpv is null || !_previewActive || _previewFloating || FloatingPlayback.IsActive)
         {
             return;
         }
@@ -905,6 +1181,12 @@ public sealed partial class DetailPage
     public void SetPlaybackTabVisible(bool visible)
     {
         _previewTabVisible = visible;
+        // 悬浮窗正在播时，mpv 宿主已经挂到悬浮窗上：这里一 Hide 就会让悬浮窗变黑。
+        // （以前切到首页/直播/搜索时正是被这一步隐藏的，表现为「切 tab 黑屏」。）
+        if (_previewFloating || FloatingPlayback.IsActive)
+        {
+            return;
+        }
         if (_previewMpv is null || !_previewActive)
         {
             return;

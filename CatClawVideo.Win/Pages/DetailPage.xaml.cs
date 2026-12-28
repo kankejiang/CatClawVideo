@@ -76,6 +76,8 @@ public sealed partial class DetailPage : Page
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        // 页面可能从缓存回来；离开时置 false，回来后必须恢复，否则悬浮窗回调会走错分支
+        _pageAlive = true;
         base.OnNavigatedTo(e);
         EnsurePreviewDoubleClickHook();
         var handoff = AppServices.PendingDetailPreview;
