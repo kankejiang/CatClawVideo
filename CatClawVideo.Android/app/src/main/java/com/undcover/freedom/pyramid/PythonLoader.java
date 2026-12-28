@@ -166,8 +166,13 @@ public class PythonLoader {
                 }
             });
 
-            // 等待线程完成，最多30秒
-            future.get(30, TimeUnit.SECONDS);
+            // 等待线程完成。
+            //
+            // 旧值是 30 秒，对「脚本放免费空间」的订阅偏紧：单线程 10~20 KB/s 时，
+            // 一个 20~30 KB 的 .py 下载 + 依赖解析就要 20 秒以上，超过后 getSpider
+            // 返回 SpiderNull，站点直接被判成「初始化失败」（裤佬 Jsnzkpg 源实测）。
+            // 正常站点仍在 1~2 秒内返回，只有慢站会用到多出来的时间。
+            future.get(60, TimeUnit.SECONDS);
 
             // 任务成功，缓存并返回
             if (!sp.isLoadSuccess()) return new SpiderNull();

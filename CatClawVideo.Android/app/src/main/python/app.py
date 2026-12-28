@@ -1,6 +1,7 @@
 #coding=utf-8
 #!/usr/bin/python
 import os
+import time
 import requests
 from importlib.machinery import SourceFileLoader  ### 导入这个模块
 from urllib import parse
@@ -90,6 +91,13 @@ if not getattr(_session_request, "_tvbox_java_http_fallback", False):
 
 PLUGIN_DOWNLOAD_TIMEOUT = 20
 
+# Python 爬虫脚本缓存有效期。
+#
+# 旧实现每次冷启动都把订阅里所有 .py 重新下一遍。像裤佬（Jsnzkpg）这种把脚本放在
+# 免费空间、单线程只有几 KB/s 的源，20 个脚本会让首页等好几分钟，30 秒初始化上限
+# 一到就整批失败。脚本本身很少变，12 小时内直接复用本地副本。
+PLUGIN_CACHE_TTL = 12 * 3600
+
 def createFile(file_path):
     if os.path.exists(file_path) is False:
         os.makedirs(file_path)
@@ -101,13 +109,39 @@ def redirectResponse(tUrl):
   else:
     return rsp
 
+def pluginCacheFresh(path):
+    try:
+        if os.path.exists(path) is False or os.path.getsize(path) <= 0:
+            return False
+        return (time.time() - os.path.getmtime(path)) < PLUGIN_CACHE_TTL
+    except:
+        return False
+
 def downloadFile(name,url):
+    # 先写临时文件再原子改名：下载中断时不会留下半截 .py，
+    # 否则 loadFromDisk 会抛异常，用户只看到「初始化失败」而没有可用的旧缓存。
+    tmp = name + '.tmp'
     try:
         rsp = redirectResponse(url)
-        with open(name,'wb') as f:
-            f.write(rsp.content)
+        content = rsp.content
+        if not content:
+            raise ValueError('empty plugin response')
+        with open(tmp,'wb') as f:
+            f.write(content)
+        os.replace(tmp, name)
         print(url)
     except:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except:
+            pass
+        # 历史遗留的 0 字节缓存也清掉，让上层走「下载失败」分支而不是加载空文件
+        try:
+            if os.path.exists(name) and os.path.getsize(name) <= 0:
+                os.remove(name)
+        except:
+            pass
         print(name + ' =======================================> error')
         print(url)
 
@@ -119,7 +153,8 @@ def downloadPlugin(basePath,url):
         pyName = url.replace('file://','')
     else:
         pyName = basePath + name+'.py'
-        downloadFile(pyName,url)
+        if pluginCacheFresh(pyName) is False:
+            downloadFile(pyName,url)
     sPath = gParam['SpiderPath']
     sPath[name] = pyName
     sParam = gParam['SpiderParam']

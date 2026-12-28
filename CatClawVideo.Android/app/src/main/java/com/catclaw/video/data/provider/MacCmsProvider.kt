@@ -37,12 +37,32 @@ class MacCmsProvider {
     private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"
 
     fun canHandle(site: VodSite): Boolean =
+        // type=4 里有一类其实是标准 MacCMS（订阅作者误标成 T4）。
+        // 按 api 判断而不是按 type 放行：真正的 type=4 直播/赛程接口（pkty.php）
+        // 不是 MacCMS，不能让它进这条路。
         site.type == 0 || site.type == 1 ||
             site.api.contains("api.php/provide/vod", ignoreCase = true)
 
-    private fun buildUrl(api: String, query: String): String {
-        val base = api.trimEnd('/')
-        return base + (if (api.contains('?')) "&" else "?") + query
+    /**
+     * 拼接口地址。
+     *
+     * <p>部分源会把探测参数直接写进 api（本订阅的 `...provide/vod/?ac=list`）。
+     * 再拼 `ac=videolist` 会出现两个同名参数：PHP 取最后一个，但缓存层/个别站点取第一个，
+     * 表现就是「分类能出、点进去永远空列表」。这里先剥掉宿主自己会写的参数，再统一拼。</p>
+     */
+    internal fun buildUrl(api: String, query: String): String {
+        val hash = api.indexOf('#')
+        val raw = if (hash >= 0) api.substring(0, hash) else api
+        val q = raw.indexOf('?')
+        val path = (if (q >= 0) raw.substring(0, q) else raw).trimEnd('/')
+        val existing = if (q >= 0) raw.substring(q + 1) else ""
+        val drop = setOf("ac", "pg", "wd", "ids", "t")
+        val kept = existing.split('&').filter { part ->
+            val key = part.substringBefore('=').trim()
+            key.isNotEmpty() && key !in drop
+        }
+        val merged = (kept + query).joinToString("&")
+        return "$path?$merged"
     }
 
     private fun getJson(site: VodSite, query: String): String {

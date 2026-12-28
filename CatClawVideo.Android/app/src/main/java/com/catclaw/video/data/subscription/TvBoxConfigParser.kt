@@ -337,6 +337,13 @@ object TvBoxConfigParser {
                     (type == 0 || type == 1) &&
                     api.startsWith("http", ignoreCase = true) -> true
 
+                // 有些订阅把标准 MacCMS 接口标成 type=4（裤佬源的「👖T4」就是）。
+                // api 已经是 api.php/provide/vod 时按 MacCMS 直连接口处理，不必等宿主实现 T4 协议。
+                spiderKind == SpiderKind.NONE &&
+                    type == 4 &&
+                    api.startsWith("http", ignoreCase = true) &&
+                    api.contains("api.php/provide/vod", ignoreCase = true) -> true
+
                 spiderKind == SpiderKind.JAR &&
                     api.startsWith("csp_", ignoreCase = true) &&
                     !jarPath.isNullOrEmpty() -> true
@@ -455,6 +462,9 @@ object TvBoxConfigParser {
             "缺少 spider 包地址（订阅未声明 jar/spider）"
         type == 3 -> "爬虫源类型不识别：${api.take(48)}"
         type == 0 || type == 1 -> "接口地址不可用：${api.take(48)}"
+        // type=4 在 TVBox 生态里多用于体育直播/赛程接口（class 里带 @直播、@赛程），
+        // 不是普通影视站，不能按 MacCMS 拼参数硬拉。
+        type == 4 -> "type 4 · 直播/赛程站点，暂不支持"
         else -> "type $type · 暂不支持"
     }
 
