@@ -18,6 +18,9 @@ public sealed partial class SourceConfigPage : Page
     private SourceConfigRow? _pendingRename;
     private SourceConfigRow? _activeSourceRow;
     private string _selectedType = "auto";
+    private readonly ObservableCollection<LiveSourceRow> _liveRows = new();
+    /// <summary>当前页签：vod（点播源）/ live（直播源），对齐 Android 的 SourceKindTab。</summary>
+    private string _sourceKind = "vod";
 
     public SourceConfigPage()
     {
@@ -25,6 +28,7 @@ public sealed partial class SourceConfigPage : Page
         // 不再内置任何片源：片源页只显示用户自己接入的订阅。
         // （之前硬塞过一条内置源，删了换 tab 又长回来，纯属噪音。）
         SourceRepeater.ItemsSource = _sources;
+        LiveRepeater.ItemsSource = _liveRows;
         Loaded += SourceConfigPage_Loaded;
     }
 
@@ -33,6 +37,8 @@ public sealed partial class SourceConfigPage : Page
         RestoreImportedSources();
         RefreshUi();
         SetTypeActive(TypeAuto, true);
+        RefreshLiveUi();
+        SetSourceKind("vod");
     }
 
     /// <summary>片源页已收进「设置」：点返回时回到设置页；没有上一页时也回设置。</summary>
@@ -402,6 +408,121 @@ public sealed partial class SourceConfigPage : Page
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
         button.Background = active ? paper : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
         button.Foreground = active ? darkInk : muted;
+    }
+
+    // ── 点播源 / 直播源分区 ──────────────────────────────────────
+
+    /// <summary>切换点播源 / 直播源页签。</summary>
+    private void SourceKind_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not string kind)
+        {
+            return;
+        }
+        SetSourceKind(kind);
+    }
+
+    private void SetSourceKind(string kind)
+    {
+        _sourceKind = string.Equals(kind, "live", StringComparison.OrdinalIgnoreCase) ? "live" : "vod";
+        var live = _sourceKind == "live";
+        VodPanel.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        LivePanel.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        SetTypeActive(TabVod, !live);
+        SetTypeActive(TabLive, live);
+    }
+
+    /// <summary>按偏好重建直播源列表（活动源 = AppPrefs.LiveApiUrl）。</summary>
+    private void RefreshLiveUi()
+    {
+        var prefs = AppPrefs.Current;
+        prefs.SyncLiveUrls();
+        var active = (prefs.LiveApiUrl ?? "").Trim();
+        _liveRows.Clear();
+        foreach (var url in prefs.LiveApiUrls)
+        {
+            _liveRows.Add(LiveSourceRow.Create(url, string.Equals(url, active, StringComparison.OrdinalIgnoreCase)));
+        }
+        TabLive.Content = _liveRows.Count > 0 ? $"直播源 {_liveRows.Count}" : "直播源";
+        LiveCountText.Text = _liveRows.Count > 0
+            ? $"已保存 {_liveRows.Count} 条 · 点「使用」切换"
+            : "还没有保存的直播源";
+        LiveTable.Visibility = _liveRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LiveEmpty.Visibility = _liveRows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void AddLive_Click(object sender, RoutedEventArgs e) => AddLiveSource();
+
+    private void LiveUrlBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            e.Handled = true;
+            AddLiveSource();
+        }
+    }
+
+    private void AddLiveSource()
+    {
+        var raw = LiveUrlBox.Text?.Trim() ?? "";
+        if (raw.Length == 0)
+        {
+            ShowLiveError("请输入直播源地址");
+            return;
+        }
+        // 允许 http(s) 与本地文件路径（TXT/M3U 频道表）
+        var ok = raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                 || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                 || File.Exists(raw);
+        if (!ok)
+        {
+            ShowLiveError("请输入 http(s) 开头的地址，或一个已存在的本地文件路径");
+            return;
+        }
+        var prefs = AppPrefs.Current;
+        if (!prefs.LiveApiUrls.Any(x => string.Equals(x, raw, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefs.LiveApiUrls.Insert(0, raw);
+        }
+        prefs.LiveApiUrl = raw;
+        AppPrefs.Save();
+        LiveUrlBox.Text = "";
+        LiveError.Visibility = Visibility.Collapsed;
+        RefreshLiveUi();
+    }
+
+    private void UseLive_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.CommandParameter is not LiveSourceRow row)
+        {
+            return;
+        }
+        AppPrefs.Current.LiveApiUrl = row.Address;
+        AppPrefs.Save();
+        RefreshLiveUi();
+    }
+
+    private void DeleteLive_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.CommandParameter is not LiveSourceRow row)
+        {
+            return;
+        }
+        var prefs = AppPrefs.Current;
+        prefs.LiveApiUrls.RemoveAll(x => string.Equals(x, row.Address, StringComparison.OrdinalIgnoreCase));
+        if (string.Equals(prefs.LiveApiUrl, row.Address, StringComparison.OrdinalIgnoreCase))
+        {
+            prefs.LiveApiUrl = prefs.LiveApiUrls.FirstOrDefault() ?? "";
+        }
+        AppPrefs.Save();
+        RefreshLiveUi();
+    }
+
+    private void ShowLiveError(string message)
+    {
+        LiveError.Text = message;
+        LiveError.Foreground = (Brush)Application.Current.Resources["BadBrush"];
+        LiveError.Visibility = Visibility.Visible;
     }
 
     private async void AddSource_Click(object sender, RoutedEventArgs e)
@@ -873,6 +994,52 @@ public sealed class SourceConfigRow
             : healthy
                 ? (Brush)Application.Current.Resources["OkBrush"]
                 : (Brush)Application.Current.Resources["BadBrush"];
+    }
+}
+
+/// <summary>直播源列表的一行（对齐 Android 的直播源条目：地址 + 是否使用中）。</summary>
+public sealed class LiveSourceRow
+{
+    private LiveSourceRow()
+    {
+    }
+
+    public string Address { get; private set; } = "";
+    /// <summary>主标题：主机名或文件名（本地 TXT/M3U 用文件名）。</summary>
+    public string Host { get; private set; } = "";
+    public bool IsActive { get; private set; }
+    public string StatusLabel => IsActive ? "使用中" : "";
+    public Brush StatusBrush => IsActive
+        ? (Brush)Application.Current.Resources["OkBrush"]
+        : (Brush)Application.Current.Resources["MutedBrush"];
+    /// <summary>活动行不需要「使用」按钮，避免点了没反应。</summary>
+    public string ActionLabel => IsActive ? "已使用" : "使用";
+
+    public static LiveSourceRow Create(string address, bool active)
+    {
+        var label = address;
+        try
+        {
+            if (address.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                label = new Uri(address).Host;
+            }
+            else
+            {
+                label = System.IO.Path.GetFileName(address);
+            }
+        }
+        catch
+        {
+            // 解析失败就用原地址当标题，不让一条坏地址把整页搞崩
+        }
+        return new LiveSourceRow
+        {
+            Address = address,
+            Host = string.IsNullOrWhiteSpace(label) ? address : label,
+            IsActive = active,
+        };
     }
 }
 

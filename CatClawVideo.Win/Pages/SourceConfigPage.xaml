@@ -69,13 +69,21 @@
                     </Grid>
                 </Border>
 
-                <Grid Margin="0,22,0,0" ColumnSpacing="24">
+                <!-- 点播源 / 直播源分区（对齐 Android 片的 source-kind tabs） -->
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,20,0,0">
+                    <Button x:Name="TabVod" Style="{StaticResource ChipButtonStyle}" Height="34" CornerRadius="8"
+                            Tag="vod" Content="点播源" Click="SourceKind_Click" />
+                    <Button x:Name="TabLive" Style="{StaticResource ChipButtonStyle}" Height="34" CornerRadius="8"
+                            Tag="live" Content="直播源" Click="SourceKind_Click" />
+                </StackPanel>
+
+                <Grid Margin="0,18,0,0" ColumnSpacing="24">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="312" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0">
+                    <StackPanel Grid.Column="0" x:Name="VodPanel">
                         <Grid Margin="0,0,0,12">
                             <TextBlock x:Name="SourceCountText" Text="2 个片源 · 1 个异常"
                                        Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="80" />
@@ -213,6 +221,98 @@
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 直播源：多条保存 + 一条使用中，对齐 Android 的「直播源」页签 -->
+                    <StackPanel Grid.Column="0" x:Name="LivePanel" Visibility="Collapsed">
+                        <TextBlock Text="接入一个 M3U / TXT / TVBox 直播源地址，添加后会立即切换到这个源。"
+                                   Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,0,0,12" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="LiveUrlBox" Grid.Column="0" Style="{StaticResource FormTextBoxStyle}"
+                                     PlaceholderText="https://example.com/live.m3u" KeyDown="LiveUrlBox_KeyDown" />
+                            <Button Grid.Column="1" x:Name="AddLiveButton" Style="{StaticResource PrimaryButtonStyle}"
+                                    Height="40" Click="AddLive_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE710;" FontSize="14"
+                                              Foreground="{StaticResource DarkInkBrush}" />
+                                    <TextBlock Text="添加直播源" FontSize="12" Foreground="{StaticResource DarkInkBrush}" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <TextBlock x:Name="LiveError" FontSize="11.5" Foreground="{StaticResource BadBrush}"
+                                   Visibility="Collapsed" Margin="0,8,0,0" TextWrapping="Wrap" />
+
+                        <Grid Margin="0,20,0,10">
+                            <TextBlock x:Name="LiveCountText" Text="已保存 0 条 · 点「使用」切换"
+                                       Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="80" />
+                        </Grid>
+
+                        <Border x:Name="LiveTable" BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="0,1,0,0">
+                            <ItemsRepeater x:Name="LiveRepeater">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Spacing="0" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="8,15" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                            <Grid ColumnSpacing="16">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="86" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Host}" FontFamily="{StaticResource SerifFont}"
+                                                               FontSize="16" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource PaperBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding Address}" Style="{StaticResource MonoText}"
+                                                               FontSize="10" Foreground="{StaticResource MutedBrush}"
+                                                               Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7"
+                                                            VerticalAlignment="Center">
+                                                    <Ellipse Width="6" Height="6" Fill="{Binding StatusBrush}" />
+                                                    <TextBlock Text="{Binding StatusLabel}" FontSize="12"
+                                                               Foreground="{Binding StatusBrush}" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <Button Style="{StaticResource TextButtonStyle}" Height="30"
+                                                            Padding="10,0" Content="{Binding ActionLabel}"
+                                                            AutomationProperties.Name="使用这条直播源"
+                                                            CommandParameter="{Binding}" Click="UseLive_Click" />
+                                                    <Button Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
+                                                            AutomationProperties.Name="移除直播源"
+                                                            CommandParameter="{Binding}" Click="DeleteLive_Click"
+                                                            ToolTipService.ToolTip="移除">
+                                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE74D;"
+                                                                  FontSize="15" Foreground="{StaticResource FaintBrush}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </Border>
+
+                        <StackPanel x:Name="LiveEmpty" Visibility="Collapsed" Margin="0,60,20,40">
+                            <Border Width="58" Height="58" CornerRadius="29" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="1" HorizontalAlignment="Center">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8F7;" FontSize="28"
+                                          Foreground="{StaticResource MutedBrush}" />
+                            </Border>
+                            <TextBlock Text="还没有直播源" FontFamily="{StaticResource SerifFont}" FontSize="24"
+                                       Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" Margin="0,18,0,0" />
+                            <TextBlock Text="在上面粘贴 M3U / M3U8 或 TXT 频道表地址；订阅自带的直播源也会出现在这里。"
+                                       Style="{StaticResource BodyMutedText}" FontSize="13" HorizontalAlignment="Center"
+                                       TextAlignment="Center" MaxWidth="440" Margin="0,8,0,0" />
                         </StackPanel>
                     </StackPanel>
 

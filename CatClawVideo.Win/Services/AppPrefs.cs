@@ -169,6 +169,13 @@ public static class AppPrefs
         d.DanmakuBlockWords = NormalizeBlockWords(d.DanmakuBlockWords);
         d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
         d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
+        // 老版本只有单条 LiveApiUrl → 迁移成列表；列表与活动源保持同步
+        d.LiveApiUrls = (d.LiveApiUrls ?? new List<string>())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        d.SyncLiveUrls();
         d.LiveFavorites ??= new List<string>();
         d.SearchHistory = (d.SearchHistory ?? new List<string>())
             .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -402,7 +409,37 @@ public sealed class PrefsData
     // ── 直播 ─────────────────────────────────────────────────────
     public string LiveApiUrl { get; set; } = "";
 
+    /// <summary>
+    /// 已保存的直播源列表（对齐 Android 的 `Prefs.liveUrls`）。
+    /// <para>[LiveApiUrl] 始终是**当前使用中的那一条**；列表只负责管理多条源。
+    /// 老版本只有单条 [LiveApiUrl]，读取时自动迁移进列表。</para>
+    /// </summary>
+    public List<string> LiveApiUrls { get; set; } = new();
+
     public string LiveEpgUrl { get; set; } = "";
+
+    /// <summary>把当前使用的直播源同步进列表（保持第一位是活动源）。</summary>
+    public void SyncLiveUrls()
+    {
+        LiveApiUrls ??= new List<string>();
+        var active = (LiveApiUrl ?? "").Trim();
+        LiveApiUrls = LiveApiUrls
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (active.Length == 0)
+        {
+            LiveApiUrl = LiveApiUrls.FirstOrDefault() ?? "";
+            return;
+        }
+        // 只补齐缺失，不重排已有顺序：用户看到的列表顺序应当稳定
+        if (!LiveApiUrls.Any(x => string.Equals(x, active, StringComparison.OrdinalIgnoreCase)))
+        {
+            LiveApiUrls.Insert(0, active);
+        }
+        LiveApiUrl = active;
+    }
 
     /// <summary>收藏的频道名（"组|频道"）</summary>
     public List<string> LiveFavorites { get; set; } = new();
