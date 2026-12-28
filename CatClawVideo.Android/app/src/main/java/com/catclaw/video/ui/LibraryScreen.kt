@@ -1,6 +1,5 @@
 package com.catclaw.video.ui
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
@@ -56,6 +54,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -92,16 +91,13 @@ fun LibraryScreen(
     bottomBar: (@Composable () -> Unit)?,
     landscape: Boolean,
     onOpenItem: (VodItem) -> Unit,
-    onOpenSources: () -> Unit,
+    onOpenLocalFiles: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onGoHome: () -> Unit,
 ) {
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
-    val sites by container.sites.collectAsStateWithLifecycle()
-    val currentSite by container.currentSite.collectAsStateWithLifecycle()
-
     var tab by remember { mutableIntStateOf(0) }
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
@@ -124,7 +120,7 @@ fun LibraryScreen(
             if (!landscape) {
                 CatClawTopBar(
                     title = "我的",
-                    subtitle = "LIBRARY & ACCOUNT",
+                    subtitle = "LOCAL LIBRARY",
                 )
             }
         },
@@ -152,33 +148,28 @@ fun LibraryScreen(
         }
 
         if (landscape) {
-            // 横屏：左侧账号与入口固定，右侧独立滚动观看记录/收藏
+            // 横屏：左侧本地资料与入口固定，右侧独立滚动观看记录/收藏
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = Space.screenH, end = Space.screenH, top = Space.xs),
                 horizontalArrangement = Arrangement.spacedBy(Space.lg),
             ) {
-                LazyColumn(
+                // 左栏固定，不参与影片列表滚动；滚动只发生在右侧记录/收藏区域。
+                Column(
                     modifier = Modifier.width(360.dp).fillMaxHeight(),
-                    contentPadding = PaddingValues(bottom = Space.xl),
                     verticalArrangement = Arrangement.spacedBy(Space.sm),
                 ) {
-                    item(key = "header") {
-                        LibraryHeader(
-                            device = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}",
-                            sourceName = currentSite?.name ?: "未配置",
-                            favoriteCount = favorites.size,
-                            historyCount = history.size,
-                            siteCount = sites.count { it.playable },
-                            onOpenSources = onOpenSources,
-                            onOpenSettings = onOpenSettings,
-                            onClearHistory = {
-                                if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
-                            },
-                    onAbout = onOpenAbout,
-                        )
-                    }
+                    LibraryHeader(
+                        favoriteCount = favorites.size,
+                        historyCount = history.size,
+                        onOpenLocalFiles = onOpenLocalFiles,
+                        onOpenSettings = onOpenSettings,
+                        onClearHistory = {
+                            if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
+                        },
+                        onAbout = onOpenAbout,
+                    )
                 }
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -192,6 +183,7 @@ fun LibraryScreen(
                         history = history,
                         favorites = favorites,
                         favoriteColumns = 4,
+                        historyColumns = 3,
                         onOpenRow = openRow,
                         onRemoveRow = removeRow,
                         onGoHome = onGoHome,
@@ -211,17 +203,14 @@ fun LibraryScreen(
             ) {
                 item(key = "header") {
                     LibraryHeader(
-                        device = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}",
-                        sourceName = currentSite?.name ?: "未配置",
                         favoriteCount = favorites.size,
                         historyCount = history.size,
-                        siteCount = sites.count { it.playable },
-                        onOpenSources = onOpenSources,
+                        onOpenLocalFiles = onOpenLocalFiles,
                         onOpenSettings = onOpenSettings,
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
                         },
-                    onAbout = onOpenAbout,
+                        onAbout = onOpenAbout,
                     )
                 }
                 libraryBodyItems(
@@ -231,6 +220,7 @@ fun LibraryScreen(
                     history = history,
                     favorites = favorites,
                     favoriteColumns = 3,
+                    historyColumns = 1,
                     onOpenRow = openRow,
                     onRemoveRow = removeRow,
                     onGoHome = onGoHome,
@@ -261,35 +251,60 @@ fun LibraryScreen(
 
 @Composable
 private fun LibraryHeader(
-    device: String,
-    sourceName: String,
     favoriteCount: Int,
     historyCount: Int,
-    siteCount: Int,
-    onOpenSources: () -> Unit,
+    onOpenLocalFiles: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearHistory: () -> Unit,
     onAbout: () -> Unit,
 ) {
+    val colors = CatClaw.colors
     Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-        ProfileCard(
-            device = device,
-            sourceName = sourceName,
-            onSettings = onOpenSettings,
-        )
+        // 纯本地播放器不再显示头像、账号、设备型号或站点信息。
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(colors.surfaceElevated, colors.surface),
+                    )
+                )
+                .border(1.dp, colors.hairline, RoundedCornerShape(18.dp))
+                .padding(18.dp),
+        ) {
+            Text(
+                text = "LOCAL LIBRARY / 本地",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.sp,
+                ),
+                color = colors.brand,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "本地资料库",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                color = colors.textPrimary,
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = "纯本地播放，不上传观看数据。记录、收藏和文件都只保存在这台设备。",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+            )
+            Spacer(Modifier.height(13.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                StatBox("$favoriteCount", "收藏", Modifier.weight(1f))
+                StatBox("$historyCount", "观看记录", Modifier.weight(1f))
+                StatBox("本地", "播放模式", Modifier.weight(1f))
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
         ) {
-            StatBox("$favoriteCount", "收藏", Modifier.weight(1f))
-            StatBox("$historyCount", "观看记录", Modifier.weight(1f))
-            StatBox("$siteCount", "可用站点", Modifier.weight(1f))
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Space.sm),
-        ) {
-            QuickAction(Icons.Default.Storage, "源配置", onOpenSources, Modifier.weight(1f))
+            QuickAction(Icons.Default.Storage, "本地文件", onOpenLocalFiles, Modifier.weight(1f))
             QuickAction(Icons.Default.Settings, "设置", onOpenSettings, Modifier.weight(1f))
             QuickAction(Icons.Default.DeleteOutline, "清空记录", onClearHistory, Modifier.weight(1f))
             QuickAction(Icons.Default.Info, "关于", onAbout, Modifier.weight(1f))
@@ -307,6 +322,7 @@ private fun LazyListScope.libraryBodyItems(
     history: List<VideoDatabase.HistoryRow>,
     favorites: List<VideoDatabase.HistoryRow>,
     favoriteColumns: Int,
+    historyColumns: Int,
     onOpenRow: (VideoDatabase.HistoryRow) -> Unit,
     onRemoveRow: (VideoDatabase.HistoryRow) -> Unit,
     onGoHome: () -> Unit,
@@ -338,13 +354,35 @@ private fun LazyListScope.libraryBodyItems(
                     onAction = onGoHome,
                 )
             }
-        } else {
+        } else if (historyColumns <= 1) {
             items(history, key = { "${it.sourceKey}#${it.itemId}" }) { row ->
                 HistoryRowCard(
                     row = row,
                     onClick = { onOpenRow(row) },
                     onRemove = { onRemoveRow(row) },
                 )
+            }
+        } else {
+            items(
+                history.chunked(historyColumns),
+                key = { chunk -> chunk.joinToString("|") { "${it.sourceKey}#${it.itemId}" } },
+            ) { chunk ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    chunk.forEach { row ->
+                        HistoryRowCard(
+                            row = row,
+                            onClick = { onOpenRow(row) },
+                            onRemove = { onRemoveRow(row) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(historyColumns - chunk.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     } else {
@@ -385,72 +423,6 @@ private fun LazyListScope.libraryBodyItems(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ProfileCard(
-    device: String,
-    sourceName: String,
-    onSettings: () -> Unit,
-) {
-    val colors = CatClaw.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(colors.surfaceElevated, colors.surface),
-                )
-            )
-            .border(1.dp, colors.hairline, RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Brush.linearGradient(listOf(colors.brandSecondary, colors.brand))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Default.Pets, contentDescription = null, tint = colors.onBrand, modifier = Modifier.size(26.dp))
-        }
-        Spacer(Modifier.width(Space.md))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "猫爪用户",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = colors.textPrimary,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(4.dp)
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(colors.success),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = device,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = "当前源：$sourceName",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(onClick = onSettings) {
-            Icon(Icons.Default.Settings, contentDescription = "设置", tint = colors.textSecondary)
         }
     }
 }
@@ -519,6 +491,7 @@ private fun HistoryRowCard(
     row: VideoDatabase.HistoryRow,
     onClick: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = CatClaw.colors
     val fraction = if (row.durationMs > 0) {
@@ -527,7 +500,7 @@ private fun HistoryRowCard(
         0f
     }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surface)

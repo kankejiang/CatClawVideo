@@ -440,7 +440,7 @@ private fun MainShell(
                         bottomBar = bottomBar,
                         landscape = landscape,
                         onOpenItem = openDetail,
-                        onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
+                        onOpenLocalFiles = { rootNav.navigate(Routes.LOCAL_FILES) },
                         onOpenSettings = { rootNav.navigate(Routes.SETTINGS) },
                         onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
                         onGoHome = { switchTab(MainTab.Home) },
