@@ -90,6 +90,23 @@ public static class TinydroidRuntimeService
     /// <summary>随程序目录放置的运行时（可选，绿色版）。</summary>
     private static string BundledDir => Path.Combine(AppContext.BaseDirectory, "Tinydroid");
 
+    /// <summary>安装包内置的运行时压缩包（tinydroid\tinydroid-v0.11.4.zip），首次启动自动解压到用户数据目录。</summary>
+    public static string? BundledZipPath
+    {
+        get
+        {
+            var candidates = new[]
+            {
+                Path.Combine(AppContext.BaseDirectory, "tinydroid", AssetName),
+                Path.Combine(AppContext.BaseDirectory, "runtime", AssetName),
+            };
+            return candidates.FirstOrDefault(File.Exists);
+        }
+    }
+
+    /// <summary>安装包是否内置了运行时压缩包（内置时无需联网下载）。</summary>
+    public static bool HasBundledZip => BundledZipPath is not null;
+
     public static TinydroidRuntimeStatus Status
     {
         get
@@ -369,6 +386,19 @@ public static class TinydroidRuntimeService
         }
     }
 
+    /// <summary>
+    /// 安装包内置了运行时压缩包时，启动后后台静默解压到用户数据目录（不联网）。
+    /// 已安装 / 无内置包时直接返回；正在下载或解压时复用同一任务。
+    /// </summary>
+    public static Task EnsureBundledInstalledAsync()
+    {
+        if (IsInstalled || BundledZipPath is null)
+        {
+            return Task.CompletedTask;
+        }
+        return StartDownloadAsync();
+    }
+
     private static async Task RunDownloadAsync(CancellationToken ct)
     {
         try
@@ -377,6 +407,29 @@ public static class TinydroidRuntimeService
             {
                 UpdateStatus("idle", 0, 0, "");
                 return;
+            }
+            // 安装包内置了运行时压缩包：直接解压，无需联网下载。
+            var bundled = BundledZipPath;
+            if (bundled is not null)
+            {
+                var bundledValid = false;
+                try
+                {
+                    ValidateZip(bundled);
+                    bundledValid = true;
+                }
+                catch
+                {
+                    // 内置包损坏时退回联网下载
+                }
+                if (bundledValid)
+                {
+                    const string bundledMessage = "正在解压内置 Tinydroid 运行时…";
+                    UpdateStatus("extracting", 0, 0, bundledMessage, "内置运行时");
+                    await InstallZipCoreAsync(bundled, deleteZipAfter: false, ct, bundledMessage).ConfigureAwait(false);
+                    UpdateStatus("idle", 0, 0, "");
+                    return;
+                }
             }
             Directory.CreateDirectory(DownloadDir);
             UpdateStatus("downloading", 0, 0, "正在连接下载源…");
@@ -568,7 +621,8 @@ public static class TinydroidRuntimeService
         }
     }
 
-    private static async Task InstallZipCoreAsync(string zipPath, bool deleteZipAfter, CancellationToken ct)
+    private static async Task InstallZipCoreAsync(string zipPath, bool deleteZipAfter, CancellationToken ct,
+        string extractingMessage = "正在解压 Tinydroid 运行时…")
     {
         Directory.CreateDirectory(InstallRoot);
         var staging = Path.Combine(InstallRoot, "Tinydroid.staging-" + Guid.NewGuid().ToString("N")[..8]);
@@ -642,7 +696,7 @@ public static class TinydroidRuntimeService
                     if (now - lastReport >= 200)
                     {
                         lastReport = now;
-                        UpdateStatus("extracting", done, Math.Max(1, total), "正在解压 Tinydroid 运行时…");
+                        UpdateStatus("extracting", done, Math.Max(1, total), extractingMessage);
                     }
                 }
             }

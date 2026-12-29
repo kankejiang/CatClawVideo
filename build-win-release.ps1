@@ -116,8 +116,9 @@ if (-not (Test-Path $pri)) {
 Write-Host ""
 Write-Host "[2.5/3] 打包 JavaBridge…" -ForegroundColor Yellow
 $javaSrc = Join-Path $root "JavaBridge"
-# 运行方案统一为 Tinydroid：运行时（约 50 MB）由应用在「设置 → 运行方案」里按需下载，
-# 主安装包只带 JavaBridge（普通源 JVM 桥）与 Tinydroid 桥 APK（tinydroid\catclaw-bridge.apk）。
+# 运行方案统一为 Tinydroid：主安装包带 JavaBridge（普通源 JVM 桥）、Tinydroid 桥 APK
+# （tinydroid\catclaw-bridge.apk）以及 Tinydroid 运行时 zip（tinydroid\tinydroid-v0.11.4.zip，约 47 MB），
+# 首次启动由应用自动解压到用户数据目录，无需联网下载。
 $javaRequired = @(
     "jre\bin\java.exe",
     "bridge.jar",
@@ -153,8 +154,34 @@ if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\jre 失败" -Foreground
 Invoke-Native { & robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "vendor") /MIR /NFL /NDL /NJH /NJS /NP } | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
 
+# Tinydroid 运行时（约 47 MB zip）：随主安装包内置，首次启动自动解压到用户数据目录，无需联网下载。
+$tinyVer = "v0.11.4"
+$tinyZipName = "tinydroid-$tinyVer.zip"
+$tinyZipSha = "2165f657ab6d0a31c1715be8cfbaf0be1a89d60b59895954f97e263cf1cdadd5"
+$tinyCache = Join-Path $root "native\$tinyZipName"
+if (-not (Test-Path $tinyCache) -or
+    ((Get-FileHash -LiteralPath $tinyCache -Algorithm SHA256).Hash.ToLower() -ne $tinyZipSha)) {
+    $tinyUrl = "https://github.com/zhinea/tinydroid/releases/download/$tinyVer/$tinyZipName"
+    Write-Host "  下载 Tinydroid 运行时：$tinyUrl" -ForegroundColor Yellow
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        Invoke-Native { & $curl.Source -L --fail --retry 3 -o $tinyCache $tinyUrl }
+    } else {
+        Invoke-Native { & Invoke-WebRequest -Uri $tinyUrl -OutFile $tinyCache -UseBasicParsing }
+    }
+    if (-not (Test-Path $tinyCache) -or
+        ((Get-FileHash -LiteralPath $tinyCache -Algorithm SHA256).Hash.ToLower() -ne $tinyZipSha)) {
+        Write-Host "Tinydroid 运行时压缩包缺失或 SHA256 不匹配：$tinyCache" -ForegroundColor Red
+        Pause-And-Exit 1
+    }
+}
+$tinyDstDir = Join-Path $publishDir "tinydroid"
+New-Item -ItemType Directory -Force -Path $tinyDstDir | Out-Null
+Copy-Item -LiteralPath $tinyCache -Destination (Join-Path $tinyDstDir $tinyZipName) -Force
+Write-Host "  已内置 Tinydroid 运行时：tinydroid\$tinyZipName"
+
 $pubSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
-Write-Host ("  发布目录: {0} MB（含 JavaBridge 与 Tinydroid 桥 APK，不含按需下载的 Tinydroid 运行时）" -f [math]::Round($pubSize / 1MB, 1))
+Write-Host ("  发布目录: {0} MB（含 JavaBridge、Tinydroid 桥 APK 与内置运行时）" -f [math]::Round($pubSize / 1MB, 1))
 
 Write-Host ""
 Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
@@ -168,9 +195,9 @@ if (Test-Path $setup) {
     $f = Get-Item $setup
     Write-Host ""
     Write-Host "=== 打包完成 ===" -ForegroundColor Green
-    Write-Host "  安装包（Tinydroid 方案，不含运行时本体）: $($f.FullName)"
+    Write-Host "  安装包（Tinydroid 方案，内置运行时）: $($f.FullName)"
     Write-Host "  大小: $([math]::Round($f.Length / 1MB, 2)) MB"
-    Write-Host "  Tinydroid 运行时由应用在「设置 → 运行方案」里按需下载，无需另行打包上传"
+    Write-Host "  Tinydroid 运行时已随安装包内置，首次启动自动解压到用户数据目录"
 } else {
     Write-Host "未找到 $setup，请检查 release\windows 目录。" -ForegroundColor Yellow
 }

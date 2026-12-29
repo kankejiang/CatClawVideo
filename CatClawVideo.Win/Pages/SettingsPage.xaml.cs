@@ -579,7 +579,7 @@ public sealed partial class SettingsPage : Page
         RuntimeModeSummaryText.Text = "Tinydroid 方案 · 单进程 Android 11 兼容层，原生运行加固源";
         RuntimeModeDetailText.Text =
             "订阅里的 jar 爬虫统一由 Tinydroid 运行时解析：单进程 Android 11（API 30）兼容层，体积小、启动快，能直接跑 ftyguard 加固源。\n" +
-            "代价：需要下载约 50 MB 运行时；首次启动需要几秒钟；同时只能运行一个 Tinydroid 实例。";
+            "运行时随安装包内置，首次启动自动解压到用户数据目录，无需另外下载；同时只能运行一个 Tinydroid 实例。";
 
         RefreshTinydroidRuntimeUi(muted, ok, bad);
     }
@@ -591,6 +591,7 @@ public sealed partial class SettingsPage : Page
         var busy = status.IsBusy;
         var installedDir = TinydroidRuntimeService.ResolveRuntimeDir();
         var installed = installedDir is not null;
+        var bundled = TinydroidRuntimeService.HasBundledZip;
 
         TinyProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
@@ -607,16 +608,21 @@ public sealed partial class SettingsPage : Page
                     : (status.BytesReceived <= 0
                         ? (string.IsNullOrWhiteSpace(status.Message) ? "正在连接下载服务器…" : status.Message) + source
                         : $"已下载 {TinydroidRuntimeService.FormatBytes(status.BytesReceived)}…{source}"))
-                : (status.TotalBytes > 0 ? $"正在解压… {status.Percent:0}%" : "正在解压…");
+                : (status.TotalBytes > 0
+                    ? $"正在解压… {status.Percent:0}%"
+                    : (string.IsNullOrWhiteSpace(status.Message) ? "正在解压…" : status.Message));
         }
 
         TinyDownloadButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
         TinyCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         TinyLocalButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
-        TinyRemoveButton.Visibility = !busy && TinydroidRuntimeService.IsInstalledInAppData
+        // 内置运行时被删除后下次启动仍会自动解压，因此内置时不给删除入口
+        TinyRemoveButton.Visibility = !busy && TinydroidRuntimeService.IsInstalledInAppData && !bundled
             ? Visibility.Visible
             : Visibility.Collapsed;
-        TinyDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
+        TinyDownloadButton.Content = status.Stage == "failed"
+            ? (bundled ? "重试解压" : "重试下载")
+            : (bundled ? "解压内置运行时" : "下载运行时");
 
         if (busy)
         {
@@ -627,7 +633,7 @@ public sealed partial class SettingsPage : Page
         if (installed)
         {
             var where = string.Equals(installedDir, TinydroidRuntimeService.InstallDir, StringComparison.OrdinalIgnoreCase)
-                ? "用户数据目录"
+                ? (bundled ? "内置运行时 · 用户数据目录" : "用户数据目录")
                 : "程序安装目录";
             TinyRuntimeStateText.Text =
                 $"已就绪 · 占用 {TinydroidRuntimeService.FormatBytes(TinydroidRuntimeService.InstalledSizeBytes)} · {where}";
@@ -636,11 +642,11 @@ public sealed partial class SettingsPage : Page
         }
         if (status.Stage == "failed")
         {
-            TinyRuntimeStateText.Text = "下载失败：" + status.Message;
+            TinyRuntimeStateText.Text = (bundled ? "解压失败：" : "下载失败：") + status.Message;
             TinyRuntimeStateText.Foreground = bad;
             return;
         }
-        TinyRuntimeStateText.Text = "未下载 · 约 50 MB";
+        TinyRuntimeStateText.Text = bundled ? "内置运行时待解压" : "未下载 · 约 50 MB";
         TinyRuntimeStateText.Foreground = muted;
     }
 

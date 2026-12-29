@@ -100,7 +100,7 @@
                         <TextBlock Text="STEP 2 / 运行方案" Style="{StaticResource EyebrowText}" />
                         <TextBlock Text="准备 Tinydroid 运行时" Style="{StaticResource SerifPageTitle}"
                                    FontSize="46" Margin="0,14,0,0" />
-                        <TextBlock Text="订阅里的 jar 爬虫统一由 Tinydroid 运行时解析（单进程 Android 11 兼容层，能解析 ftyguard 加固源）。首次使用需要下载约 50 MB 运行时。"
+                        <TextBlock Text="订阅里的 jar 爬虫统一由 Tinydroid 运行时解析（单进程 Android 11 兼容层，能解析 ftyguard 加固源）。运行时已随安装包内置，首次启动会自动解压。"
                                    Style="{StaticResource BodyMutedText}" FontSize="14"
                                    TextWrapping="Wrap" Margin="0,16,0,0" MaxWidth="820" HorizontalAlignment="Left" />
 
@@ -132,13 +132,13 @@
                                     <StackPanel>
                                         <TextBlock Text="Tinydroid 运行时" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{StaticResource PaperBrush}" />
-                                        <TextBlock x:Name="TinyRuntimeStateText" Text="未下载 · 约 50 MB"
+                                        <TextBlock x:Name="TinyRuntimeStateText" Text="内置运行时待解压"
                                                    Style="{StaticResource MonoFaintText}" Margin="0,3,0,0"
                                                    TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Spacing="8"
                                                 HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Button x:Name="TinyDownloadButton" Content="下载运行时"
+                                        <Button x:Name="TinyDownloadButton" Content="解压内置运行时"
                                                 Style="{StaticResource SmallGhostButtonStyle}"
                                                 Click="TinyDownload_Click"
                                                 AutomationProperties.Name="下载 Tinydroid 运行时" />

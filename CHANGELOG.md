@@ -8,8 +8,8 @@
 
 ### Windows
 - **Tinydroid 方案**：新增 `TinydroidRuntimeService` 与内置 `AdbClient`（直连 adb 协议，不依赖 adb.exe）；
-  运行时在「设置 → 运行方案」按需下载或本地包安装，自动安装桥 APK、转发桥/壳代理/GoProxy 端口，
-  Tinydroid 以隐藏窗口后台启动。
+  运行时（v0.11.4，约 50 MB）随 Windows 安装包内置，首次启动自动解压到用户数据目录（无需联网下载，也支持本地 zip 安装），
+  自动安装桥 APK、转发桥/壳代理/GoProxy 端口，Tinydroid 以隐藏窗口后台启动。
 - **移除旧方案**：删除轻量方案与 QEMU 虚拟机方案（含 `QemuRuntimeService`、WHPX 探测与运行时管理界面）；
   旧 prefs 里的 `lite` / `vm` 自动迁移为 `tinydroid`。
 - **壳流与播放修复**：修复夸父盘原画等加固壳流挂死（guest 日志限流、栈探活自愈、流透传）；
@@ -26,7 +26,8 @@
 - 适配裤佬订阅 `type=4` 站点（按 MacCMS 接管）并缓存 Python 脚本（12 小时，原子改名）。
 
 ### 验证
-- Windows `0.6.5` 安装包构建成功；`CatClawVideo.exe` 文件版本 `0.6.5.0`；自检通过。
+- Windows `0.6.5` 安装包构建成功（内置 `tinydroid\tinydroid-v0.11.4.zip`，首次启动自动解压）；
+  `CatClawVideo.exe` 文件版本 `0.6.5.0`；自检通过。
 - Android `arm64-v8a` / `armeabi-v7a` 双包构建成功；`versionCode 22 / versionName 0.6.5`；
   `apksigner` 验签与上版证书一致。
 

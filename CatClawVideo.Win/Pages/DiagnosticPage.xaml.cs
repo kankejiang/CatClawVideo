@@ -184,7 +184,9 @@ public sealed partial class DiagnosticPage : Page
         var tinyApk = TinydroidRuntimeService.ResolveBridgeApk();
         AddCheck("Tinydroid 运行时", tinyDir is not null && tinyApk is not null,
             tinyDir is null
-                ? "未下载 Tinydroid 运行时（设置 → 运行方案 下载）"
+                ? (TinydroidRuntimeService.HasBundledZip
+                    ? "内置 Tinydroid 运行时待解压（首次启动自动解压）"
+                    : "未下载 Tinydroid 运行时（设置 → 运行方案 下载）")
                 : tinyApk is null
                     ? "缺少 tinydroid\\catclaw-bridge.apk"
                     : $"已就绪 · {tinyDir}");

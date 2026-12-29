@@ -100,10 +100,10 @@
                                                 <TextBlock Text="Tinydroid 运行时" FontSize="12.5" FontWeight="SemiBold"
                                                            Foreground="{StaticResource PaperBrush}" />
                                                 <TextBlock x:Name="TinyRuntimeStateText"
-                                                           Text="未下载 · 约 50 MB"
+                                                           Text="内置运行时待解压"
                                                            Style="{StaticResource MonoFaintText}" Margin="0,3,0,0"
                                                            TextWrapping="Wrap" />
-                                                <TextBlock Text="单进程 Android 11 兼容层（arm64-v8a），加固源可原生运行；下载约 50 MB。"
+                                                <TextBlock Text="单进程 Android 11 兼容层（arm64-v8a），加固源可原生运行；运行时已随安装包内置。"
                                                            Style="{StaticResource MonoFaintText}" FontSize="10"
                                                            TextWrapping="Wrap" Margin="0,3,0,0" />
                                             </StackPanel>
@@ -111,7 +111,7 @@
                                                         VerticalAlignment="Center">
                                                 <Button x:Name="TinyDownloadButton"
                                                         Style="{StaticResource SmallGhostButtonStyle}"
-                                                        Click="TinyDownload_Click" Content="下载运行时" />
+                                                        Click="TinyDownload_Click" Content="解压内置运行时" />
                                                 <Button x:Name="TinyCancelButton"
                                                         Style="{StaticResource SmallGhostButtonStyle}"
                                                         Click="TinyCancel_Click" Content="取消下载"

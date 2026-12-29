@@ -59,7 +59,9 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         // Tinydroid 运行时下载/安装完成后，立刻后台预热，用户接着导入/解析源时不用再等冷启动。
-                TinydroidRuntimeService.Changed += OnTinydroidRuntimeChanged;
+        TinydroidRuntimeService.Changed += OnTinydroidRuntimeChanged;
+        // 安装包内置了 Tinydroid 运行时：启动后在后台解压到用户数据目录（无需联网）。
+        _ = TinydroidRuntimeService.EnsureBundledInstalledAsync();
         RailVersionText.Text = "V " + ConfigBackupService.AppVersion;
         _railItems = new()
         {

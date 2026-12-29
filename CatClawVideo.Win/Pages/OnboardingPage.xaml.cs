@@ -129,6 +129,7 @@ public sealed partial class OnboardingPage : Page
         var status = TinydroidRuntimeService.Status;
         var busy = status.IsBusy;
         var installed = TinydroidRuntimeService.ResolveRuntimeDir() is not null;
+        var bundled = TinydroidRuntimeService.HasBundledZip;
 
         TinyDownloadBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
@@ -143,7 +144,9 @@ public sealed partial class OnboardingPage : Page
         TinyDownloadButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
         TinyCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         TinyLocalButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-        TinyDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
+        TinyDownloadButton.Content = status.Stage == "failed"
+            ? (bundled ? "重试解压" : "重试下载")
+            : (bundled ? "解压内置运行时" : "下载运行时");
 
         TinyDownloadText.Foreground = muted;
         if (busy)
@@ -171,7 +174,7 @@ public sealed partial class OnboardingPage : Page
             {
                 TinyDownloadText.Text = status.TotalBytes > 0
                     ? $"正在解压… {status.Percent:0}%"
-                    : "正在解压…";
+                    : (string.IsNullOrWhiteSpace(status.Message) ? "正在解压…" : status.Message);
             }
             return;
         }
@@ -181,7 +184,7 @@ public sealed partial class OnboardingPage : Page
             TinyRuntimeStateText.Text =
                 $"已就绪 · 占用 {TinydroidRuntimeService.FormatBytes(TinydroidRuntimeService.InstalledSizeBytes)}";
             TinyRuntimeStateText.Foreground = ok;
-            TinyDownloadText.Text = "运行时已下载。遇到加固源时会自动启动它。";
+            TinyDownloadText.Text = "运行时已就绪。遇到加固源时会自动启动它。";
             TinyDownloadButton.Visibility = Visibility.Collapsed;
             TinyLocalButton.Visibility = Visibility.Collapsed;
             return;
@@ -189,15 +192,19 @@ public sealed partial class OnboardingPage : Page
 
         if (status.Stage == "failed")
         {
-            TinyRuntimeStateText.Text = "下载失败：" + status.Message;
+            TinyRuntimeStateText.Text = (bundled ? "解压失败：" : "下载失败：") + status.Message;
             TinyRuntimeStateText.Foreground = bad;
-            TinyDownloadText.Text = "可以重试下载，或从本地压缩包安装；也可以先点「下一步」跳过。";
+            TinyDownloadText.Text = bundled
+                ? "可以点「重试解压」，或从本地压缩包安装；也可以先点「下一步」跳过。"
+                : "可以重试下载，或从本地压缩包安装；也可以先点「下一步」跳过。";
             return;
         }
 
-        TinyRuntimeStateText.Text = "未下载 · 约 50 MB";
+        TinyRuntimeStateText.Text = bundled ? "内置运行时待解压" : "未下载 · 约 50 MB";
         TinyRuntimeStateText.Foreground = muted;
-        TinyDownloadText.Text = "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。";
+        TinyDownloadText.Text = bundled
+            ? "安装包已内置运行时，稍等片刻会自动解压完成；也可以先点「下一步」跳过。"
+            : "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。";
     }
 
     private void TinyDownload_Click(object sender, RoutedEventArgs e)
@@ -303,7 +310,9 @@ public sealed partial class OnboardingPage : Page
     {
         if (!TinydroidRuntimeService.IsInstalled)
         {
-            RuntimeNotice.Text = "Tinydroid 运行时还没下载：之后在「设置 → 运行方案」里下载约 50 MB 的运行时，加固源才能解析。";
+            RuntimeNotice.Text = TinydroidRuntimeService.HasBundledZip
+                ? "Tinydroid 内置运行时正在解压，稍等片刻后加固源即可解析。"
+                : "Tinydroid 运行时还没下载：之后在「设置 → 运行方案」里下载约 50 MB 的运行时，加固源才能解析。";
             RuntimeNotice.Visibility = Visibility.Visible;
         }
         else

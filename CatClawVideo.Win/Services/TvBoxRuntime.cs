@@ -2242,7 +2242,9 @@ public sealed class TvBoxRuntime : IDisposable
     {
         if (TinydroidRuntimeService.ResolveRuntimeDir() is null)
         {
-            return "Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。";
+            return TinydroidRuntimeService.HasBundledZip
+                ? "Tinydroid 内置运行时正在解压，请稍候重试。"
+                : "Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。";
         }
         if (TinydroidRuntimeService.ResolveBridgeApk() is null)
         {
@@ -2342,7 +2344,9 @@ public sealed class TvBoxRuntime : IDisposable
     private async Task EnsureTinydroidLockedAsync()
     {
         var runtimeDir = TinydroidRuntimeService.ResolveRuntimeDir()
-            ?? throw new InvalidOperationException("Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。");
+            ?? throw new InvalidOperationException(TinydroidRuntimeService.HasBundledZip
+                ? "Tinydroid 内置运行时正在解压，请稍候重试。"
+                : "Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。");
         var exe = TinydroidRuntimeService.ResolveExe()
             ?? throw new InvalidOperationException("Tinydroid 运行时目录里找不到 tinydroid*.exe：" + runtimeDir);
         var apkPath = TinydroidRuntimeService.ResolveBridgeApk()
