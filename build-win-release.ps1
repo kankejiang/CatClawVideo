@@ -116,12 +116,12 @@ if (-not (Test-Path $pri)) {
 Write-Host ""
 Write-Host "[2.5/3] 打包 JavaBridge…" -ForegroundColor Yellow
 $javaSrc = Join-Path $root "JavaBridge"
-# 虚拟机运行时（约 350 MB）不再进主安装包，也不再由本仓库打包：应用在用户选「虚拟机方案」时
-# 直接从兄弟仓库 CatClaw.Qemu 的 Release vm-assets-v2/qemu-guest-win64.zip 按需下载（带镜像加速）。
-# 主安装包只保留轻量方案所需的 JavaBridge。
+# 运行方案统一为 Tinydroid：运行时（约 50 MB）由应用在「设置 → 运行方案」里按需下载，
+# 主安装包只带 JavaBridge（普通源 JVM 桥）与 Tinydroid 桥 APK（tinydroid\catclaw-bridge.apk）。
 $javaRequired = @(
     "jre\bin\java.exe",
     "bridge.jar",
+    "tinydroid\catclaw-bridge.apk",
     "vendor\deps\org-json.jar",
     "vendor\dex2jar"
 )
@@ -130,10 +130,6 @@ foreach ($rel in $javaRequired) {
         Write-Host "缺少 JavaBridge 文件：JavaBridge\$rel" -ForegroundColor Red
         Pause-And-Exit 1
     }
-}
-if (-not (Test-Path (Join-Path $publishDir "catclaw-art-host.exe"))) {
-    Write-Host "发布产物缺少 catclaw-art-host.exe（先跑 tools\build-art-host.bat）" -ForegroundColor Red
-    Pause-And-Exit 1
 }
 
 # 清掉 publish 里可能残留的旧版 QemuGuest（0.5.1 及更早由本脚本拷进去过），
@@ -158,7 +154,7 @@ Invoke-Native { & robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "ve
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
 
 $pubSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
-Write-Host ("  发布目录: {0} MB（含 JavaBridge，不含可选虚拟机运行时）" -f [math]::Round($pubSize / 1MB, 1))
+Write-Host ("  发布目录: {0} MB（含 JavaBridge 与 Tinydroid 桥 APK，不含按需下载的 Tinydroid 运行时）" -f [math]::Round($pubSize / 1MB, 1))
 
 Write-Host ""
 Write-Host "[3/3] 编译安装程序（Inno Setup）…" -ForegroundColor Yellow
@@ -172,9 +168,9 @@ if (Test-Path $setup) {
     $f = Get-Item $setup
     Write-Host ""
     Write-Host "=== 打包完成 ===" -ForegroundColor Green
-    Write-Host "  安装包（轻量方案，不含虚拟机运行时）: $($f.FullName)"
+    Write-Host "  安装包（Tinydroid 方案，不含运行时本体）: $($f.FullName)"
     Write-Host "  大小: $([math]::Round($f.Length / 1MB, 2)) MB"
-    Write-Host "  虚拟机方案运行时由应用从 CatClaw.Qemu Release vm-assets-v2/qemu-guest-win64.zip 按需下载，无需另行打包上传"
+    Write-Host "  Tinydroid 运行时由应用在「设置 → 运行方案」里按需下载，无需另行打包上传"
 } else {
     Write-Host "未找到 $setup，请检查 release\windows 目录。" -ForegroundColor Yellow
 }

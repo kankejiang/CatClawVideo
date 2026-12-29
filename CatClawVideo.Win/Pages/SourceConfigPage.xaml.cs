@@ -80,7 +80,7 @@ public sealed partial class SourceConfigPage : Page
             _sources.Add(row.WithStatus($"已导入 · {item.SiteCount} 个站点", true,
                 count: item.SiteCount, countUnit: "个站点", canSwitchSite: true,
                 kind: TvBoxConfigService.SnapshotNeedsArt(item.CachePath)
-                    ? "tvbox · ftyguard 加固（需虚拟机方案）"
+                    ? "tvbox · ftyguard 加固（需 Tinydroid 运行时）"
                     : "tvbox · 已导入"));
         }
     }
@@ -610,13 +610,14 @@ public sealed partial class SourceConfigPage : Page
                 count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
                 cachePath: saved?.CachePath ?? "",
                 kind: usability is not null
-                    ? "tvbox · ftyguard 加固（需虚拟机方案）"
+                    ? "tvbox · ftyguard 加固（需 Tinydroid 运行时）"
                     : config.Sites.Any(PythonSpiderRuntime.IsPythonSite)
                         ? "python · 已导入"
                         : "tvbox · 已导入");
         }
         catch (Exception ex)
         {
+            TvBoxConfigService.LogImportFailure(address, ex);
             _sources[index] = row.WithStatus($"失败：{Short(ex.Message)}", false);
         }
         RefreshUi();
@@ -646,10 +647,11 @@ public sealed partial class SourceConfigPage : Page
                 $"已导入 · {config.Sites.Count} 个站点", true,
                 count: config.Sites.Count, countUnit: "个站点", canSwitchSite: true,
                 cachePath: saved?.CachePath ?? "",
-                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需虚拟机方案）");
+                kind: usability is null ? "tvbox · 已导入" : "tvbox · ftyguard 加固（需 Tinydroid 运行时）");
         }
         catch (Exception ex)
         {
+            TvBoxConfigService.LogImportFailure(row.Address, ex);
             _sources[index] = row.WithStatus($"失败：{Short(ex.Message)}", false);
         }
         RefreshUi();

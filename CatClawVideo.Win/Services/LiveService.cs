@@ -141,7 +141,7 @@ public static class LiveService
                 {
                     url = ReadString(item, "api");
                 }
-                var type = item.TryGetProperty("type", out var t) && t.TryGetInt32(out var n) ? n : 0;
+                var type = item.TryGetProperty("type", out var t) && JsonNum.TryGetInt32(t, out var n) ? n : 0;
                 var isSpider = type == 3 ||
                                url.EndsWith(".py", StringComparison.OrdinalIgnoreCase) ||
                                url.EndsWith(".js", StringComparison.OrdinalIgnoreCase);

@@ -179,10 +179,15 @@ public sealed partial class DiagnosticPage : Page
             AddCheck("ART 桥通道", false, ex.Message);
         }
 
-        // 3) 虚拟化平台（ART guest 需要 WHPX）
-        var whpx = File.Exists(@"C:\Windows\System32\WinHvPlatform.dll");
-        AddCheck("虚拟化（WHPX）", whpx,
-            whpx ? "WinHvPlatform.dll 存在" : "缺少 WinHvPlatform.dll，ART guest 可能起不来");
+        // 3) Tinydroid 运行时
+        var tinyDir = TinydroidRuntimeService.ResolveRuntimeDir();
+        var tinyApk = TinydroidRuntimeService.ResolveBridgeApk();
+        AddCheck("Tinydroid 运行时", tinyDir is not null && tinyApk is not null,
+            tinyDir is null
+                ? "未下载 Tinydroid 运行时（设置 → 运行方案 下载）"
+                : tinyApk is null
+                    ? "缺少 tinydroid\\catclaw-bridge.apk"
+                    : $"已就绪 · {tinyDir}");
 
         // 4) 片源
         var sourcePath = TvBoxConfigService.CurrentImportPath;

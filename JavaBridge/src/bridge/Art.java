@@ -30,9 +30,50 @@ public final class Art {
 
     private Art() { }
 
-    /** ART 里 {@code java.vm.name} 恒为 "Dalvik"；桌面 JRE 是 "OpenJDK 64-Bit Server VM"。 */
+    /**
+     * 第三种运行方案（Tinydroid / 真 Android 进程）：APK 入口拿到真实 Application Context 后
+     * 通过 {@link #setAndroidContext} 传进来。此时不再用桩 App / 桩 AssetManager，而是复用真框架。
+     */
+    private static volatile Context sRealContext;
+
+    public static void setAndroidContext(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext();
+            sRealContext = app != null ? app : ctx;
+        } catch (Throwable t) {
+            sRealContext = ctx;
+        }
+        System.err.println("[art] 真 Android Context 已接入: " + sRealContext.getClass().getName());
+    }
+
+    public static boolean onRealAndroid() {
+        return sRealContext != null;
+    }
+
+    /**
+     * 真 Android 上宿主仍按 QEMU guest 的路径发文件（/data/cache/sharedb/xxx.jar），
+     * 但普通 App 进程不能写 /data/cache；映射到 data.dir 下。QEMU guest / 桌面 JVM 原样返回。
+     */
+    public static String localPath(String p) {
+        if (p == null || p.isEmpty() || sRealContext == null) return p;
+        String base = System.getProperty("data.dir", ".");
+        if (p.equals("/data/cache/sharedb")) return new File(base, "sharedb").getAbsolutePath();
+        if (p.startsWith("/data/cache/sharedb/")) {
+            return new File(new File(base, "sharedb"), p.substring("/data/cache/sharedb/".length())).getAbsolutePath();
+        }
+        if (p.startsWith("/data/catclaw/shared_prefs/")) {
+            return new File(new File(base, "shared_prefs"), p.substring("/data/catclaw/shared_prefs/".length())).getAbsolutePath();
+        }
+        if (p.startsWith("/data/cache/")) {
+            return new File(new File(base, "cache"), p.substring("/data/cache/".length())).getAbsolutePath();
+        }
+        return p;
+    }
+
+    /** ART 里 {@code java.vm.name} 恒为 "Dalvik"；Tinydroid 里由 sRealContext 判定；桌面 JRE 为 false。 */
     public static boolean onArt() {
-        return "Dalvik".equals(System.getProperty("java.vm.name"));
+        return sRealContext != null || "Dalvik".equals(System.getProperty("java.vm.name"));
     }
 
     static File dir(String name) {
@@ -157,6 +198,50 @@ public final class Art {
             }
         }
         return app();
+    }
+
+    /**
+     * 真 Android（Tinydroid）下的爬虫 Context：真实 Application + 一个挂载了订阅 jar assets 的
+     * AssetManager。壳（ftyguard/FishGuard）会从 assets 里读 .so 和 md5；QEMU guest 用桩
+     * AssetManager.setSourceJar 指向 jar，真机上 AssetManager 没有这个方法，改用 hidden API
+     * addAssetPath(jarPath) 把订阅 jar 的 assets/ 挂进来。
+     */
+    static Object spiderCtx(String jarPath) {
+        if (sRealContext == null) return spiderCtx();
+        android.content.res.AssetManager am = null;
+        try {
+            Class<?> amCls = Class.forName("android.content.res.AssetManager");
+            am = (android.content.res.AssetManager) amCls.getDeclaredConstructor().newInstance();
+            java.lang.reflect.Method add = amCls.getMethod("addAssetPath", String.class);
+            Object cookie = add.invoke(am, jarPath);
+            System.err.println("[art] 真机独立 AssetManager.addAssetPath(" + jarPath + ") → " + cookie);
+            if (cookie instanceof Integer && ((Integer) cookie) == 0) am = null;
+        } catch (Throwable t) {
+            System.err.println("[art] 真机独立 AssetManager 不可用（将试共享实例）: " + t);
+            am = null;
+        }
+        if (am == null) {
+            try {
+                am = sRealContext.getAssets();
+                Class<?> amCls = Class.forName("android.content.res.AssetManager");
+                java.lang.reflect.Method add = amCls.getMethod("addAssetPath", String.class);
+                Object cookie = add.invoke(am, jarPath);
+                System.err.println("[art] 真机共享 AssetManager.addAssetPath(" + jarPath + ") → " + cookie);
+            } catch (Throwable t) {
+                System.err.println("[art] 真机 addAssetPath 失败（壳读不到 assets）: " + t);
+            }
+        }
+        try {
+            Class<?> ctxCls = Class.forName("bridge.AndroidCtx");
+            java.lang.reflect.Constructor<?> ctor = ctxCls.getConstructor(
+                    android.content.Context.class, android.content.res.AssetManager.class);
+            Object c = ctor.newInstance(sRealContext, am);
+            System.err.println("[art] 真机 spiderCtx 就绪: " + c.getClass().getName());
+            return c;
+        } catch (Throwable t) {
+            System.err.println("[art] AndroidCtx 创建失败，回落真实 Context: " + t);
+            return sRealContext;
+        }
     }
 
     /**
@@ -867,9 +952,9 @@ public final class Art {
      */
 
     public static Object loadSpider(String site, String jarPath, String className, String ext) throws Exception {
-        jarPath = materialize(jarPath);
+        jarPath = materialize(localPath(jarPath));
         File f = new File(jarPath);
-        f.setReadOnly();
+        try { f.setReadOnly(); } catch (Throwable ignored) { }
 
         String cache = dir("opt").getAbsolutePath();
         // jar 源的 loader 挂「桩优先」parent：爬虫代码的 android.* 解析到 ui_stub.dex 桩
@@ -881,13 +966,26 @@ public final class Art {
         // 壳的 DexNative.<clinit> 里 System.load(arm64 so) 被 x86_64 linker 拒绝
         // （EM_AARCH64 instead of EM_X86_64）→ guard 装不上（已反汇编旧 gb.dex 核对：
         // 旧版就是 const-string "lib" 后接 Art.dir("lib").getAbsolutePath() 再传参）。
-        dalvik.system.DexClassLoader loader =
-                new dalvik.system.DexClassLoader(jarPath, cache, dir("lib").getAbsolutePath(), sys);
+        dalvik.system.DexClassLoader loader = null;
+        if (sRealContext != null) {
+            try {
+                Class<?> jdl = Class.forName("bridge.JarDexLoader");
+                loader = (dalvik.system.DexClassLoader) jdl.getConstructor(
+                        String.class, String.class, String.class, ClassLoader.class, String.class)
+                        .newInstance(jarPath, cache, dir("lib").getAbsolutePath(), sys, jarPath);
+                System.err.println("[art] JarDexLoader 就绪（真机 resources 从 jar 读取）");
+            } catch (Throwable t) {
+                System.err.println("[art] JarDexLoader 不可用，回落 DexClassLoader: " + t);
+            }
+        }
+        if (loader == null) {
+            loader = new dalvik.system.DexClassLoader(jarPath, cache, dir("lib").getAbsolutePath(), sys);
+        }
         System.err.println("[art] DexClassLoader " + f.getName() + " 就绪"
                 + (sys != Art.class.getClassLoader() ? "（parent=桩优先链）" : ""));
         Class<?> cls = loader.loadClass("com.github.catvod.spider." + className);
         System.err.println("[art] step#3 loadClass ok: " + cls.getName());
-        Object ctx = spiderCtx();
+        Object ctx = spiderCtx(jarPath);
         System.err.println("[art] step#4 spiderCtx ok: " + (ctx == null ? "null" : ctx.getClass().getName()));
         bindInit(loader, ctx);
         System.err.println("[art] step#5 bindInit ok");
@@ -1042,7 +1140,10 @@ public final class Art {
     private static boolean bindDexLoader(Class<?> clz, Object init, ClassLoader loader, Object ctx) {
         Object dexLoader;
         try {
-            Class<?> dn = loader.loadClass("com.github.catvod.spider.DexNative");
+            // DexNative.<clinit> 自己从 classLoader 读 assets/ftyguard_v8.so 并 System.load；
+            // System.load 的 caller 是 DexNative 本身 ⇒ JNI_OnLoad 里的 FindClass 走
+            // JarDexLoader 解析到壳 jar 的真 DexNative（Tinydroid APK 已排除 JRE 替身）。
+            Class<?> dn = Class.forName("com.github.catvod.spider.DexNative", true, loader);
             dexLoader = dn.getMethod("getLoader", Object.class).invoke(null, ctx);
         } catch (Throwable t) {
             System.err.println("[art] DexNative.getLoader 不可用: " + t);

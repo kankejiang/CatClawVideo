@@ -305,7 +305,7 @@ public static class DoubanCreditsService
                 if (work.TryGetProperty("rating", out var ratingNode) &&
                     ratingNode.ValueKind == JsonValueKind.Object &&
                     ratingNode.TryGetProperty("value", out var valueNode) &&
-                    valueNode.TryGetDouble(out var ratingValue) &&
+                    JsonNum.TryGetDouble(valueNode, out var ratingValue) &&
                     ratingValue > 0)
                 {
                     rating = ratingValue.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);

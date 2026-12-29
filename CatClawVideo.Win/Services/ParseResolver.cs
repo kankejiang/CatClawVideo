@@ -88,6 +88,46 @@ public static class ParseResolver
                 return true;
             }
         }
+        // 有的 CDN 直链把文件名放在查询串里（字节跳动签名直链 ...?x-expires=…&name=bgm.mp4），
+        // 路径本身没有扩展名 —— 再查一遍查询参数值是否以媒体后缀结尾。
+        if (cut >= 0 && value[cut] == '?')
+        {
+            var query = value[(cut + 1)..];
+            var hash = query.IndexOf('#');
+            if (hash >= 0)
+            {
+                query = query[..hash];
+            }
+            foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = pair.IndexOf('=');
+                if (eq <= 0 || eq >= pair.Length - 1)
+                {
+                    continue;
+                }
+                string paramValue;
+                try
+                {
+                    paramValue = Uri.UnescapeDataString(pair[(eq + 1)..]);
+                }
+                catch
+                {
+                    paramValue = pair[(eq + 1)..];
+                }
+                var pcut = paramValue.IndexOfAny(new[] { '?', '#' });
+                if (pcut >= 0)
+                {
+                    paramValue = paramValue[..pcut];
+                }
+                foreach (var suffix in DirectMediaSuffixes)
+                {
+                    if (paramValue.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
         return false;
     }
 
@@ -96,7 +136,8 @@ public static class ParseResolver
     /// <para>TVBox 契约：<c>jx=1</c> 强制解析；<c>parse=1</c> 需要解析；
     /// <c>parse=0</c> 直连；缺省时按 URL 形态判断（网页地址 → 解析）。</para>
     /// </summary>
-    public static bool NeedsParse(string url, int parseHint, bool force, out string reason)
+    public static bool NeedsParse(string url, int parseHint, bool force, out string reason,
+        bool parseExplicit = false)
     {
         reason = "";
         if (string.IsNullOrWhiteSpace(url))
@@ -119,7 +160,9 @@ public static class ParseResolver
             reason = "playerContent 标记了 parse=1";
             return true;
         }
-        if (parseHint == 0 && LooksLikeDirectMedia(trimmed))
+        // 壳在 playerContent 里明确写了 parse=0：按 TVBox 契约就是直连，
+        // 哪怕 URL 没有媒体扩展名（如字节跳动签名 CDN ...?x-expires=…&name=bgm.mp4）。
+        if (parseHint == 0 && parseExplicit)
         {
             return false;
         }

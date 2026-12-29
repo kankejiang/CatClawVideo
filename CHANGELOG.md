@@ -1,5 +1,35 @@
 # 更新日志
 
+## 0.6.5 — 2026-12-29
+
+> **Windows 端运行方案大改版**：接入 Tinydroid（单进程 Android 11 兼容层）作为唯一运行方案，
+> 移除轻量方案与 QEMU 虚拟机方案；修复加固源详情加载/直链判定/订阅导入；首页移除搜索框。
+> Android 端同步「我的」页本地资料库布局、旋转保留播放器与裤佬订阅 `type=4` 适配。
+
+### Windows
+- **Tinydroid 方案**：新增 `TinydroidRuntimeService` 与内置 `AdbClient`（直连 adb 协议，不依赖 adb.exe）；
+  运行时在「设置 → 运行方案」按需下载或本地包安装，自动安装桥 APK、转发桥/壳代理/GoProxy 端口，
+  Tinydroid 以隐藏窗口后台启动。
+- **移除旧方案**：删除轻量方案与 QEMU 虚拟机方案（含 `QemuRuntimeService`、WHPX 探测与运行时管理界面）；
+  旧 prefs 里的 `lite` / `vm` 自动迁移为 `tinydroid`。
+- **壳流与播放修复**：修复夸父盘原画等加固壳流挂死（guest 日志限流、栈探活自愈、流透传）；
+  悬浮窗补齐上一集/下一集/±10 秒/暂停/选集/进度条并修复切页黑屏；
+  修复字节跳动 CDN 签名直链（`name=bgm.mp4`、`parse=0`）被误判为网页导致「小窗播放失败」。
+- **加载速度与导入**：修正壳站点装载缓存键并增加 `detailContent` 10 分钟缓存；
+  订阅拉取改为 IPv4 优先 + HTTP/2 + 短超时多次重试，spider jar 下载同步重试；
+  兼容订阅中把数字写成字符串（如 `"type": "1"`）的配置；导入失败原因写入 `load-errors.log`。
+- **界面**：首页移除搜索框；片源页新增直播源页签与多条直播源管理。
+
+### Android
+- 「我的」页改为本地资料库布局：左侧资料与入口固定，右侧观看记录三列平铺、收藏独立 Tab。
+- 详情播放器改用 `movableContentOf`，横竖屏旋转不再销毁 ExoPlayer；详情预览每 5 秒保存进度，换集立即写入历史。
+- 适配裤佬订阅 `type=4` 站点（按 MacCMS 接管）并缓存 Python 脚本（12 小时，原子改名）。
+
+### 验证
+- Windows `0.6.5` 安装包构建成功；`CatClawVideo.exe` 文件版本 `0.6.5.0`；自检通过。
+- Android `arm64-v8a` / `armeabi-v7a` 双包构建成功；`versionCode 22 / versionName 0.6.5`；
+  `apksigner` 验签与上版证书一致。
+
 ## 0.6.4 — 2026-12-27
 
 > **双端功能更新**：Windows 增加独立悬浮播放窗与本地 Python / 多格式源导入；

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="id.catclaw.bridge">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="CatClawBridge"
+        android:debuggable="true"
+        android:hasCode="true">
+        <activity
+            android:name="bridge.MainActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

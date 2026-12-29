@@ -9,7 +9,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
-using Windows.System;
 
 namespace CatClawVideo.Win.Pages;
 
@@ -376,14 +375,13 @@ public sealed partial class HomePage : Page
         HeroPosterSkeleton.Visibility = Visibility.Visible;
         HeroLoadingPanel.Visibility = Visibility.Visible;
         HeroBeam.Visibility = Visibility.Visible;
-        var usesVm = SpiderRuntimeMode.UsesVirtualMachine;
-        HeroStepText2.Text = usesVm ? "引擎" : "解析";
+        HeroStepText2.Text = "引擎";
         HeroMetaRow.Visibility = Visibility.Collapsed;
         HeroQuote.Visibility = Visibility.Collapsed;
         SideStateDot.Visibility = Visibility.Visible;
         SideMiniTrack.Visibility = Visibility.Visible;
         SideWaitHint.Visibility = Visibility.Visible;
-        SideWaitHint.Text = usesVm ? "冷启动 · 首次会比较慢" : "轻量方案 · 桌面 JVM";
+        SideWaitHint.Text = "Tinydroid 启动中";
         HomeSkeleton.Visibility = Visibility.Visible;
         HomeEmpty.Visibility = Visibility.Collapsed;
         HomeLoadMore.Visibility = Visibility.Collapsed;
@@ -391,9 +389,7 @@ public sealed partial class HomePage : Page
         ApplyWaitStage(HomeLoadStage.Config);
         ApplyWaitProgress(0);
         HeroElapsedText.Text = "已等待 0.0 秒";
-        HeroWaitHint.Text = usesVm
-            ? "首次冷启动 10–90 秒 · 未开启 WHPX 时走 TCG 软件模拟"
-            : "轻量方案 · 桌面 JVM 直接解析，不会启动虚拟机";
+        HeroWaitHint.Text = "Tinydroid 方案 · 首次启动需要几秒钟";
 
         StartWaitAnimations();
         _waitTimer?.Start();
@@ -451,7 +447,7 @@ public sealed partial class HomePage : Page
         SideWaitHint.Text = idx switch
         {
             0 => "读取本地配置…",
-            1 => SpiderRuntimeMode.UsesVirtualMachine ? "冷启动 · 首次会比较慢" : "桌面 JVM 解析中…",
+            1 => "启动 Tinydroid…",
             2 => "等待站点响应…",
             _ => "整理影片与线路…",
         };
@@ -483,17 +479,10 @@ public sealed partial class HomePage : Page
         var text = WaitStageLabels[idx];
         if (_waitStage == HomeLoadStage.Engine)
         {
-            if (!SpiderRuntimeMode.UsesVirtualMachine)
+            var live = TvBoxRuntime.Instance.ArtStartupStatus;
+            if (!string.IsNullOrWhiteSpace(live))
             {
-                text = "正在准备桌面 JVM 解析器";
-            }
-            else
-            {
-                var live = TvBoxRuntime.Instance.ArtStartupStatus;
-                if (!string.IsNullOrWhiteSpace(live))
-                {
-                    text = live;
-                }
+                text = live;
             }
         }
         else if (!string.IsNullOrWhiteSpace(_waitDetail))
@@ -562,22 +551,9 @@ public sealed partial class HomePage : Page
         ApplyWaitLiveText();
 
         HeroElapsedText.Text = $"已等待 {totalMs / 1000.0:0.0} 秒";
-        var engineLive = _waitStage == HomeLoadStage.Engine ? TvBoxRuntime.Instance.ArtStartupStatus : "";
-        if (!SpiderRuntimeMode.UsesVirtualMachine)
-        {
-            // 轻量方案不启动 QEMU/ART，不能继续显示「TCG 软件模拟」这类 VM 文案。
-            HeroWaitHint.Text = "轻量方案 · 桌面 JVM 直接解析，不会启动虚拟机";
-            SideWaitHint.Text = "轻量方案 · 桌面 JVM";
-        }
-        else if (_waitStage == HomeLoadStage.Engine && !string.IsNullOrWhiteSpace(engineLive))
-        {
-            var isTcg = engineLive.Contains("TCG", StringComparison.OrdinalIgnoreCase);
-            HeroWaitHint.Text = isTcg
-                ? "TCG 软件模拟启动较慢（约 1 分钟），请稍候…"
-                : "正在使用硬件虚拟化启动播放引擎…";
-            SideWaitHint.Text = isTcg ? "TCG 软件模拟 · 首次启动较慢" : "WHPX 硬件虚拟化 · 启动中";
-        }
-        else if (totalMs >= 12000)
+        HeroWaitHint.Text = "Tinydroid 方案 · 加固源在 Tinydroid 里原生解析，首次启动稍慢";
+        SideWaitHint.Text = "Tinydroid 启动中";
+        if (totalMs >= 12000)
         {
             HeroWaitHint.Text = idx >= 2
                 ? "订阅源响应较慢，仍在等待…"
@@ -1846,16 +1822,6 @@ public sealed partial class HomePage : Page
         button.Background = active ? paper : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0));
         button.Foreground = active ? darkInk : muted;
         button.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-    }
-
-    private void HomeSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key != VirtualKey.Enter)
-        {
-            return;
-        }
-        var query = HomeSearchBox.Text.Trim();
-        Frame.Navigate(typeof(SearchPage), query);
     }
 
     private async void SourcePill_Click(object sender, RoutedEventArgs e)

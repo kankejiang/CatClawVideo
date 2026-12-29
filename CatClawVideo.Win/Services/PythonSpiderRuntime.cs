@@ -12,19 +12,14 @@ namespace CatClawVideo.Win.Services;
 /// <summary>
 /// Windows Python 源侧车。TVBox 的 .py 爬虫走 base.spider，和 Android 的
 /// Chaquopy/Pyramid 是同一套 Python 模块；这里启动一个 CPython 子进程，
-/// 用 JSON-lines 取代 JNI 调用。Python 解析不依赖 JRE/ART，所以轻量方案和
-/// 虚拟机方案都走同一条侧车路径。
+/// 用 JSON-lines 取代 JNI 调用。Python 解析不依赖 JRE/ART，所有源都走同一条侧车路径。
 /// </summary>
 public sealed class PythonSpiderRuntime : IDisposable
 {
     private static readonly ConcurrentDictionary<string, PythonSpiderRuntime> Pool =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HttpClient Http = new(new HttpClientHandler
-    {
-        AutomaticDecompression = DecompressionMethods.All,
-        AllowAutoRedirect = true,
-    })
+    private static readonly HttpClient Http = new(Ipv4FirstHttp.CreateHandler())
     {
         Timeout = TimeSpan.FromSeconds(120),
     };
@@ -262,15 +257,18 @@ public sealed class PythonSpiderRuntime : IDisposable
         if (!File.Exists(path) || new FileInfo(path).Length == 0)
         {
             Exception? lastError = null;
-            for (var attempt = 0; attempt < 2; attempt++)
+            for (var attempt = 0; attempt < 4; attempt++)
             {
                 try
                 {
+                    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                     using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                    request.Version = HttpVersion.Version20;
+                    request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
                     request.Headers.TryAddWithoutValidation("User-Agent", "okhttp/4.x");
-                    using var response = await Http.SendAsync(request).ConfigureAwait(false);
+                    using var response = await Http.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
-                    var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    var bytes = await response.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
                     var first = 0;
                     while (first < bytes.Length && char.IsWhiteSpace((char)bytes[first])) first++;
                     if (first < bytes.Length && bytes[first] == (byte)'<')
@@ -281,10 +279,10 @@ public sealed class PythonSpiderRuntime : IDisposable
                     lastError = null;
                     break;
                 }
-                catch (Exception ex) when (attempt == 0)
+                catch (Exception ex) when (attempt < 3)
                 {
                     lastError = ex;
-                    await Task.Delay(400).ConfigureAwait(false);
+                    await Task.Delay(300).ConfigureAwait(false);
                 }
             }
             if (lastError is not null)

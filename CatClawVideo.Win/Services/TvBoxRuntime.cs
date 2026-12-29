@@ -44,7 +44,7 @@ public sealed class TvBoxSiteConfig
 public sealed class NativeGuardRequiredException : Exception
 {
     public NativeGuardRequiredException(string siteName)
-        : base($"「{siteName}」是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「虚拟机方案」才能解壳运行")
+        : base($"「{siteName}」是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「Tinydroid」运行时才能解壳运行")
     {
     }
 }
@@ -340,6 +340,27 @@ public static class TvBoxConfigService
             }
         }
         return doc;
+    }
+
+    /// <summary>记录订阅导入失败的完整异常（排查「导入失败」时看 tvbox\load-errors.log）。</summary>
+    public static void LogImportFailure(string url, Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CatClawVideo", "tvbox");
+            Directory.CreateDirectory(dir);
+            var inner = ex.InnerException is null
+                ? ""
+                : $" | inner={ex.InnerException.GetType().Name}: {ex.InnerException.Message}";
+            File.AppendAllText(
+                Path.Combine(dir, "load-errors.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} IMPORT-FAIL url={url} {ex.GetType().Name}: {ex.Message}{inner}{Environment.NewLine}");
+        }
+        catch
+        {
+        }
     }
 
     /// <summary>
@@ -954,7 +975,7 @@ public static class TvBoxConfigService
         }
         var guarded = doc.Sites.Count(site => TvBoxJarCache.LooksLikeNativeGuard(site.Jar));
         return guarded == doc.Sites.Count
-            ? $"这 {guarded} 个站点都是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「虚拟机方案」才能解壳运行"
+            ? $"这 {guarded} 个站点都是 ftyguard 加固包（assets/*.guard + ARM64 so），需要「Tinydroid」运行时才能解壳运行"
             : null;
     }
 
@@ -1162,7 +1183,7 @@ public static class TvBoxConfigService
                 var key = GetString(site, "key");
                 var name = GetString(site, "name");
                 var api = GetString(site, "api");
-                var type = site.TryGetProperty("type", out var t) && t.TryGetInt32(out var n) ? n : 0;
+                var type = site.TryGetProperty("type", out var t) && JsonNum.TryGetInt32(t, out var n) ? n : 0;
                 var ext = "";
                 if (site.TryGetProperty("ext", out var extNode) && extNode.ValueKind != JsonValueKind.Null)
                 {
@@ -1251,7 +1272,7 @@ public static class TvBoxConfigService
                 }
                 var url = GetString(node, "url");
                 var name = GetString(node, "name");
-                var type = node.TryGetProperty("type", out var t) && t.TryGetInt32(out var n) ? n : 1;
+                var type = node.TryGetProperty("type", out var t) && JsonNum.TryGetInt32(t, out var n) ? n : 1;
                 var dedupe = url.Length > 0 ? url : name;
                 if (dedupe.Length > 0 && !seen.Add(dedupe))
                 {
@@ -1282,7 +1303,7 @@ public static class TvBoxConfigService
                             }
                         }
                     }
-                    if (ext.TryGetProperty("sniff", out var s) && s.TryGetInt32(out var sniffValue))
+                    if (ext.TryGetProperty("sniff", out var s) && JsonNum.TryGetInt32(s, out var sniffValue))
                     {
                         sniff = sniffValue;
                     }
@@ -1391,6 +1412,15 @@ public sealed class TvBoxRuntime : IDisposable
     private string _pinnedPlaybackSite = "";
 
     private Process? _artHost;
+    /// <summary>true = _artHost 是外部已在运行的 Tinydroid（不是本进程拉起的），停桥时不能杀它。</summary>
+    private bool _artHostExternal;
+    /// <summary>true = Tinydroid 进程是本进程拉起的（停止运行时需要一并结束它）。</summary>
+    private bool _tinydroidOwned;
+    /// <summary>Tinydroid 方案：adb 连接与三个端口转发器（桥 19600 / 壳代理 9978 / GoProxy 5266）。</summary>
+    private AdbClient? _tinydroidAdb;
+    private AdbForwarder? _tinydroidBridgeForwarder;
+    private AdbForwarder? _tinydroidProxyForwarder;
+    private AdbForwarder? _tinydroidGoProxyForwarder;
     private StreamWriter? _artOut;
     private volatile bool _artReady;
     private TcpClient? _artClient;
@@ -1939,7 +1969,11 @@ public sealed class TvBoxRuntime : IDisposable
                 if (TvBoxJarCache.HasDex(rawJar))
                 {
                     await LoadGuardSiteOnArtAsync(site, rawJar);
-                    _loaded[channelKey] = site.ExtJson;
+                    // 壳站点实际装在 ART 通道里：缓存键必须记在 ART 通道上。
+                    // （ART 桥还没就绪的竞态窗口里 LoadSiteAsync 可能先按 JVM 通道算了 channelKey，
+                    //  记到 JVM 键上会让后续 detail/player 每次都重新 load 一遍壳 jar，多等 1~2 秒。）
+                    var artKey = "ch" + (PickChannel(site.Key)?.Index ?? 0) + "|" + key;
+                    _loaded[artKey] = site.ExtJson;
                     LoadLog($"OK(ART) site={key} class={site.ClassName} jar={rawJar}");
                     return;
                 }
@@ -2203,39 +2237,35 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    /// <summary>
-    /// 当前运行方案能不能启动 ART 虚拟机；不能用时返回给用户看的操作指引（null = 可用）。
-    /// <para>轻量方案从不启动 QEMU（加固站点由调用方转成更具体的站点级提示）；
-    /// 虚拟机方案则在运行时还没下载时给出下载入口。</para>
-    /// </summary>
+    /// <summary>Tinydroid 运行时是否可用；不可用时返回给用户看的操作指引（null = 可用）。</summary>
     private static string? ArtUnavailableReason()
     {
-        if (!SpiderRuntimeMode.UsesVirtualMachine)
+        if (TinydroidRuntimeService.ResolveRuntimeDir() is null)
         {
-            return "当前是「轻量方案」，不启动 Android 虚拟机。请到「设置 → 运行方案」切换到虚拟机方案。";
+            return "Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。";
         }
-        if (QemuRuntimeService.ResolveRuntimeDir() is null &&
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME")))
+        if (TinydroidRuntimeService.ResolveBridgeApk() is null)
         {
-            return "虚拟机运行时尚未下载（解压后约 350 MB）。请到「设置 → 运行方案」下载后再试。";
+            return "程序目录缺少 Tinydroid 桥 APK（tinydroid\\catclaw-bridge.apk），请重新安装或更新应用。";
         }
         return null;
     }
 
+    /// <summary>Tinydroid 运行时是否已安装。</summary>
+    private static bool IsArtRuntimeReady() => TinydroidRuntimeService.IsInstalled;
+
     /// <summary>
-    /// 虚拟机方案的运行时预热：应用启动、向导选定虚拟机方案、运行时下载完成、切换到虚拟机方案后调用。
-    /// <para>在后台提前把 Android 虚拟机拉起来（即使当前还没添加订阅），这样后续导入订阅 / 打开片库 /
-    /// 搜索时不用再等 10~90 秒冷启动。不满足条件时直接返回；失败只写日志，不影响后续按需启动。</para>
+    /// Tinydroid 运行时预热：应用启动、向导、运行时下载完成后调用。
+    /// <para>在后台提前把 Tinydroid 拉起来（即使当前还没添加订阅），这样后续导入订阅 / 打开片库 /
+    /// 搜索时不用再等冷启动。不满足条件时直接返回；失败只写日志，不影响后续按需启动。</para>
     /// </summary>
     public Task PrewarmArtAsync()
     {
-        var runtimeReady = QemuRuntimeService.ResolveRuntimeDir() is not null ||
-                           !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME"));
-        if (!SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.Current, runtimeReady))
+        if (!IsArtRuntimeReady())
         {
             return Task.CompletedTask;
         }
-        if (_artReady && _artOut is not null && _artHost is { HasExited: false })
+        if (_artReady && _artOut is not null && ArtHostAlive())
         {
             return Task.CompletedTask;
         }
@@ -2247,9 +2277,9 @@ public sealed class TvBoxRuntime : IDisposable
         {
             try
             {
-                LoadLog("PREWARM 开始：按虚拟机方案提前启动 Android 虚拟机");
+                LoadLog("PREWARM 开始：启动 Tinydroid 运行时");
                 await EnsureArtAsync().ConfigureAwait(false);
-                LoadLog("PREWARM 完成：Android 虚拟机已就绪");
+                LoadLog("PREWARM 完成：Tinydroid 桥已就绪");
             }
             catch (Exception ex)
             {
@@ -2258,20 +2288,374 @@ public sealed class TvBoxRuntime : IDisposable
         });
     }
 
+    /// <summary>
+    /// 把宿主持久化的 shared_prefs（网盘 Cookie/登录态 XML，来自 VM/JVM 侧的上行）回灌到 ART 侧。
+    /// VM 由 art-host 在 spider 代码之前做；Tinydroid 在桥连上后、任何 load 之前做。
+    /// 用 merge 模式：宿主有值的键覆盖，设备上独有的键保留（Tinydroid 设备存储本身是持久的）。
+    /// </summary>
+    private async Task InjectHostPrefsToArtAsync(BridgeChannel channel)
+    {
+        try
+        {
+            var dir = Path.Combine(DataDir(), "shared_prefs");
+            if (!Directory.Exists(dir))
+            {
+                return;
+            }
+            var done = 0;
+            foreach (var file in Directory.EnumerateFiles(dir, "*.xml").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                try
+                {
+                    var xml = await File.ReadAllTextAsync(file).ConfigureAwait(false);
+                    var reply = await RequestOnChannelAsync(channel, new JsonObject
+                    {
+                        ["op"] = "prefsput",
+                        ["name"] = name,
+                        ["xml"] = xml,
+                        ["merge"] = true,
+                    }, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    if (reply.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
+                    {
+                        done++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LoadLog($"PREFS 回灌 {name} 失败（忽略）: {ex.Message}");
+                }
+            }
+            LoadLog($"PREFS 回灌 ART：{done} 个 xml");
+        }
+        catch (Exception ex)
+        {
+            LoadLog("PREFS 回灌失败（不影响主流程）: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Tinydroid 方案：确保 Tinydroid 进程在跑 → adb 连接 → 安装/启动桥 APK →
+    /// 建立 桥(19600)/壳代理(9978)/GoProxy(5266) 三个端口转发 → 连主桥并 ping。
+    /// 调用方必须持有 <see cref="_artGate"/>。
+    /// </summary>
+    private async Task EnsureTinydroidLockedAsync()
+    {
+        var runtimeDir = TinydroidRuntimeService.ResolveRuntimeDir()
+            ?? throw new InvalidOperationException("Tinydroid 运行时尚未下载（约 50 MB）。请到「设置 → 运行方案」下载后再试。");
+        var exe = TinydroidRuntimeService.ResolveExe()
+            ?? throw new InvalidOperationException("Tinydroid 运行时目录里找不到 tinydroid*.exe：" + runtimeDir);
+        var apkPath = TinydroidRuntimeService.ResolveBridgeApk()
+            ?? throw new InvalidOperationException("找不到 Tinydroid 桥 APK（tinydroid\\catclaw-bridge.apk）");
+        var apk = await File.ReadAllBytesAsync(apkPath).ConfigureAwait(false);
+        var apkHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(apk));
+
+        // 旧转发器/旧 adb 连接先收掉（桥 APK 会被重启，旧连接作废）
+        DisposeTinydroidResourcesLocked();
+
+        // 1) 启动或接管 Tinydroid 进程
+        var proc = FindTinydroidProcess();
+        if (proc is null || proc.HasExited)
+        {
+            SetArtStartupStatus("正在启动 Tinydroid 运行时…");
+            LoadLog($"TINYDROID 启动 {exe}");
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = runtimeDir,
+                UseShellExecute = false,
+                // 后台运行：Tinydroid 只是个 Android 兼容层后端，不需要把黑屏窗口弹给用户
+                WindowStyle = ProcessWindowStyle.Hidden,
+                CreateNoWindow = true,
+            };
+            proc = Process.Start(psi) ?? throw new InvalidOperationException("Tinydroid 进程启动失败");
+            _artHostExternal = false;
+            _tinydroidOwned = true;
+        }
+        else
+        {
+            if (!_tinydroidOwned)
+            {
+                _artHostExternal = true;
+            }
+            LoadLog($"TINYDROID 复用已运行进程 pid={proc.Id}");
+        }
+        _artHost = proc;
+        if (_tinydroidOwned)
+        {
+            // 后台运行：常驻看守窗口（am start 会让 Tinydroid 自重启并重新显示窗口）
+            TinydroidRuntimeService.StartWindowWatcher();
+        }
+
+        // 2) 等 adb 端口 127.0.0.1:5555 就绪
+        SetArtStartupStatus("正在等待 Tinydroid 的 adb 就绪…");
+        AdbClient adb;
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            if (_artStopRequested)
+            {
+                throw new InvalidOperationException("Tinydroid 启动已取消：正在切换运行方案");
+            }
+            try
+            {
+                adb = await AdbClient.ConnectAsync("127.0.0.1", 5555, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (proc.HasExited)
+                {
+                    throw new InvalidOperationException($"Tinydroid 进程已退出（exit={SafeExitCode(proc)}）");
+                }
+                if (sw.Elapsed > TimeSpan.FromSeconds(90))
+                {
+                    throw new InvalidOperationException("等待 Tinydroid adb 端口超时（127.0.0.1:5555）：" + ex.Message);
+                }
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+        }
+        _tinydroidAdb = adb;
+        LoadLog($"TINYDROID adb 已连接（{sw.ElapsedMilliseconds}ms）");
+
+        // 3) 检查桥 APK 是否需要安装/更新
+        var hashFile = Path.Combine(DataDir(), "tinydroid-bridge.sha256");
+        var installedHash = "";
+        try
+        {
+            if (File.Exists(hashFile))
+            {
+                installedHash = File.ReadAllText(hashFile).Trim();
+            }
+        }
+        catch
+        {
+        }
+        var pmPath = "";
+        try
+        {
+            pmPath = await adb.ShellAsync("pm path id.catclaw.bridge", TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+        var installed = pmPath.Contains("package:", StringComparison.Ordinal);
+        var needInstall = !installed || !string.Equals(installedHash, apkHash, StringComparison.OrdinalIgnoreCase);
+        if (needInstall)
+        {
+            SetArtStartupStatus("正在安装 Tinydroid 桥 APK…");
+            LoadLog($"TINYDROID 安装桥 APK（已装={installed} 需更新={!string.Equals(installedHash, apkHash, StringComparison.OrdinalIgnoreCase)}）");
+            await adb.InstallApkAsync(apk, TimeSpan.FromSeconds(240)).ConfigureAwait(false);
+            try { File.WriteAllText(hashFile, apkHash); } catch { }
+        }
+
+        // 4) 端口转发：桥 19600 / 壳代理 9978 / GoProxy 5266
+        _tinydroidBridgeForwarder = new AdbForwarder(adb, 19600);
+        _tinydroidProxyForwarder = new AdbForwarder(adb, 9978);
+        _tinydroidGoProxyForwarder = new AdbForwarder(adb, 5266);
+        var port = _tinydroidBridgeForwarder.LocalPort;
+        _artProxyPort = _tinydroidProxyForwarder.LocalPort;
+        _artGoProxyPort = _tinydroidGoProxyForwarder.LocalPort;
+        LoadLog($"TINYDROID 转发器就绪：桥 127.0.0.1:{port}→19600  proxy 127.0.0.1:{_artProxyPort}→9978  " +
+                $"goproxy 127.0.0.1:{_artGoProxyPort}→5266");
+
+        // 5) 桥已在应答就复用（避免反复 am start 触发 Tinydroid 自重启）；否则安装/启动桥 APK 并等 ping
+        var bridgeReady = await ProbeTcpBridgeAsync(port, 1500).ConfigureAwait(false);
+        if (needInstall || !bridgeReady)
+        {
+            SetArtStartupStatus("正在启动 Tinydroid 桥服务…");
+            try
+            {
+                await adb.ShellAsync("am force-stop id.catclaw.bridge", TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+            var startOut = await adb.ShellAsync("am start -n id.catclaw.bridge/bridge.MainActivity",
+                TimeSpan.FromSeconds(25)).ConfigureAwait(false);
+            LoadLog("TINYDROID am start: " + ShortenForLog(startOut.Trim().Replace("\r", " ").Replace("\n", " "), 200));
+        }
+        else
+        {
+            LoadLog("TINYDROID 桥已在应答，复用现有桥进程");
+        }
+        SetArtStartupStatus("正在等待 Tinydroid 桥应答…");
+        var bridgeSw = Stopwatch.StartNew();
+        var reconnected = false;
+        while (!await ProbeTcpBridgeAsync(port, 2500).ConfigureAwait(false))
+        {
+            if (_artStopRequested)
+            {
+                throw new InvalidOperationException("Tinydroid 启动已取消：正在切换运行方案");
+            }
+            if (bridgeSw.Elapsed > TimeSpan.FromSeconds(90))
+            {
+                throw new InvalidOperationException("Tinydroid 桥进程未在 19600 上应答（可查看设备 logcat：adb -s localhost:5555 logcat）");
+            }
+            if (!reconnected && bridgeSw.Elapsed > TimeSpan.FromSeconds(12))
+            {
+                // Tinydroid 启动应用时会自重启进程（继承 adb 监听 fd），极少数情况下旧 adb 连接会失效：
+                // 重连 adb 并重建转发器再继续等
+                reconnected = true;
+                LoadLog("TINYDROID 桥未应答且已过 12s，重连 adb 并重建转发器");
+                DisposeTinydroidResourcesLocked();
+                try { adb.Dispose(); } catch { }
+                try
+                {
+                    adb = await AdbClient.ConnectAsync("127.0.0.1", 5555, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    _tinydroidAdb = adb;
+                    _tinydroidBridgeForwarder = new AdbForwarder(adb, 19600);
+                    _tinydroidProxyForwarder = new AdbForwarder(adb, 9978);
+                    _tinydroidGoProxyForwarder = new AdbForwarder(adb, 5266);
+                    port = _tinydroidBridgeForwarder.LocalPort;
+                    _artProxyPort = _tinydroidProxyForwarder.LocalPort;
+                    _artGoProxyPort = _tinydroidGoProxyForwarder.LocalPort;
+                    continue;
+                }
+                catch (Exception ex)
+                {
+                    LoadLog("TINYDROID adb 重连失败（继续等待）：" + ex.Message);
+                }
+            }
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+
+        // 6) 建立主桥通道（与 QEMU 路径共用同一套 BridgeChannel）
+        var client = new TcpClient { NoDelay = true };
+        await client.ConnectAsync("127.0.0.1", port).ConfigureAwait(false);
+        _artClient = client;
+        var stream = client.GetStream();
+        _artOut = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+        var reader = new StreamReader(stream, Encoding.UTF8);
+        var primary = new BridgeChannel
+        {
+            Index = 0,
+            HostPort = port,
+            Client = client,
+            Out = _artOut,
+            Reader = reader,
+            Ready = true,
+        };
+        _channels.Clear();
+        _channels.Add(primary);
+        _ = Task.Run(() => ReadLoopAsync(reader, primary));
+
+        await InjectHostPrefsToArtAsync(primary).ConfigureAwait(false);
+        await ProbeChannelsAtStartupAsync().ConfigureAwait(false);
+        _artReady = true;
+        StartChannelHealthMonitor();
+        LoadLog($"TINYDROID 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} " +
+                $"通道数={_channels.Count}（可用 {_channels.Count(c => c.Usable)}）");
+        SetArtStartupStatus($"Tinydroid 桥已就绪（端口 {port}）");
+    }
+
+    /// <summary>
+    /// Tinydroid 宿主是否存活。Tinydroid 启动应用时会自重启进程（继承 adb 监听 fd），
+    /// 旧的 Process 句柄会报 HasExited，所以看 adb 连接 + 桥就绪状态。
+    /// </summary>
+    private bool ArtHostAlive() => _tinydroidAdb is not null && _artReady;
+
+    /// <summary>结束 ART 宿主进程：外部 Tinydroid 不杀；本进程拉起的 Tinydroid 杀当前 pid。</summary>
+    private void KillArtHostProcess()
+    {
+        try
+        {
+            if (_tinydroidOwned)
+            {
+                var p = FindTinydroidProcess();
+                if (p is { HasExited: false })
+                {
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(8000);
+                }
+                _tinydroidOwned = false;
+                _artHost = null;
+                _artHostExternal = false;
+                return;
+            }
+            if (_artHost is { HasExited: false } && !_artHostExternal)
+            {
+                _artHost.Kill(entireProcessTree: true);
+                _artHost.WaitForExit(8000);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static Process? FindTinydroidProcess()
+    {
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.ProcessName.StartsWith("tinydroid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return p;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private void DisposeTinydroidResourcesLocked()
+    {
+        TinydroidRuntimeService.StopWindowWatcher();
+        try { _tinydroidBridgeForwarder?.Dispose(); } catch { }
+        try { _tinydroidProxyForwarder?.Dispose(); } catch { }
+        try { _tinydroidGoProxyForwarder?.Dispose(); } catch { }
+        _tinydroidBridgeForwarder = null;
+        _tinydroidProxyForwarder = null;
+        _tinydroidGoProxyForwarder = null;
+        try { _tinydroidAdb?.Dispose(); } catch { }
+        _tinydroidAdb = null;
+    }
+
+    /// <summary>经宿主端口向 Tinydroid 桥发一次 ping（确认 19600 真的在应答）。</summary>
+    private static async Task<bool> ProbeTcpBridgeAsync(int port, int timeoutMs)
+    {
+        try
+        {
+            using var client = new TcpClient { NoDelay = true };
+            using var cts = new CancellationTokenSource(timeoutMs);
+            await client.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
+            var stream = client.GetStream();
+            var req = Encoding.UTF8.GetBytes("{\"id\":1,\"op\":\"ping\"}\n");
+            await stream.WriteAsync(req, cts.Token).ConfigureAwait(false);
+            var buf = new byte[4096];
+            var n = await stream.ReadAsync(buf, cts.Token).ConfigureAwait(false);
+            return n > 0 && Encoding.UTF8.GetString(buf, 0, n).Contains("\"ok\":true", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task EnsureArtAsync()
     {
         if (ArtUnavailableReason() is { } unavailable)
         {
             throw new InvalidOperationException(unavailable);
         }
-        if (_artReady && _artOut is not null && _artHost is { HasExited: false })
+        if (_artReady && _artOut is not null && ArtHostAlive())
         {
             return;
         }
         await _artGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_artReady && _artOut is not null && _artHost is { HasExited: false })
+            if (_artReady && _artOut is not null && ArtHostAlive())
             {
                 return;
             }
@@ -2301,26 +2685,9 @@ public sealed class TvBoxRuntime : IDisposable
                 _loaded.Clear();
             }
 
-            // 记录上一轮为什么重启。以前这里没有任何日志，桥悄悄挂掉只能靠现象反推。
-            if (_artHost is not null)
-            {
-                LoadLog(_artHost.HasExited
-                    ? $"ART 桥进程已退出（exit={SafeExitCode(_artHost)}），准备重启"
-                    : "ART 桥进程仍在但连接状态异常，准备重启");
-            }
-
-            // 上一轮起了 VM 却没连上（端口没给出来/连接失败）：先收掉，避免两个 8GB guest 叠着跑。
-            if (_artHost is { HasExited: false })
-            {
-                try
-                {
-                    _artHost.Kill(entireProcessTree: true);
-                    _artHost.WaitForExit(8000);
-                }
-                catch
-                {
-                }
-            }
+            LoadLog("Tinydroid 桥连接异常，准备重建连接");
+            // Tinydroid：进程可能还在（本进程拉起或用户手动打开），只重置桥连接/转发，不杀进程；
+            // 桥 APK 会被 force-stop 后重新启动，旧连接全部作废。
             _artHost = null;
             _artOut = null;
             foreach (var ch in _channels)
@@ -2331,220 +2698,7 @@ public sealed class TvBoxRuntime : IDisposable
             _channels.Clear();
             _artClient?.Dispose();
             _artClient = null;
-
-            var exe = ResolveArtHostExe();
-            var isRustHost = string.Equals(Path.GetFileName(exe), "catclaw-art-host.exe",
-                StringComparison.OrdinalIgnoreCase);
-            var accel = "dotnet";
-            var port = 0;
-            var started = false;
-
-            if (!isRustHost)
-            {
-                var p = await TryStartArtHostAttemptAsync(exe, isRustHost: false, tcg: false,
-                    startupStatus: "正在连接播放内核（.NET 宿主）…", fallback: false).ConfigureAwait(false);
-                if (p is int dotnetPort)
-                {
-                    port = dotnetPort;
-                    accel = ".NET";
-                    started = true;
-                }
-            }
-            else
-            {
-                // 有 WHPX 用硬件虚拟化；没有则直接用 TCG 软件模拟。
-                // 探测说可用但宿主仍启动失败（WHPX 功能未装/被占）时，再自动回退一次 TCG。
-                // CATCLAW_ART_ACCEL=whpx|tcg 可强制指定（排障用），默认 auto。
-                var forced = Environment.GetEnvironmentVariable("CATCLAW_ART_ACCEL")?.Trim().ToLowerInvariant();
-                var preferWhpx = forced == "whpx";
-                if (forced != "whpx" && forced != "tcg")
-                {
-                    var whpxPresent = ArtAcceleratorProbe.IsWhpxAvailable();
-                    preferWhpx = whpxPresent;
-                    LoadLog($"ART 加速器探测：WHPX {(whpxPresent ? "可用 → 使用 WHPX" : "不可用 → 自动回退 TCG 软件模拟")}（CATCLAW_ART_ACCEL={forced ?? "auto"}）");
-                }
-                else
-                {
-                    LoadLog($"ART 加速器：由 CATCLAW_ART_ACCEL={forced} 强制指定");
-                }
-
-                if (preferWhpx)
-                {
-                    var wp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: false,
-                        startupStatus: "正在连接 WHPX 硬件虚拟机…", fallback: false).ConfigureAwait(false);
-                    if (wp is int whpxPort)
-                    {
-                        port = whpxPort;
-                        accel = "WHPX";
-                        started = true;
-                    }
-                    else
-                    {
-                        var tp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: true,
-                            startupStatus: "WHPX 启动失败 · 改用 TCG 软件模拟…", fallback: true).ConfigureAwait(false);
-                        if (tp is int tcgPort)
-                        {
-                            port = tcgPort;
-                            accel = "TCG";
-                            started = true;
-                        }
-                    }
-                }
-                else
-                {
-                    var fromProbe = forced != "tcg";
-                    var tp = await TryStartArtHostAttemptAsync(exe, isRustHost: true, tcg: true,
-                        startupStatus: fromProbe
-                            ? "未检测到 WHPX · 改用 TCG 软件模拟启动…"
-                            : "正在连接 TCG 软件模拟虚拟机…",
-                        fallback: fromProbe).ConfigureAwait(false);
-                    if (tp is int tcgPort)
-                    {
-                        port = tcgPort;
-                        accel = "TCG";
-                        started = true;
-                    }
-                }
-            }
-
-            if (!started)
-            {
-                SetArtStartupStatus("ART 桥启动失败");
-                throw new InvalidOperationException(
-                    "ART 桥没有给出端口（WHPX 不可用且 TCG 回退失败；详见 art-bridge.log）");
-            }
-
-            SetArtStartupStatus($"正在连接 ART 桥（{accel}）…");
-
-            // 可选第二行 TUNNELS=proxy=<宿主端口>;goproxy=<宿主端口>；旧版 exe 没有这行。
-            _artProxyPort = 0;
-            _artGoProxyPort = 0;
-            try
-            {
-                var tunnelLine = await _artHost!.StandardOutput.ReadLineAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
-                if (tunnelLine is not null && tunnelLine.StartsWith("TUNNELS=", StringComparison.Ordinal))
-                {
-                    foreach (var part in tunnelLine[8..].Split(';', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var kv = part.Split('=', 2);
-                        if (kv.Length != 2 || !int.TryParse(kv[1], out var pp) || pp <= 0)
-                        {
-                            continue;
-                        }
-                        if (kv[0] == "proxy") _artProxyPort = pp;
-                        else if (kv[0] == "goproxy") _artGoProxyPort = pp;
-                    }
-                }
-            }
-            catch (TimeoutException)
-            {
-            }
-
-            var client = new TcpClient { NoDelay = true };
-            await client.ConnectAsync("127.0.0.1", port).ConfigureAwait(false);
-            _artClient = client;
-            var stream = client.GetStream();
-            _artOut = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
-            var reader = new StreamReader(stream, Encoding.UTF8);
-            var primary = new BridgeChannel
-            {
-                Index = 0,
-                HostPort = port,
-                Client = client,
-                Out = _artOut,
-                Reader = reader,
-                Ready = true,
-            };
-            _channels.Clear();
-            _channels.Add(primary);
-            _ = Task.Run(() => ReadLoopAsync(reader, primary));
-
-            // 第三行（可选）：SIDEBRIDGES=<宿主端口>,<宿主端口>…；旧宿主没有这行 → 单桥。
-            var sidePorts = new List<int>();
-            try
-            {
-                var sideLine = await _artHost!.StandardOutput.ReadLineAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
-                if (sideLine is not null && sideLine.StartsWith("SIDEBRIDGES=", StringComparison.Ordinal))
-                {
-                    foreach (var piece in sideLine[12..].Split(',', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        if (int.TryParse(piece.Trim(), out var sp) && sp > 0)
-                        {
-                            sidePorts.Add(sp);
-                        }
-                    }
-                }
-                else if (sideLine is not null && sideLine.StartsWith("{", StringComparison.Ordinal))
-                {
-                    // 极少数情况下事件行先到：交给主通道分发，避免吞掉 ui 事件。
-                    DispatchLine(RewriteArtEndpoints(sideLine), fromArt: true, primary);
-                }
-            }
-            catch (TimeoutException)
-            {
-            }
-
-            // 多桥排障：宿主到底有没有给副桥端口、给了几个。
-            // 之前没有这行，副桥静默连不上时只能靠「通道数=3 但站点全在 ch0」反推。
-            LoadLog($"SIDEBRIDGES 解析结果：{sidePorts.Count} 个副桥端口" +
-                    (sidePorts.Count > 0 ? $" [{string.Join(",", sidePorts)}]" : ""));
-
-            foreach (var sp in sidePorts)
-            {
-                LoadLog($"副桥 {sp} 尝试连接…");
-                var sw = Stopwatch.StartNew();
-                TcpClient? sc = null;
-                try
-                {
-                    sc = new TcpClient { NoDelay = true };
-                    // 用带 CancellationToken 的重载：TcpClient.ConnectAsync 返回的 ValueTask
-                    // 对 WaitAsync 的超时不可靠（实测副桥端口在监听，连接既不成功也不失败，
-                    // 整条 EnsureArtAsync 卡死 → _channels 永远只有 1 条、所有站点挤在 ch0）。
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    await sc.ConnectAsync("127.0.0.1", sp, cts.Token).ConfigureAwait(false);
-                    var ss = sc.GetStream();
-                    var ch = new BridgeChannel
-                    {
-                        Index = _channels.Count,
-                        HostPort = sp,
-                        Client = sc,
-                        Out = new StreamWriter(ss, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" },
-                        Reader = new StreamReader(ss, Encoding.UTF8),
-                        Ready = true,
-                    };
-                    _channels.Add(ch);
-                    _ = Task.Run(() => ReadLoopAsync(ch.Reader!, ch));
-                    LoadLog($"副桥 {sp} 已连接 → ch{ch.Index}（{sw.ElapsedMilliseconds}ms，" +
-                            $"共 {_channels.Count} 条通道）");
-                }
-                catch (Exception ex)
-                {
-                    try { sc?.Dispose(); } catch { }
-                    LoadLog($"副桥 {sp} 连接失败（{sw.ElapsedMilliseconds}ms，忽略，仍用主桥）：" +
-                            $"{ex.GetType().Name}: {ex.Message}");
-                }
-            }
-            // ⚠ _artReady 必须等所有副桥连完再置位。
-            // 之前在主桥连上后就置 true，其他线程立刻看到「桥已就绪」进来 PickChannel，
-            // 那时 _channels 还只有 1 条，于是把站点永久绑到 ch0 —— 副桥连上了却永远用不到
-            // （实测：3 条通道全就绪，但 23 个站点全在 ch0，从未出现过 ch1/ch2）。
-            //
-            // 连接成功 ≠ 服务可用：qemu hostfwd 会替 guest 接受 TCP，所以主桥可能
-            // 「连得上但不响应」。这里逐条 ping 一次，只有真回 pong 的才允许分配站点。
-            await ProbeChannelsAtStartupAsync().ConfigureAwait(false);
-            _artReady = true;
-            StartChannelHealthMonitor();
-            var usableCount = _channels.Count(c => c.Usable);
-            LoadLog($"ART 桥就绪 port={port} proxy={_artProxyPort} goproxy={_artGoProxyPort} " +
-                    $"通道数={_channels.Count}（可用 {usableCount}）加速器={accel}");
-            SetArtStartupStatus($"ART 桥已就绪（{accel}）· 端口 {port}");
-            if (usableCount == 0)
-            {
-                LoadLog("⚠ 所有桥通道 ping 都不通：站点调用会回退主桥并可能超时，" +
-                        "请在诊断页查看「ART 桥通道」与 art-bridge.log 的 guest 日志");
-            }
+            await EnsureTinydroidLockedAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -2552,44 +2706,24 @@ public sealed class TvBoxRuntime : IDisposable
         }
     }
 
-    /// <summary>
-    /// 切换运行方案后调用：停掉不再需要的运行时，并让所有站点按新方案重新装载。
-    /// <para>虚拟机 → 轻量：立即结束 QEMU/ART 进程，释放内存（设置页切回轻量方案时调用）；
-    /// 轻量 → 虚拟机：清掉所有站点的装载/路由缓存，保证下次访问会重新走对应的通道。</para>
-    /// </summary>
-    public async Task ApplyRuntimeModeAsync()
+    /// <summary>停止 Tinydroid 运行时并清空站点装载/路由缓存（设置页删除运行时时调用）。</summary>
+    public async Task StopTinydroidAsync()
     {
         _artStopRequested = true;
         try
         {
-            // 虚拟机可能正在启动（EnsureArtAsync 持锁等首行 PORT=，最长 4 分钟）。
-            // 先杀掉宿主打断等待（并阻止它回退 TCG 再起一个），再进锁做清理，避免设置页切换被启动过程拖住。
             if (!await _artGate.WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false))
             {
-                try
-                {
-                    if (_artHost is { HasExited: false })
-                    {
-                        _artHost.Kill(entireProcessTree: true);
-                    }
-                }
-                catch
-                {
-                }
+                KillArtHostProcess();
                 await _artGate.WaitAsync().ConfigureAwait(false);
             }
             try
             {
-                // 两种方案下同一个站点是两个完全不同的运行时实例（JVM 的 Spider vs ART guest 的 Spider），
-                // 切换后必须重新装载，不能复用 _loaded / _artSites。
                 _loaded.Clear();
                 _artSites.Clear();
                 _searchSlowUntil.Clear();
                 _artTimeoutStreak = 0;
-                if (!SpiderRuntimeMode.UsesVirtualMachine)
-                {
-                    ShutdownArtLocked("已切换到轻量方案，停止 Android 虚拟机");
-                }
+                ShutdownArtLocked("正在停止 Tinydroid 运行时");
             }
             finally
             {
@@ -2600,12 +2734,6 @@ public sealed class TvBoxRuntime : IDisposable
         {
             _artStopRequested = false;
         }
-        // 切到虚拟机方案（或重新确认虚拟机方案）且运行时已就绪时，后台提前把 VM 拉起来，
-        // 不用等用户下一次打开加固源才冷启动。
-        if (SpiderRuntimeMode.UsesVirtualMachine)
-        {
-            _ = PrewarmArtAsync();
-        }
     }
 
     /// <summary>停掉 ART 宿主与全部通道并清空 guest 相关缓存（调用方必须已持有 <see cref="_artGate"/>）。</summary>
@@ -2613,17 +2741,8 @@ public sealed class TvBoxRuntime : IDisposable
     {
         FailAllPending(reason);
         StopChannelHealthMonitor();
-        try
-        {
-            if (_artHost is { HasExited: false })
-            {
-                _artHost.Kill(entireProcessTree: true);
-                _artHost.WaitForExit(8000);
-            }
-        }
-        catch
-        {
-        }
+        DisposeTinydroidResourcesLocked();
+        KillArtHostProcess();
         foreach (var ch in _channels)
         {
             try { ch.Out?.Dispose(); } catch { }
@@ -2639,6 +2758,7 @@ public sealed class TvBoxRuntime : IDisposable
         try { _artClient?.Dispose(); } catch { }
         try { _artOut?.Dispose(); } catch { }
         _artHost = null;
+        _artHostExternal = false;
         _artClient = null;
         _artOut = null;
         _artReady = false;
@@ -2783,13 +2903,7 @@ public sealed class TvBoxRuntime : IDisposable
                     : "ART 桥 ping 不通 → 判定 guest 卡死，自动重启 guest 自愈…");
             }
             _artReady = false;
-            try
-            {
-                if (_artHost is { HasExited: false }) _artHost.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-            }
+            KillArtHostProcess();
             await EnsureArtAsync().ConfigureAwait(false);
             _artTimeoutStreak = 0;
             LoadLog("ART guest 自愈完成（已重启；站点下次调用会重新装载）");
@@ -2852,197 +2966,6 @@ public sealed class TvBoxRuntime : IDisposable
             LoadLog("force 重装载失败: " + ex.Message);
             return false;
         }
-    }
-
-    /// <summary>
-    /// 启动一次 ART 宿主并等它给出 PORT= 首行。失败（QEMU 提前退出/超时/首行无效）时
-    /// 回收本次进程并返回 null，让调用方决定是否切换加速器重试。
-    /// </summary>
-    private async Task<int?> TryStartArtHostAttemptAsync(string exe, bool isRustHost, bool tcg,
-        string startupStatus, bool fallback)
-    {
-        if (_artStopRequested)
-        {
-            LoadLog("ART 启动已取消：正在切换运行方案");
-            return null;
-        }
-        SetArtStartupStatus(startupStatus);
-        var mode = !isRustHost ? ".NET" : tcg ? "TCG" : "WHPX";
-        if (isRustHost)
-        {
-            LoadLog(fallback
-                ? $"ART 加速器：{(tcg ? "WHPX 不可用，自动回退 TCG 软件模拟" : "尝试 WHPX 硬件虚拟化")}（--accel {(tcg ? "tcg" : "whpx")}）"
-                : $"ART 加速器：尝试 {mode}（--accel {(tcg ? "tcg" : "whpx")}）");
-        }
-
-        var psi = BuildArtHostStartInfo(exe, isRustHost, tcg);
-        var host = Process.Start(psi) ?? throw new InvalidOperationException("ART 桥进程启动失败");
-        _artHost = host;
-        _ = Task.Run(() => DrainArtErrorAsync(host));
-
-        // 首行 PORT=<n>；WHPX 冷启约 11~25s，TCG 软件模拟约 30~90s，给足 4 分钟。
-        var portLine = await host.StandardOutput.ReadLineAsync()
-            .WaitAsync(TimeSpan.FromMinutes(4)).ConfigureAwait(false);
-        if (portLine is not null && portLine.StartsWith("PORT=", StringComparison.Ordinal) &&
-            int.TryParse(portLine[5..].Trim(), out var port) && port > 0)
-        {
-            return port;
-        }
-
-        LoadLog($"ART 宿主首行异常（加速器={mode}，exit={SafeExitCode(host)}）：{portLine ?? "(null)"}");
-        try
-        {
-            if (!host.HasExited)
-            {
-                host.Kill(entireProcessTree: true);
-                host.WaitForExit(5000);
-            }
-        }
-        catch
-        {
-        }
-        if (ReferenceEquals(_artHost, host))
-        {
-            _artHost = null;
-        }
-        return null;
-    }
-
-    private static ProcessStartInfo BuildArtHostStartInfo(string exe, bool isRustHost, bool tcg)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        // 运行时目录优先级：显式 CATCLAW_ART_RUNTIME（排障）→ 用户数据目录下载的运行时
-        // → 旧版本随包的 QemuGuest。Rust 宿主的 cwd 不一定是安装目录，所以显式给 ART_RUNTIME_DIR。
-        var runtimeDir = Environment.GetEnvironmentVariable("CATCLAW_ART_RUNTIME");
-        if (string.IsNullOrWhiteSpace(runtimeDir))
-        {
-            runtimeDir = QemuRuntimeService.ResolveRuntimeDir() ?? "";
-        }
-        if (string.IsNullOrWhiteSpace(runtimeDir))
-        {
-            throw new InvalidOperationException(
-                "找不到虚拟机运行时（QemuGuest）。请到「设置 → 运行方案」下载后再试。");
-        }
-        psi.Environment["ART_RUNTIME_DIR"] = runtimeDir;
-        psi.Environment["ART_MEM_MB"] = Environment.GetEnvironmentVariable("CATCLAW_ART_MEM_MB") ?? "8192";
-        // 多桥：同一 VM 内并排 N 条 guest 桥，宿主按站点固定绑定到其中一条。
-        // 聚合搜索 / 多站并发时才不会全部串在一条桥上排队。显式环境变量优先（排障时设 1）。
-        var bridges = Environment.GetEnvironmentVariable("CATCLAW_BRIDGES");
-        psi.Environment["CATCLAW_BRIDGES"] = string.IsNullOrWhiteSpace(bridges) ? "3" : bridges;
-        psi.WorkingDirectory = AppContext.BaseDirectory;
-
-        if (isRustHost)
-        {
-            // Rust 宿主支持 --accel whpx|tcg。WHPX 用默认 8GB/4 vCPU/3 桥；
-            // TCG 纯软件模拟沿用已验证的 3GB/2 vCPU/1 桥，避免 8GB guest 与宿主机抢内存。
-            psi.ArgumentList.Add("--accel");
-            psi.ArgumentList.Add(tcg ? "tcg" : "whpx");
-            var mem = EnvInt(tcg ? "CATCLAW_ART_TCG_MEM" : "CATCLAW_ART_WHPX_MEM",
-                tcg ? 4096 : 6144, 1024, 8192);
-            var smp = EnvInt(tcg ? "CATCLAW_ART_TCG_SMP" : "CATCLAW_ART_WHPX_SMP",
-                tcg ? 2 : 4, 1, 8);
-            var bridgeArg = EnvInt(tcg ? "CATCLAW_ART_TCG_BRIDGES" : "CATCLAW_ART_WHPX_BRIDGES",
-                tcg ? 1 : 3, 1, 8);
-            psi.ArgumentList.Add("--mem");
-            psi.ArgumentList.Add(mem.ToString());
-            psi.ArgumentList.Add("--smp");
-            psi.ArgumentList.Add(smp.ToString());
-            psi.ArgumentList.Add("--bridges");
-            psi.ArgumentList.Add(bridgeArg.ToString());
-        }
-        return psi;
-    }
-
-    private static int EnvInt(string name, int fallback, int min, int max)
-    {
-        var raw = Environment.GetEnvironmentVariable(name);
-        return int.TryParse(raw, out var n) ? Math.Clamp(n, min, max) : fallback;
-    }
-
-    private static async Task DrainArtErrorAsync(Process process)
-    {
-        try
-        {
-            var log = Path.Combine(DataDir(), "art-bridge.log");
-            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-            await using var writer = new StreamWriter(log, append: true, Encoding.UTF8)
-            {
-                AutoFlush = true,
-            };
-            while (!process.HasExited)
-            {
-                var line = await process.StandardError.ReadLineAsync().ConfigureAwait(false);
-                if (line is null)
-                {
-                    break;
-                }
-                await writer.WriteLineAsync(line).ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-        }
-    }
-
-    private static string ResolveArtHostExe()
-    {
-        var env = Environment.GetEnvironmentVariable("CATCLAW_ART_HOST");
-        var rustCandidates = new[]
-        {
-            Path.Combine(AppContext.BaseDirectory, "catclaw-art-host.exe"),
-            @"D:\Code\CatClawVideo\backend\target\release\catclaw-art-host.exe",
-        };
-
-        // 1) 直接给路径
-        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
-        {
-            return env;
-        }
-        var forceDotnet = string.Equals(env, "dotnet", StringComparison.OrdinalIgnoreCase);
-        var forceRust = string.Equals(env, "rust", StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(env) && !forceDotnet && !forceRust)
-        {
-            throw new FileNotFoundException($"CATCLAW_ART_HOST 指向的文件不存在：{env}");
-        }
-
-        // 2) 默认优先 Rust 宿主；CATCLAW_ART_HOST=dotnet 强制回退 .NET。
-        if (!forceDotnet)
-        {
-            foreach (var candidate in rustCandidates)
-            {
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-            if (forceRust)
-            {
-                throw new FileNotFoundException(
-                    "CATCLAW_ART_HOST=rust，但找不到 catclaw-art-host.exe（先跑 tools\\build-art-host.bat）");
-            }
-        }
-
-        // 3) .NET 回退
-        var roots = new[] { AppContext.BaseDirectory, @"D:\Code\CatClawVideo\tools\ArtBridgeHost\bin\Release\net11.0" };
-        foreach (var root in roots)
-        {
-            var p = Path.Combine(root, "ArtBridgeHost.exe");
-            if (File.Exists(p))
-            {
-                return p;
-            }
-        }
-        throw new FileNotFoundException("找不到 ART 宿主（catclaw-art-host.exe / ArtBridgeHost.exe）");
     }
 
     private static void LoadLog(string text)
@@ -3226,7 +3149,7 @@ public sealed class TvBoxRuntime : IDisposable
         SemaphoreSlim gate;
         if (useArt)
         {
-            if (!_artReady || _artOut is null || _artHost is not { HasExited: false })
+            if (!_artReady || _artOut is null || !ArtHostAlive())
             {
                 LogUiResult($"ART 通道未就绪，丢弃 ui-result seq={seq} which={which}");
                 return;
@@ -3371,7 +3294,7 @@ public sealed class TvBoxRuntime : IDisposable
         BridgeChannel? channel = null;
         if (useArt)
         {
-            if (!_artReady || _artOut is null || _artHost is not { HasExited: false })
+            if (!_artReady || _artOut is null || !ArtHostAlive())
             {
                 _artReady = false;
                 await EnsureArtAsync().ConfigureAwait(false);
@@ -3431,7 +3354,7 @@ public sealed class TvBoxRuntime : IDisposable
             // 超时的同时桥已经没了 → 根因是桥重启，不是站点慢。交给上层重试，
             // 而不是把「桥挂了」报成「站点超时」误导排查方向。
             if (useArt && channel is not null &&
-                (!_artReady || !channel.Ready || _artHost is not { HasExited: false }))
+                (!_artReady || !channel.Ready || !ArtHostAlive()))
             {
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
@@ -3595,7 +3518,7 @@ public sealed class TvBoxRuntime : IDisposable
         if (completed != tcs.Task)
         {
             channel.Pending.TryRemove(id, out _);
-            if (!channel.Ready || _artHost is not { HasExited: false })
+            if (!channel.Ready || !ArtHostAlive())
             {
                 throw new BridgeRestartingException(
                     $"通道 ch{channel.Index} 在请求期间断开（桥已退出），请求作废");
@@ -3637,9 +3560,9 @@ public sealed class TvBoxRuntime : IDisposable
         int concurrency = 3,
         CancellationToken cancellationToken = default)
     {
-        // 轻量方案没有 ART 虚拟机：站点全部走 JVM，装载/调用路径已由 LoadSiteAsync/CallWithTimeoutAsync 处理。
-        // 虚拟机方案但运行时还没下载时也不强拉 VM：普通站点照样走 JVM，加固站点会在装载时给出下载指引。
-        if (SpiderRuntimeMode.UsesVirtualMachine && QemuRuntimeService.IsInstalled)
+        // 轻量方案没有 ART 桥：站点全部走 JVM，装载/调用路径已由 LoadSiteAsync/CallWithTimeoutAsync 处理。
+        // 虚拟机/Tinydroid 方案但运行时还没下载时也不强拉：普通站点照样走 JVM，加固站点会在装载时给出下载指引。
+        if (IsArtRuntimeReady())
         {
             await EnsureArtAsync().ConfigureAwait(false);
         }
@@ -3742,8 +3665,8 @@ public sealed class TvBoxRuntime : IDisposable
         try
         {
             // 预热只为摊薄加固站点在 ART 里解壳/装载的成本（约 1.1s/站）；
-            // 轻量方案走 JVM，装载很快，不做预热以免白占资源；虚拟机运行时没下载也不需要预热。
-            if (!SpiderRuntimeMode.UsesVirtualMachine || !QemuRuntimeService.IsInstalled)
+            // 轻量方案走 JVM，装载很快，不做预热以免白占资源；运行时没下载也不需要预热。
+            if (!IsArtRuntimeReady())
             {
                 return;
             }
@@ -4429,7 +4352,8 @@ public sealed class TvBoxRuntime : IDisposable
             _channels.Clear();
             _artOut?.Dispose();
             _artClient?.Dispose();
-            _artHost?.Kill(entireProcessTree: true);
+            DisposeTinydroidResourcesLocked();
+            KillArtHostProcess();
         }
         catch
         {
@@ -4438,5 +4362,6 @@ public sealed class TvBoxRuntime : IDisposable
         _artOut = null;
         _artClient = null;
         _artHost = null;
+        _artHostExternal = false;
     }
 }

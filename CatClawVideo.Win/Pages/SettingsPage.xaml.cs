@@ -22,7 +22,10 @@ public sealed partial class SettingsPage : Page
     {
         InitializeComponent();
         Loaded += SettingsPage_Loaded;
-        Unloaded += (_, _) => QemuRuntimeService.Changed -= OnRuntimeChanged;
+        Unloaded += (_, _) =>
+        {
+            TinydroidRuntimeService.Changed -= OnRuntimeChanged;
+        };
     }
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
@@ -43,8 +46,8 @@ public sealed partial class SettingsPage : Page
         RefreshCacheSize();
 
         // 运行方案：订阅下载/解压进度，页面离开时在 Unloaded 里取消。
-        QemuRuntimeService.Changed -= OnRuntimeChanged;
-        QemuRuntimeService.Changed += OnRuntimeChanged;
+        TinydroidRuntimeService.Changed -= OnRuntimeChanged;
+        TinydroidRuntimeService.Changed += OnRuntimeChanged;
         RefreshRuntimeUi();
     }
 
@@ -499,7 +502,7 @@ public sealed partial class SettingsPage : Page
         var dialog = new ContentDialog
         {
             Title = "恢复默认设置？",
-            Content = "偏好会回到出厂值（运行方案回到轻量方案，已下载的运行时保留）；订阅、历史与收藏不受影响。",
+            Content = "偏好会回到出厂值（已下载的运行时保留）；订阅、历史与收藏不受影响。",
             PrimaryButtonText = "恢复",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -509,18 +512,7 @@ public sealed partial class SettingsPage : Page
         {
             return;
         }
-        var wasVirtualMachine = SpiderRuntimeMode.UsesVirtualMachine;
-        AppPrefs.Replace(new PrefsData { SpiderRuntime = SpiderRuntimeMode.Lite });
-        if (wasVirtualMachine)
-        {
-            try
-            {
-                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
-            }
-            catch
-            {
-            }
-        }
+        AppPrefs.Replace(new PrefsData { SpiderRuntime = SpiderRuntimeMode.Tinydroid });
         ThemeService.Apply(AppPrefs.Current.Theme);
         _loading = true;
         LoadValues();
@@ -556,7 +548,7 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    // ── 运行方案（轻量 JVM / Android 虚拟机）─────────────────────
+    // ── 运行方案（Tinydroid）─────────────────────────────────────
 
     private static Microsoft.UI.Xaml.Media.Brush ResourceBrush(string key)
         => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[key];
@@ -578,133 +570,93 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private async void RuntimeMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button button || button.Tag is not string mode)
-        {
-            return;
-        }
-        if (mode != SpiderRuntimeMode.VirtualMachine)
-        {
-            mode = SpiderRuntimeMode.Lite;
-        }
-        var previous = SpiderRuntimeMode.Current;
-        SpiderRuntimeMode.Set(mode);
-        if (previous != mode)
-        {
-            try
-            {
-                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
-            }
-            catch (Exception ex)
-            {
-                SavedLabel.Text = "切换运行方案失败：" + ex.Message;
-                return;
-            }
-        }
-        RefreshRuntimeUi();
-        var suffix = mode == SpiderRuntimeMode.VirtualMachine && !QemuRuntimeService.IsInstalled
-            ? "（运行时未下载）"
-            : "";
-        Persist("运行方案：" + SpiderRuntimeMode.DisplayName(mode) + suffix);
-    }
-
     private void RefreshRuntimeUi()
     {
-        var current = SpiderRuntimeMode.Current;
-        var isVm = current == SpiderRuntimeMode.VirtualMachine;
-        var paper = ResourceBrush("PaperBrush");
         var muted = ResourceBrush("MutedBrush");
         var ok = ResourceBrush("OkBrush");
         var bad = ResourceBrush("BadBrush");
 
-        RuntimeLiteText.Foreground = isVm ? muted : paper;
-        RuntimeVmText.Foreground = isVm ? paper : muted;
+        RuntimeModeSummaryText.Text = "Tinydroid 方案 · 单进程 Android 11 兼容层，原生运行加固源";
+        RuntimeModeDetailText.Text =
+            "订阅里的 jar 爬虫统一由 Tinydroid 运行时解析：单进程 Android 11（API 30）兼容层，体积小、启动快，能直接跑 ftyguard 加固源。\n" +
+            "代价：需要下载约 50 MB 运行时；首次启动需要几秒钟；同时只能运行一个 Tinydroid 实例。";
 
-        RuntimeModeSummaryText.Text = isVm
-            ? "虚拟机方案 · 推荐 · Android 13 ART 虚拟机，兼容加固源"
-            : "轻量方案 · 桌面 JVM 直接解析，安装即用（兼容性有限）";
-        RuntimeModeDetailText.Text = isVm
-            ? "推荐理由：兼容性最好，能解析 ftyguard 加固源。\n代价：要额外下载约 350 MB 运行时；首次解析要等虚拟机启动（约 10~40 秒）；占用较多内存。"
-            : "仅建议在明确不需要加固源时使用。\n优点：不占额外空间、启动快、占内存少。\n缺点：无法解析 ftyguard 加固源（真实代码在加密包 + ARM64 原生库中）。";
+        RefreshTinydroidRuntimeUi(muted, ok, bad);
+    }
 
-        var whpx = ArtAcceleratorProbe.IsWhpxAvailable();
-        RuntimeWhpxHint.Visibility = isVm && !whpx ? Visibility.Visible : Visibility.Collapsed;
-        if (RuntimeWhpxHint.Visibility == Visibility.Visible)
-        {
-            RuntimeWhpxHint.Text = "未检测到 Windows 虚拟机平台（WHPX）：虚拟机模式会改用 TCG 软件模拟，启动和解析明显更慢。";
-        }
-
-        var status = QemuRuntimeService.Status;
+    private void RefreshTinydroidRuntimeUi(Microsoft.UI.Xaml.Media.Brush muted,
+        Microsoft.UI.Xaml.Media.Brush ok, Microsoft.UI.Xaml.Media.Brush bad)
+    {
+        var status = TinydroidRuntimeService.Status;
         var busy = status.IsBusy;
-        var installedDir = QemuRuntimeService.ResolveRuntimeDir();
+        var installedDir = TinydroidRuntimeService.ResolveRuntimeDir();
         var installed = installedDir is not null;
 
-        VmProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        TinyProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
         {
-            VmDownloadBar.IsIndeterminate = status.Stage == "downloading" && status.TotalBytes <= 0;
-            if (!VmDownloadBar.IsIndeterminate)
+            TinyDownloadBar.IsIndeterminate = status.Stage == "downloading" && status.TotalBytes <= 0;
+            if (!TinyDownloadBar.IsIndeterminate)
             {
-                VmDownloadBar.Value = status.Percent;
+                TinyDownloadBar.Value = status.Percent;
             }
             var source = string.IsNullOrWhiteSpace(status.Source) ? "" : " · " + status.Source;
-            VmDownloadText.Text = status.Stage == "downloading"
+            TinyDownloadText.Text = status.Stage == "downloading"
                 ? (status.TotalBytes > 0
-                    ? $"{QemuRuntimeService.FormatBytes(status.BytesReceived)} / {QemuRuntimeService.FormatBytes(status.TotalBytes)} · {status.Percent:0}%{source}"
+                    ? $"{TinydroidRuntimeService.FormatBytes(status.BytesReceived)} / {TinydroidRuntimeService.FormatBytes(status.TotalBytes)} · {status.Percent:0}%{source}"
                     : (status.BytesReceived <= 0
                         ? (string.IsNullOrWhiteSpace(status.Message) ? "正在连接下载服务器…" : status.Message) + source
-                        : $"已下载 {QemuRuntimeService.FormatBytes(status.BytesReceived)}…{source}"))
+                        : $"已下载 {TinydroidRuntimeService.FormatBytes(status.BytesReceived)}…{source}"))
                 : (status.TotalBytes > 0 ? $"正在解压… {status.Percent:0}%" : "正在解压…");
         }
 
-        VmDownloadButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
-        VmCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        VmLocalButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
-        VmRemoveButton.Visibility = !busy && QemuRuntimeService.IsInstalledInAppData
+        TinyDownloadButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
+        TinyCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        TinyLocalButton.Visibility = busy || installed ? Visibility.Collapsed : Visibility.Visible;
+        TinyRemoveButton.Visibility = !busy && TinydroidRuntimeService.IsInstalledInAppData
             ? Visibility.Visible
             : Visibility.Collapsed;
-        VmDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
+        TinyDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
 
         if (busy)
         {
-            VmRuntimeStateText.Text = status.Stage == "downloading" ? "下载中…" : "正在解压…";
-            VmRuntimeStateText.Foreground = muted;
+            TinyRuntimeStateText.Text = status.Stage == "downloading" ? "下载中…" : "正在解压…";
+            TinyRuntimeStateText.Foreground = muted;
             return;
         }
         if (installed)
         {
-            var where = string.Equals(installedDir, QemuRuntimeService.InstallDir, StringComparison.OrdinalIgnoreCase)
+            var where = string.Equals(installedDir, TinydroidRuntimeService.InstallDir, StringComparison.OrdinalIgnoreCase)
                 ? "用户数据目录"
                 : "程序安装目录";
-            VmRuntimeStateText.Text =
-                $"已就绪 · 占用 {QemuRuntimeService.FormatBytes(QemuRuntimeService.InstalledSizeBytes)} · {where}";
-            VmRuntimeStateText.Foreground = ok;
+            TinyRuntimeStateText.Text =
+                $"已就绪 · 占用 {TinydroidRuntimeService.FormatBytes(TinydroidRuntimeService.InstalledSizeBytes)} · {where}";
+            TinyRuntimeStateText.Foreground = ok;
             return;
         }
         if (status.Stage == "failed")
         {
-            VmRuntimeStateText.Text = "下载失败：" + status.Message;
-            VmRuntimeStateText.Foreground = bad;
+            TinyRuntimeStateText.Text = "下载失败：" + status.Message;
+            TinyRuntimeStateText.Foreground = bad;
             return;
         }
-        VmRuntimeStateText.Text = "未下载 · 解压后约 350 MB";
-        VmRuntimeStateText.Foreground = muted;
+        TinyRuntimeStateText.Text = "未下载 · 约 50 MB";
+        TinyRuntimeStateText.Foreground = muted;
     }
 
-    private void VmDownload_Click(object sender, RoutedEventArgs e)
+    private void TinyDownload_Click(object sender, RoutedEventArgs e)
     {
-        _ = QemuRuntimeService.StartDownloadAsync();
+        _ = TinydroidRuntimeService.StartDownloadAsync();
         RefreshRuntimeUi();
     }
 
-    private void VmCancel_Click(object sender, RoutedEventArgs e)
+    private void TinyCancel_Click(object sender, RoutedEventArgs e)
     {
-        QemuRuntimeService.CancelDownload();
+        TinydroidRuntimeService.CancelDownload();
         RefreshRuntimeUi();
     }
 
-    private async void VmLocalInstall_Click(object sender, RoutedEventArgs e)
+    private async void TinyLocalInstall_Click(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -720,21 +672,21 @@ public sealed partial class SettingsPage : Page
             {
                 return;
             }
-            await QemuRuntimeService.InstallFromZipAsync(file.Path);
+            await TinydroidRuntimeService.InstallFromZipAsync(file.Path);
         }
         catch
         {
-            // 失败原因已经写进 QemuRuntimeService.Status，由 RefreshRuntimeUi 展示
+            // 失败原因已经写进 TinydroidRuntimeService.Status，由 RefreshRuntimeUi 展示
         }
         RefreshRuntimeUi();
     }
 
-    private async void VmRemove_Click(object sender, RoutedEventArgs e)
+    private async void TinyRemove_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new ContentDialog
         {
-            Title = "删除虚拟机运行时？",
-            Content = "会删除已下载的 QEMU / Android 虚拟机运行时；之后加固源需要在「运行方案」里重新下载约 350 MB。",
+            Title = "删除 Tinydroid 运行时？",
+            Content = "会删除已下载的 Tinydroid 运行时；之后加固源需要在「运行方案」里重新下载约 50 MB。",
             PrimaryButtonText = "删除",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -746,14 +698,10 @@ public sealed partial class SettingsPage : Page
         }
         try
         {
-            if (SpiderRuntimeMode.UsesVirtualMachine)
-            {
-                SpiderRuntimeMode.Set(SpiderRuntimeMode.Lite);
-                await TvBoxRuntime.Instance.ApplyRuntimeModeAsync();
-            }
-            QemuRuntimeService.RemoveInstalled();
+            await TvBoxRuntime.Instance.StopTinydroidAsync();
+            TinydroidRuntimeService.RemoveInstalled();
             RefreshRuntimeUi();
-            SavedLabel.Text = "已删除虚拟机运行时 · " + DateTime.Now.ToString("HH:mm:ss");
+            SavedLabel.Text = "已删除 Tinydroid 运行时 · " + DateTime.Now.ToString("HH:mm:ss");
         }
         catch (Exception ex)
         {

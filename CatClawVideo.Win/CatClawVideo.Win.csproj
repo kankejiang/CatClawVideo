@@ -6,7 +6,7 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CatClawVideo.Win</RootNamespace>
     <AssemblyName>CatClawVideo</AssemblyName>
-    <Version>0.6.4</Version>
+    <Version>0.6.5</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\appicon.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -48,6 +48,12 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <!-- Tinydroid 方案：真 Android 桥 APK（由 tools\build-tinydroid-apk.ps1 构建） -->
+    <Content Include="..\JavaBridge\tinydroid\catclaw-bridge.apk">
+      <Link>tinydroid\catclaw-bridge.apk</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="..\assets\ic_brand.png">
       <Link>Assets\ic_brand.png</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -57,22 +63,6 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
-
-  <!-- Rust ART 宿主（catclaw-art-host.exe，可选替代 .NET ArtBridgeHost） -->
-  <Target Name="CopyRustArtHost" AfterTargets="Build"
-          Condition="Exists('..\backend\target\release\catclaw-art-host.exe')">
-    <Copy SourceFiles="..\backend\target\release\catclaw-art-host.exe"
-          DestinationFolder="$(OutDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
-
-  <!-- dotnet publish 时 $(OutDir) 不是 publish 目录，需要单独再拷一份。 -->
-  <Target Name="CopyRustArtHostToPublish" AfterTargets="Publish"
-          Condition="Exists('..\backend\target\release\catclaw-art-host.exe')">
-    <Copy SourceFiles="..\backend\target\release\catclaw-art-host.exe"
-          DestinationFolder="$(PublishDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
 
   <!-- Rust cdylib：先由 build-win.ps1 或 cargo build（release）产出，再拷到输出目录。 -->
   <Target Name="CopyRustCore" AfterTargets="Build">

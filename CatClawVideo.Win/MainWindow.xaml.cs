@@ -48,12 +48,7 @@ public sealed partial class MainWindow : Window
     public void FinishOnboarding()
     {
         SetOnboardingMode(false);
-        // 直接跳过/旧版向导没有写运行方案时落到轻量方案（默认，免下载）。
-        var runtime = AppPrefs.Current.SpiderRuntime;
-        if (runtime != SpiderRuntimeMode.Lite && runtime != SpiderRuntimeMode.VirtualMachine)
-        {
-            AppPrefs.Current.SpiderRuntime = SpiderRuntimeMode.Lite;
-        }
+        AppPrefs.Current.SpiderRuntime = SpiderRuntimeMode.Tinydroid;
         AppPrefs.Current.FirstRunDone = true;
         AppPrefs.Save();
         _lastRailPage = "home";
@@ -63,9 +58,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        // 虚拟机运行时下载/安装完成（无论在向导还是设置页触发）后，若当前已选虚拟机方案，
-        // 立刻后台预热虚拟机，用户接着导入/解析源时不用再等冷启动。
-        QemuRuntimeService.Changed += OnQemuRuntimeChanged;
+        // Tinydroid 运行时下载/安装完成后，立刻后台预热，用户接着导入/解析源时不用再等冷启动。
+                TinydroidRuntimeService.Changed += OnTinydroidRuntimeChanged;
         RailVersionText.Text = "V " + ConfigBackupService.AppVersion;
         _railItems = new()
         {
@@ -110,9 +104,9 @@ public sealed partial class MainWindow : Window
         SetRailActive(startPage);
         NavigateRoot(startPage);
 
-        // 虚拟机方案：应用一启动就在后台预热 Android 虚拟机（即使还没添加订阅），
-        // 否则首次导入订阅、打开片库时要把 10~90 秒的虚拟机冷启动算进去。
-        // 轻量方案/运行时未下载/首次启动向导中：PrewarmArtAsync 内部直接返回。
+        // 应用一启动就在后台预热 Tinydroid（即使还没添加订阅），
+        // 否则首次导入订阅、打开片库时要把冷启动算进去。
+        // 运行时未下载 / 首次启动向导中：PrewarmArtAsync 内部直接返回。
         _ = TvBoxRuntime.Instance.PrewarmArtAsync();
 
         if (prefs.CheckSourceOnStartup)
@@ -121,16 +115,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>QemuRuntimeService.Changed 回调（可能在后台线程）：运行时装好后按需预热虚拟机。</summary>
-    private static void OnQemuRuntimeChanged()
+    /// <summary>TinydroidRuntimeService.Changed 回调：运行时装好后按需预热 Tinydroid。</summary>
+    private static void OnTinydroidRuntimeChanged()
     {
         try
         {
-            if (QemuRuntimeService.Status.Stage != "idle" || !QemuRuntimeService.IsInstalled)
-            {
-                return;
-            }
-            if (!SpiderRuntimeMode.UsesVirtualMachine)
+            if (TinydroidRuntimeService.Status.Stage != "idle" || !TinydroidRuntimeService.IsInstalled)
             {
                 return;
             }

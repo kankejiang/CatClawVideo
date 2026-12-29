@@ -47,7 +47,7 @@ public static class SelfTest
             TestPlaybackStoreRoundTrip();
             TestChannelAssignment();
             TestRuntimePrefs();
-            TestRuntimeZipInstall();
+            TestTinydroidRuntimeInstall();
         }
         catch (Exception ex)
         {
@@ -97,6 +97,16 @@ public static class SelfTest
             ParseResolver.NeedsParse("video://https://a.com/page", 0, false, out _));
         Check("needsParse: 缺省网页地址要解析",
             ParseResolver.NeedsParse("https://a.com/h5/player?id=1", 0, false, out _));
+        Check("直链: 查询串带媒体文件名（ByteDance CDN）",
+            ParseResolver.LooksLikeDirectMedia(
+                "https://lf26-csp-sign.bytetos.com/tos-cn-v-5f73e7/oQEy?x-expires=1&x-signature=abc&name=bgm.mp4") &&
+            !ParseResolver.NeedsParse(
+                "https://lf26-csp-sign.bytetos.com/tos-cn-v-5f73e7/oQEy?x-expires=1&x-signature=abc&name=bgm.mp4",
+                0, false, out _));
+        Check("needsParse: 壳明确 parse=0 时按直连处理",
+            !ParseResolver.NeedsParse("https://cdn.example.com/stream/123?token=abc", 0, false, out _,
+                parseExplicit: true) &&
+            ParseResolver.NeedsParse("https://cdn.example.com/stream/123?token=abc", 0, false, out _));
     }
 
     // ── 解析接口 HTTP 链路（本地 fixture，不联网）──────────────────
@@ -897,59 +907,43 @@ public static class SelfTest
 
     private static void TestRuntimePrefs()
     {
-        Check("运行方案: VM 归一化为 vm",
-            AppPrefs.Clamp(new PrefsData { SpiderRuntime = " VM " }).SpiderRuntime == SpiderRuntimeMode.VirtualMachine);
-        Check("运行方案: 非法值回落为空（交给推断）",
-            AppPrefs.Clamp(new PrefsData { SpiderRuntime = "native" }).SpiderRuntime == "");
-        Check("运行方案: 空值保持空",
-            AppPrefs.Clamp(new PrefsData { SpiderRuntime = "" }).SpiderRuntime == "");
-        Check("运行方案: 仅虚拟机且运行时就绪才预热",
-            SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.VirtualMachine, true) &&
-            !SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.VirtualMachine, false) &&
-            !SpiderRuntimeMode.ShouldPrewarm(SpiderRuntimeMode.Lite, true));
+        Check("运行方案: 旧 lite 迁移为 tinydroid",
+            AppPrefs.Clamp(new PrefsData { SpiderRuntime = "lite" }).SpiderRuntime == SpiderRuntimeMode.Tinydroid);
+        Check("运行方案: 旧 vm 迁移为 tinydroid",
+            AppPrefs.Clamp(new PrefsData { SpiderRuntime = " VM " }).SpiderRuntime == SpiderRuntimeMode.Tinydroid);
+        Check("运行方案: 当前方案固定为 tinydroid",
+            SpiderRuntimeMode.Current == SpiderRuntimeMode.Tinydroid &&
+            SpiderRuntimeMode.UsesTinydroid && SpiderRuntimeMode.UsesArtBridge);
     }
 
-    private static void TestRuntimeZipInstall()
+    private static void TestTinydroidRuntimeInstall()
     {
-        var root = Path.Combine(Path.GetTempPath(), "catclaw-selftest-runtime-" + Guid.NewGuid().ToString("N")[..8]);
+        var root = Path.Combine(Path.GetTempPath(), "catclaw-selftest-tinydroid-" + Guid.NewGuid().ToString("N")[..8]);
         var previous = Environment.GetEnvironmentVariable("CATCLAW_RUNTIME_ROOT");
+        var previousDir = Environment.GetEnvironmentVariable("CATCLAW_TINYDROID_DIR");
         try
         {
             Environment.SetEnvironmentVariable("CATCLAW_RUNTIME_ROOT", root);
+            Environment.SetEnvironmentVariable("CATCLAW_TINYDROID_DIR", null);
             Directory.CreateDirectory(root);
 
-            var zip = Path.Combine(root, "runtime.zip");
+            var zip = Path.Combine(root, "tinydroid.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
             {
-                AddZipEntry(archive, "QemuGuest/qemu-system-x86_64.exe", "qemu");
-                AddZipEntry(archive, "QemuGuest/x86guest/art_initrd_x64.gz", "initrd");
-                AddZipEntry(archive, "QemuGuest/x86guest/vmlinuz-6.1.0-50-amd64", "kernel");
-                AddZipEntry(archive, "QemuGuest/share/readme.txt", "extra");
+                AddZipEntry(archive, "tinydroid-windows/tinydroid-v0.11.4.exe", "exe");
+                AddZipEntry(archive, "tinydroid-windows/image/system/build.prop", "prop");
+                AddZipEntry(archive, "tinydroid-windows/README.txt", "readme");
             }
-            QemuRuntimeService.InstallFromZipAsync(zip).GetAwaiter().GetResult();
-            Check("运行时: zip 安装到用户数据目录",
-                QemuRuntimeService.IsInstalledInAppData &&
-                string.Equals(QemuRuntimeService.ResolveRuntimeDir(), QemuRuntimeService.InstallDir,
+            TinydroidRuntimeService.InstallFromZipAsync(zip).GetAwaiter().GetResult();
+            Check("Tinydroid 运行时: zip 安装到用户数据目录",
+                TinydroidRuntimeService.IsInstalledInAppData &&
+                string.Equals(TinydroidRuntimeService.ResolveRuntimeDir(), TinydroidRuntimeService.InstallDir,
                     StringComparison.OrdinalIgnoreCase),
-                "dir=" + QemuRuntimeService.ResolveRuntimeDir());
-            Check("运行时: QemuGuest/ 外层前缀被剥离",
-                File.Exists(Path.Combine(QemuRuntimeService.InstallDir, "x86guest", "vmlinuz-6.1.0-50-amd64")) &&
-                File.Exists(Path.Combine(QemuRuntimeService.InstallDir, "share", "readme.txt")));
-
-            // 平铺根目录结构 + 路径穿越条目：穿越应被忽略，必要文件齐全仍可安装
-            var zip2 = Path.Combine(root, "flat.zip");
-            using (var archive = ZipFile.Open(zip2, ZipArchiveMode.Create))
-            {
-                AddZipEntry(archive, "qemu-system-x86_64.exe", "qemu2");
-                AddZipEntry(archive, "x86guest/art_initrd_x64.gz", "initrd2");
-                AddZipEntry(archive, "x86guest/vmlinuz-6.1.0-50-amd64", "kernel2");
-                AddZipEntry(archive, "../escaped.txt", "evil");
-            }
-            QemuRuntimeService.InstallFromZipAsync(zip2).GetAwaiter().GetResult();
-            Check("运行时: 平铺 zip 安装成功", QemuRuntimeService.IsInstalledInAppData);
-            Check("运行时: 拒绝 zip-slip 路径",
-                !File.Exists(Path.Combine(root, "escaped.txt")) &&
-                !File.Exists(Path.Combine(QemuRuntimeService.InstallRoot, "escaped.txt")));
+                "dir=" + TinydroidRuntimeService.ResolveRuntimeDir());
+            Check("Tinydroid 运行时: tinydroid-windows/ 外层前缀被剥离且能定位 exe",
+                File.Exists(Path.Combine(TinydroidRuntimeService.InstallDir, "image", "system", "build.prop")) &&
+                TinydroidRuntimeService.ResolveExe() is { } exe &&
+                string.Equals(Path.GetFileName(exe), "tinydroid-v0.11.4.exe", StringComparison.OrdinalIgnoreCase));
 
             var bad = Path.Combine(root, "bad.zip");
             using (var archive = ZipFile.Open(bad, ZipArchiveMode.Create))
@@ -959,25 +953,28 @@ public static class SelfTest
             var rejected = false;
             try
             {
-                QemuRuntimeService.InstallFromZipAsync(bad).GetAwaiter().GetResult();
+                TinydroidRuntimeService.InstallFromZipAsync(bad).GetAwaiter().GetResult();
             }
             catch (Exception)
             {
                 rejected = true;
             }
-            Check("运行时: 非运行时压缩包被拒绝且保留原安装", rejected && QemuRuntimeService.IsInstalledInAppData);
+            Check("Tinydroid 运行时: 非运行时压缩包被拒绝且保留原安装",
+                rejected && TinydroidRuntimeService.IsInstalledInAppData);
 
-            QemuRuntimeService.RemoveInstalled();
-            Check("运行时: 删除后用户目录不再有安装",
-                !QemuRuntimeService.IsInstalledInAppData && !Directory.Exists(QemuRuntimeService.InstallDir));
+            TinydroidRuntimeService.RemoveInstalled();
+            Check("Tinydroid 运行时: 删除后用户目录不再有安装",
+                !TinydroidRuntimeService.IsInstalledInAppData &&
+                !Directory.Exists(TinydroidRuntimeService.InstallDir));
         }
         catch (Exception ex)
         {
-            Check("运行时: zip 安装自检异常", false, ex.ToString());
+            Check("Tinydroid 运行时: zip 安装自检异常", false, ex.ToString());
         }
         finally
         {
             Environment.SetEnvironmentVariable("CATCLAW_RUNTIME_ROOT", previous);
+            Environment.SetEnvironmentVariable("CATCLAW_TINYDROID_DIR", previousDir);
             try
             {
                 if (Directory.Exists(root))

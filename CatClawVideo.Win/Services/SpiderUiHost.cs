@@ -717,7 +717,7 @@ public static class SpiderUiHost
 
         visual = ApplyBox(node, visual);
 
-        if (node.TryGetProperty("i", out var iNode) && iNode.TryGetInt32(out var idx) && idx >= 0)
+        if (node.TryGetProperty("i", out var iNode) && JsonNum.TryGetInt32(iNode, out var idx) && idx >= 0)
         {
             var button = new Button
             {
@@ -946,12 +946,12 @@ public static class SpiderUiHost
             : "";
 
     private static int GetInt(JsonElement obj, string name, int fallback)
-        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.TryGetInt32(out var number)
+        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && JsonNum.TryGetInt32(value, out var number)
             ? number
             : fallback;
 
     private static double GetDouble(JsonElement obj, string name, double fallback)
-        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.TryGetDouble(out var number)
+        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && JsonNum.TryGetDouble(value, out var number)
             ? number
             : fallback;
 

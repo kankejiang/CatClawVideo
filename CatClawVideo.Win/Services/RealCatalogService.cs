@@ -252,17 +252,45 @@ public static class RealCatalogService
         {
             return;
         }
+        // 详情缓存：同一部片 10 分钟内重复打开（从播放页返回、相关推荐来回切、重进详情页）直接复用，
+        // 不再每次等壳的 detailContent（Tinydroid 上首次/冷调用可达数秒）。
+        var detailKey = $"{film.RealSiteKey}|{film.RealItemId}";
+        if (DetailCache.TryGetValue(detailKey, out var cached) &&
+            DateTime.UtcNow - cached.At < DetailCacheTtl)
+        {
+            ApplyDetail(film, cached.Raw);
+            return;
+        }
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, film.RealSiteKey)
                    ?? throw new InvalidOperationException("找不到详情所属站点");
         var runtime = TvBoxRuntime.Instance;
         await runtime.LoadSiteAsync(site);
         var raw = await runtime.CallAsync(site.Key, "detailContent", new object?[] { film.RealItemId });
+        if (ApplyDetail(film, raw))
+        {
+            lock (DetailCache)
+            {
+                if (DetailCache.Count > 64)
+                {
+                    DetailCache.Clear();
+                }
+                DetailCache[detailKey] = (raw, DateTime.UtcNow);
+            }
+        }
+    }
+
+    private static readonly Dictionary<string, (string Raw, DateTime At)> DetailCache = new();
+    private static readonly TimeSpan DetailCacheTtl = TimeSpan.FromMinutes(10);
+
+    /// <summary>把 detailContent 原始 JSON 应用到 film；返回是否解析出可播放线路（失败结果不进缓存）。</summary>
+    private static bool ApplyDetail(Film film, string raw)
+    {
         var doc = ParseObject(raw);
         if (doc.ValueKind != JsonValueKind.Object || !doc.TryGetProperty("list", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
         {
             film.PlayNote = "详情接口没有返回内容";
-            return;
+            return false;
         }
         var item = list[0];
         film.Description = FirstNonEmpty(GetString(item, "vod_content"), film.Description);
@@ -283,7 +311,7 @@ public static class RealCatalogService
         {
             // 线路完全由 jar 的 detailContent 给出（TVBox 契约）：宿主不抓网页、不补线路。
             film.PlayNote = "订阅源没有返回播放线路";
-            return;
+            return false;
         }
 
 
@@ -314,6 +342,7 @@ public static class RealCatalogService
         film.Episodes = lines.Count == 0 ? 0 : lines.Max(x => x.Episodes.Count);
         film.LineName = lines.FirstOrDefault()?.Name ?? "";
         film.PlayNote = lines.Count == 0 ? "订阅源没有可播放线路" : null;
+        return lines.Count > 0;
     }
 
     public static async Task<PlayInfoDto> ResolvePlayAsync(Film film, int lineIndex, int episodeIndex)
@@ -440,9 +469,12 @@ public static class RealCatalogService
         // 网页型线路：playerContent 给的是页面地址（TVBox 的 parse=1 / jx=1 / video://）。
         // 直接喂 mpv 只会卡在 00:00 黑屏，必须先走订阅顶层的 parses 规则换成直链。
         var parseNote = "";
+        var parseExplicit = doc.TryGetProperty("parse", out var parseNode) &&
+            (parseNode.ValueKind == JsonValueKind.Number ||
+             (parseNode.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(parseNode.GetString())));
         var parseHint = GetInt(doc, "parse", 0);
         var forceParse = GetInt(doc, "jx", 0) == 1;
-        if (ParseResolver.NeedsParse(url, parseHint, forceParse, out var parseReason))
+        if (ParseResolver.NeedsParse(url, parseHint, forceParse, out var parseReason, parseExplicit))
         {
             var outcome = await ParseResolver.ResolveAsync(url, line.Name, config.ParseRules, headers);
             if (!outcome.Ok)

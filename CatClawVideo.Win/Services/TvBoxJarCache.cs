@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,12 +18,10 @@ namespace CatClawVideo.Win.Services;
 /// </summary>
 internal static class TvBoxJarCache
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler
+    private static readonly HttpClient Http = new(Ipv4FirstHttp.CreateHandler())
     {
-        AutomaticDecompression = System.Net.DecompressionMethods.All,
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(120),
+        // 单次下载的超时用 CTS 控制（见 ResolveLocalAsync），这里不再一刀切。
+        Timeout = Timeout.InfiniteTimeSpan,
     };
 
     private static readonly ConcurrentDictionary<string, Task<string>> Jobs =
@@ -286,22 +285,52 @@ internal static class TvBoxJarCache
         }
 
         var tmp = path + ".part";
-        using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
+        // 源站可能很慢或中途断流（132130.144.xyz 这类慢回源）：卡住的连接 20 秒就掐掉重连，
+        // 最多 5 次、总预算 100 秒；md5 不一致也当失败重试（断流会拿到残缺文件）。
+        const int maxAttempts = 5;
+        var perAttempt = TimeSpan.FromSeconds(20);
+        var totalBudget = TimeSpan.FromSeconds(100);
+        var started = DateTime.UtcNow;
+        Exception? lastError = null;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            request.Headers.TryAddWithoutValidation("User-Agent", "okhttp/3.15");
-            using var response = await Http.SendAsync(request).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            await using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-            await using var output = File.Create(tmp);
-            await input.CopyToAsync(output).ConfigureAwait(false);
+            if (attempt > 1 && DateTime.UtcNow - started > totalBudget)
+            {
+                break;
+            }
+            try
+            {
+                using var timeoutCts = new CancellationTokenSource(perAttempt);
+                using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
+                {
+                    request.Version = HttpVersion.Version20;
+                    request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+                    request.Headers.TryAddWithoutValidation("User-Agent", "okhttp/3.15");
+                    using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    await using var input = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+                    await using var output = File.Create(tmp);
+                    await input.CopyToAsync(output, timeoutCts.Token).ConfigureAwait(false);
+                }
+                if (declaredMd5.Length > 0 && !Md5(tmp).Equals(declaredMd5, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException($"jar md5 不一致：{name}");
+                }
+                File.Move(tmp, path, true);
+                return path;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or System.Net.Sockets.SocketException)
+            {
+                lastError = ex;
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                if (attempt < maxAttempts)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(300), CancellationToken.None).ConfigureAwait(false);
+                }
+            }
         }
-        if (declaredMd5.Length > 0 && !Md5(tmp).Equals(declaredMd5, StringComparison.OrdinalIgnoreCase))
-        {
-            File.Delete(tmp);
-            throw new InvalidDataException($"jar md5 不一致：{name}");
-        }
-        File.Move(tmp, path, true);
-        return path;
+        throw new InvalidOperationException(
+            $"jar 下载失败（重试 {maxAttempts} 次）：{name}：{lastError?.Message ?? "未知错误"}", lastError);
     }
 
     private static async Task<string> ConvertDexAsync(string rawJar, string tag)

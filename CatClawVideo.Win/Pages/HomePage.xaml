@@ -65,15 +65,6 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
                                 VerticalAlignment="Bottom" Margin="0,0,0,3">
-                        <Grid Width="232" Height="38">
-                            <TextBox x:Name="HomeSearchBox" Style="{StaticResource SearchTextBoxStyle}"
-                                     PlaceholderText="搜索片名、导演、演员" Padding="34,0,12,0"
-                                     KeyDown="HomeSearchBox_KeyDown" />
-                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE721;"
-                                      FontSize="14" Foreground="{StaticResource FaintBrush}"
-                                      HorizontalAlignment="Left" VerticalAlignment="Center"
-                                      Margin="12,0,0,0" IsHitTestVisible="False" />
-                        </Grid>
                         <Button x:Name="SourcePillButton" Style="{StaticResource GhostButtonStyle}" Height="38" Padding="12,0"
                                 CornerRadius="8" IsTabStop="False" AutomationProperties.Name="切换站点" Click="SourcePill_Click">
                             <StackPanel Orientation="Horizontal" Spacing="8">

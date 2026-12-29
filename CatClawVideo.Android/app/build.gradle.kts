@@ -30,8 +30,8 @@ android {
         applicationId = "com.catclaw.video.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.6.4"
+        versionCode = 22
+        versionName = "0.6.5"
     }
 
     // 按 ABI 分开出包：64 位（arm64-v8a）与 32 位（armeabi-v7a）各一个 APK，

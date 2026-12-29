@@ -21,42 +21,136 @@ public static class TvBoxSubscriptionDecoder
     public static async Task<Payload> FetchAsync(string rawUrl, CancellationToken cancellationToken = default)
     {
         var uri = NormalizeUri(rawUrl);
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        // 饭太硬/影视仓的防直连会看 UA；okhttp/4.x 才会放行订阅内容。
-        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-        request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-        using var response = await client.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
-        var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? uri.ToString();
-
-        // 不能只看 Content-Type：王二小放牛娃等源把**明文 JSON 配置**挂在
-        // image/jpeg 的 .jpg 地址上（302 到 OSS 图片名，但响应体以 `{"spider":...}` 开头）。
-        // 只有真实字节魔数是 JPEG/PNG/BMP 时才走图片尾部隐写，否则按 UTF-8 文本解析。
-        var text = IsImage(bytes)
-            ? TryExtractFromImage(bytes) ?? throw new InvalidOperationException(
-                $"订阅返回的是图片/二进制，且图片尾部没有可识别的配置。最终地址：{finalUrl}（{contentType}）")
-            : Encoding.UTF8.GetString(bytes);
-
-        text = text.TrimStart('\uFEFF', '\u0000', ' ', '\t', '\r', '\n');
-        if (text.StartsWith("{", StringComparison.Ordinal) || text.StartsWith("[", StringComparison.Ordinal))
+        // 132130.xyz 这类源站（Cloudflare 前置、慢速回源）实测很怪：响应头 200 很快回来，
+        // 正文却常常只有几百 B/s、甚至卡住不动；换一条连接又可能 2~5 秒就下完。
+        // 所以改成「单次 12 秒超时 + 最多 7 次重试 + 总预算 85 秒」：卡住的连接尽早掐掉重连，
+        // 碰到快连接立刻成功；同时优先 HTTP/2（和手机 OkHttp 一致）。
+        const int maxAttempts = 7;
+        var perAttempt = TimeSpan.FromSeconds(12);
+        var totalBudget = TimeSpan.FromSeconds(85);
+        var started = DateTime.UtcNow;
+        var attemptsDone = 0;
+        Exception? lastError = null;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            return new Payload(text, finalUrl, contentType);
-        }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (attempt > 1 && DateTime.UtcNow - started > totalBudget)
+            {
+                break;
+            }
+            attemptsDone = attempt;
+            var attemptWatch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(perAttempt);
+                using var client = new HttpClient(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
+                {
+                    Timeout = Timeout.InfiniteTimeSpan,
+                };
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Version = HttpVersion.Version20;
+                request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+                // 饭太硬/影视仓的防直连会看 UA；okhttp/4.x 才会放行订阅内容。
+                request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+                request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+                using var response = await client.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                var status = (int)response.StatusCode;
+                if (status is 408 or 429 or >= 500)
+                {
+                    throw new HttpRequestException($"源站返回 HTTP {status}");
+                }
+                response.EnsureSuccessStatusCode();
 
-        var localEnvelope = DecodeHexEnvelope(text);
-        if (localEnvelope is not null)
+                var bytes = await response.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
+                var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+                var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? uri.ToString();
+
+                // 不能只看 Content-Type：王二小放牛娃等源把**明文 JSON 配置**挂在
+                // image/jpeg 的 .jpg 地址上（302 到 OSS 图片名，但响应体以 `{"spider":...}` 开头）。
+                // 只有真实字节魔数是 JPEG/PNG/BMP 时才走图片尾部隐写，否则按 UTF-8 文本解析。
+                var text = IsImage(bytes)
+                    ? TryExtractFromImage(bytes) ?? throw new InvalidOperationException(
+                        $"订阅返回的是图片/二进制，且图片尾部没有可识别的配置。最终地址：{finalUrl}（{contentType}）")
+                    : Encoding.UTF8.GetString(bytes);
+
+                text = text.TrimStart('\uFEFF', '\u0000', ' ', '\t', '\r', '\n');
+                if (text.StartsWith("{", StringComparison.Ordinal) || text.StartsWith("[", StringComparison.Ordinal))
+                {
+                    Diag($"SUBSCRIPTION-OK url={rawUrl} attempt={attempt}/{maxAttempts} {attemptWatch.ElapsedMilliseconds}ms len={bytes.Length}");
+                    return new Payload(text, finalUrl, contentType);
+                }
+
+                // 防直连/限流时源站会回 200 + HTML 挑战页（location.replace(location.href.replace("https://","http://"))），
+                // 这种情况等一会儿重试往往就恢复正常 JSON，不能直接判死。
+                if (text.StartsWith("<", StringComparison.Ordinal))
+                {
+                    throw new HttpRequestException("订阅站返回了 HTML 页面（防直连/限流）");
+                }
+
+                var localEnvelope = DecodeHexEnvelope(text);
+                if (localEnvelope is not null)
+                {
+                    Diag($"SUBSCRIPTION-OK url={rawUrl} attempt={attempt}/{maxAttempts} {attemptWatch.ElapsedMilliseconds}ms len={bytes.Length} (hex)");
+                    return new Payload(localEnvelope, finalUrl, contentType);
+                }
+
+                var decrypted = await TryOfficialDecryptAsync(uri.ToString(), cancellationToken)
+                    ?? throw new InvalidOperationException(
+                        $"订阅返回的既不是 JSON 配置，也不是可解密的密文。最终地址：{finalUrl}（{contentType}）");
+                return new Payload(decrypted, finalUrl, contentType);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                lastError = new TimeoutException("源站超时");
+            }
+            catch (Exception ex) when (ex is not InvalidOperationException)
+            {
+                // 网络层可能抛 HttpRequestException / IOException / SocketException（DNS 抖动）等，
+                // 全部按可重试处理，避免裸异常（如 The requested name is valid…）直接冒到界面。
+                lastError = ex;
+            }
+            Diag($"SUBSCRIPTION-ATTEMPT url={rawUrl} attempt={attempt}/{maxAttempts} {attemptWatch.ElapsedMilliseconds}ms fail={lastError?.GetType().Name}: {lastError?.Message}");
+
+            if (attempt < maxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        throw new InvalidOperationException(
+            $"拉取失败（{attemptsDone} 次重试）：{DescribeFetchFailure(lastError)}", lastError);
+    }
+
+    private static void Diag(string text)
+    {
+        try
         {
-            return new Payload(localEnvelope, finalUrl, contentType);
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CatClawVideo", "tvbox");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "load-errors.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
+        catch
+        {
+        }
+    }
 
-        var decrypted = await TryOfficialDecryptAsync(uri.ToString(), cancellationToken)
-            ?? throw new InvalidOperationException(
-                $"订阅返回的既不是 JSON 配置，也不是可解密的密文。最终地址：{finalUrl}（{contentType}）");
-        return new Payload(decrypted, finalUrl, contentType);
+    /// <summary>把拉取异常压成一句短原因（列表行只显示 28 个字，太长会把关键信息截掉）。</summary>
+    private static string DescribeFetchFailure(Exception? ex)
+    {
+        if (ex is null) return "未知错误";
+        if (ex is TimeoutException) return "源站超时";
+        if (ex is HttpRequestException { InnerException: System.Security.Authentication.AuthenticationException })
+            return "TLS 握手失败，地址可能有误";
+        if (ex is System.Net.Sockets.SocketException ||
+            ex is HttpRequestException { InnerException: System.Net.Sockets.SocketException })
+            return "连不上源站，请检查地址或网络";
+        if (ex is HttpRequestException http && http.StatusCode is { } code)
+            return "HTTP " + (int)code;
+        return ex.Message;
     }
 
     /// <summary>
@@ -228,7 +322,10 @@ public static class TvBoxSubscriptionDecoder
     {
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            using var client = new HttpClient(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
+            {
+                Timeout = TimeSpan.FromSeconds(20),
+            };
             var url = DecryptEndpoint + Uri.EscapeDataString(subscriptionUrl);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);

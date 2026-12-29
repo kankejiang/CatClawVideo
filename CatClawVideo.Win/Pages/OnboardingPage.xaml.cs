@@ -30,27 +30,17 @@ public sealed partial class OnboardingPage : Page
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _active = true;
-        QemuRuntimeService.Changed -= OnRuntimeChanged;
-        QemuRuntimeService.Changed += OnRuntimeChanged;
-
-        // 默认推荐虚拟机方案；用户明确保存过轻量方案才恢复轻量。
-        // （轻量方案仍可用，但不再作为推荐项自动选中。）
-        var saved = AppPrefs.Current.SpiderRuntime;
-        SetRuntimeChoice(saved == SpiderRuntimeMode.Lite
-            ? SpiderRuntimeMode.Lite
-            : SpiderRuntimeMode.VirtualMachine);
+        TinydroidRuntimeService.Changed -= OnRuntimeChanged;
+        TinydroidRuntimeService.Changed += OnRuntimeChanged;
         RefreshRuntimeUi();
-        if (saved == SpiderRuntimeMode.VirtualMachine)
-        {
-            // 之前选过虚拟机方案且运行时已就绪（中途关闭过向导）：进来就预热。
-            _ = TvBoxRuntime.Instance.PrewarmArtAsync();
-        }
+        // 运行时若已就绪（中途关闭过向导 / 之前下载过）：进来就预热。
+        _ = TvBoxRuntime.Instance.PrewarmArtAsync();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _active = false;
-        QemuRuntimeService.Changed -= OnRuntimeChanged;
+        TinydroidRuntimeService.Changed -= OnRuntimeChanged;
     }
 
     private void OnRuntimeChanged()
@@ -98,12 +88,9 @@ public sealed partial class OnboardingPage : Page
 
     private void RuntimeNext_Click(object sender, RoutedEventArgs e)
     {
-        SpiderRuntimeMode.Set(SelectedRuntimeMode());
-        if (SelectedRuntimeMode() == SpiderRuntimeMode.VirtualMachine)
-        {
-            // 运行时已就绪的话现在开始预热：下一步填完订阅/导入时虚拟机已经起来。
-            _ = TvBoxRuntime.Instance.PrewarmArtAsync();
-        }
+        SpiderRuntimeMode.Set(SpiderRuntimeMode.Tinydroid);
+        // 运行时已就绪的话现在开始预热：下一步填完订阅/导入时运行时已经起来。
+        _ = TvBoxRuntime.Instance.PrewarmArtAsync();
         SetStep(3);
     }
 
@@ -124,103 +111,65 @@ public sealed partial class OnboardingPage : Page
 
     private void Finish_Click(object sender, RoutedEventArgs e) => App.MainWindow?.FinishOnboarding();
 
-    // ── 运行方案 ─────────────────────────────────────────────────
-
-    private void RuntimeRadio_Checked(object sender, RoutedEventArgs e)
-    {
-        if (XamlRoot is null)
-        {
-            return;
-        }
-        // 选择即落盘：这样下载完成/关闭重开/后台预热都能马上按用户选的方案走。
-        var mode = SelectedRuntimeMode();
-        SpiderRuntimeMode.Set(mode);
-        RefreshRuntimeUi();
-        if (mode == SpiderRuntimeMode.VirtualMachine)
-        {
-            // 运行时若已经装好（之前下过），选虚拟机方案立刻后台预热，不等点下一步。
-            _ = TvBoxRuntime.Instance.PrewarmArtAsync();
-        }
-    }
-
-    private void SetRuntimeChoice(string mode)
-    {
-        if (mode == SpiderRuntimeMode.VirtualMachine)
-        {
-            VmRadio.IsChecked = true;
-        }
-        else
-        {
-            LiteRadio.IsChecked = true;
-        }
-    }
-
-    private string SelectedRuntimeMode()
-        => VmRadio.IsChecked == true ? SpiderRuntimeMode.VirtualMachine : SpiderRuntimeMode.Lite;
+    // ── 运行方案（Tinydroid）──────────────────────────────────────
 
     private static Brush ResourceBrush(string key)
         => (Brush)Application.Current.Resources[key];
 
     private void RefreshRuntimeUi()
     {
-        var vmSelected = VmRadio.IsChecked == true;
-        VmDownloadBox.Visibility = vmSelected ? Visibility.Visible : Visibility.Collapsed;
-
-        var status = QemuRuntimeService.Status;
-        var busy = status.IsBusy;
-        var installed = QemuRuntimeService.ResolveRuntimeDir() is not null;
         var muted = ResourceBrush("MutedBrush");
         var ok = ResourceBrush("OkBrush");
         var bad = ResourceBrush("BadBrush");
+        RefreshTinyRuntimeUi(muted, ok, bad);
+    }
 
-        VmDownloadBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+    private void RefreshTinyRuntimeUi(Brush muted, Brush ok, Brush bad)
+    {
+        var status = TinydroidRuntimeService.Status;
+        var busy = status.IsBusy;
+        var installed = TinydroidRuntimeService.ResolveRuntimeDir() is not null;
+
+        TinyDownloadBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
         {
-            VmDownloadBar.IsIndeterminate = status.Stage == "downloading" && status.TotalBytes <= 0;
-            if (!VmDownloadBar.IsIndeterminate)
+            TinyDownloadBar.IsIndeterminate = status.Stage == "downloading" && status.TotalBytes <= 0;
+            if (!TinyDownloadBar.IsIndeterminate)
             {
-                VmDownloadBar.Value = status.Percent;
+                TinyDownloadBar.Value = status.Percent;
             }
         }
 
-        VmDownloadButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-        VmCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        VmLocalButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-        VmDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
+        TinyDownloadButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        TinyCancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        TinyLocalButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        TinyDownloadButton.Content = status.Stage == "failed" ? "重试下载" : "下载运行时";
 
-        VmWhpxHint.Visibility = !installed && !ArtAcceleratorProbe.IsWhpxAvailable()
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        if (VmWhpxHint.Visibility == Visibility.Visible)
-        {
-            VmWhpxHint.Text = "未检测到 Windows 虚拟机平台（WHPX）：虚拟机方案会改用 TCG 软件模拟，首次启动可能要几十秒。";
-        }
-
-        VmDownloadText.Foreground = muted;
+        TinyDownloadText.Foreground = muted;
         if (busy)
         {
-            VmRuntimeStateText.Foreground = muted;
-            VmRuntimeStateText.Text = status.Stage == "downloading" ? "下载中…" : "正在解压…";
+            TinyRuntimeStateText.Foreground = muted;
+            TinyRuntimeStateText.Text = status.Stage == "downloading" ? "下载中…" : "正在解压…";
             if (status.Stage == "downloading")
             {
                 var source = string.IsNullOrWhiteSpace(status.Source) ? "" : " · " + status.Source;
                 if (status.TotalBytes > 0)
                 {
-                    VmDownloadText.Text =
-                        $"{QemuRuntimeService.FormatBytes(status.BytesReceived)} / {QemuRuntimeService.FormatBytes(status.TotalBytes)} · {status.Percent:0}%{source}";
+                    TinyDownloadText.Text =
+                        $"{TinydroidRuntimeService.FormatBytes(status.BytesReceived)} / {TinydroidRuntimeService.FormatBytes(status.TotalBytes)} · {status.Percent:0}%{source}";
                 }
                 else if (status.BytesReceived <= 0)
                 {
-                    VmDownloadText.Text = (string.IsNullOrWhiteSpace(status.Message) ? "正在连接下载服务器…" : status.Message) + source;
+                    TinyDownloadText.Text = (string.IsNullOrWhiteSpace(status.Message) ? "正在连接下载服务器…" : status.Message) + source;
                 }
                 else
                 {
-                    VmDownloadText.Text = $"已下载 {QemuRuntimeService.FormatBytes(status.BytesReceived)}…{source}";
+                    TinyDownloadText.Text = $"已下载 {TinydroidRuntimeService.FormatBytes(status.BytesReceived)}…{source}";
                 }
             }
             else
             {
-                VmDownloadText.Text = status.TotalBytes > 0
+                TinyDownloadText.Text = status.TotalBytes > 0
                     ? $"正在解压… {status.Percent:0}%"
                     : "正在解压…";
             }
@@ -229,41 +178,41 @@ public sealed partial class OnboardingPage : Page
 
         if (installed)
         {
-            VmRuntimeStateText.Text =
-                $"已就绪 · 占用 {QemuRuntimeService.FormatBytes(QemuRuntimeService.InstalledSizeBytes)}";
-            VmRuntimeStateText.Foreground = ok;
-            VmDownloadText.Text = "运行时已下载。选虚拟机方案后，遇到加固源时会自动启动它。";
-            VmDownloadButton.Visibility = Visibility.Collapsed;
-            VmLocalButton.Visibility = Visibility.Collapsed;
+            TinyRuntimeStateText.Text =
+                $"已就绪 · 占用 {TinydroidRuntimeService.FormatBytes(TinydroidRuntimeService.InstalledSizeBytes)}";
+            TinyRuntimeStateText.Foreground = ok;
+            TinyDownloadText.Text = "运行时已下载。遇到加固源时会自动启动它。";
+            TinyDownloadButton.Visibility = Visibility.Collapsed;
+            TinyLocalButton.Visibility = Visibility.Collapsed;
             return;
         }
 
         if (status.Stage == "failed")
         {
-            VmRuntimeStateText.Text = "下载失败：" + status.Message;
-            VmRuntimeStateText.Foreground = bad;
-            VmDownloadText.Text = "可以重试下载，或从本地压缩包安装；也可以先返回选轻量方案跳过。";
+            TinyRuntimeStateText.Text = "下载失败：" + status.Message;
+            TinyRuntimeStateText.Foreground = bad;
+            TinyDownloadText.Text = "可以重试下载，或从本地压缩包安装；也可以先点「下一步」跳过。";
             return;
         }
 
-        VmRuntimeStateText.Text = "未下载 · 解压后约 350 MB";
-        VmRuntimeStateText.Foreground = muted;
-        VmDownloadText.Text = "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。下载会同时连接多个 GitHub 镜像，慢源自动断开，最快完成的镜像会被采用。";
+        TinyRuntimeStateText.Text = "未下载 · 约 50 MB";
+        TinyRuntimeStateText.Foreground = muted;
+        TinyDownloadText.Text = "可以现在下载，也可以先点「下一步」跳过——之后在「设置 → 运行方案」里还能下载。";
     }
 
-    private void VmDownload_Click(object sender, RoutedEventArgs e)
+    private void TinyDownload_Click(object sender, RoutedEventArgs e)
     {
-        _ = QemuRuntimeService.StartDownloadAsync();
+        _ = TinydroidRuntimeService.StartDownloadAsync();
         RefreshRuntimeUi();
     }
 
-    private void VmCancel_Click(object sender, RoutedEventArgs e)
+    private void TinyCancel_Click(object sender, RoutedEventArgs e)
     {
-        QemuRuntimeService.CancelDownload();
+        TinydroidRuntimeService.CancelDownload();
         RefreshRuntimeUi();
     }
 
-    private async void VmLocal_Click(object sender, RoutedEventArgs e)
+    private async void TinyLocal_Click(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -279,11 +228,11 @@ public sealed partial class OnboardingPage : Page
             {
                 return;
             }
-            await QemuRuntimeService.InstallFromZipAsync(file.Path);
+            await TinydroidRuntimeService.InstallFromZipAsync(file.Path);
         }
         catch
         {
-            // 失败原因已经写进 QemuRuntimeService.Status，由 RefreshRuntimeUi 展示
+            // 失败原因已经写进 TinydroidRuntimeService.Status，由 RefreshRuntimeUi 展示
         }
         RefreshRuntimeUi();
     }
@@ -337,6 +286,7 @@ public sealed partial class OnboardingPage : Page
         }
         catch (Exception ex)
         {
+            TvBoxConfigService.LogImportFailure(address, ex);
             ShowError("导入失败：" + ex.Message);
         }
         finally
@@ -348,12 +298,12 @@ public sealed partial class OnboardingPage : Page
         }
     }
 
-    /// <summary>完成页提示：选了虚拟机方案但还没下载运行时，提醒之后去哪里补下载。</summary>
+    /// <summary>完成页提示：Tinydroid 运行时还没下载时，提醒之后去哪里补下载。</summary>
     private void RefreshRuntimeNotice()
     {
-        if (SpiderRuntimeMode.Current == SpiderRuntimeMode.VirtualMachine && !QemuRuntimeService.IsInstalled)
+        if (!TinydroidRuntimeService.IsInstalled)
         {
-            RuntimeNotice.Text = "你选择了虚拟机方案，但虚拟机运行时还没下载：之后在「设置 → 运行方案」里下载约 350 MB 的运行时，加固源才能解析。";
+            RuntimeNotice.Text = "Tinydroid 运行时还没下载：之后在「设置 → 运行方案」里下载约 50 MB 的运行时，加固源才能解析。";
             RuntimeNotice.Visibility = Visibility.Visible;
         }
         else

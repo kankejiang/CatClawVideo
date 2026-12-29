@@ -98,125 +98,62 @@
                     <!-- ══════════ 第 2 步：运行方案 ══════════ -->
                     <StackPanel x:Name="StepRuntime" Spacing="0" Visibility="Collapsed">
                         <TextBlock Text="STEP 2 / 运行方案" Style="{StaticResource EyebrowText}" />
-                        <TextBlock Text="选一种解析方案" Style="{StaticResource SerifPageTitle}"
+                        <TextBlock Text="准备 Tinydroid 运行时" Style="{StaticResource SerifPageTitle}"
                                    FontSize="46" Margin="0,14,0,0" />
-                        <TextBlock Text="订阅里的 jar 爬虫有两种跑法：推荐虚拟机方案，兼容性最好，能解析加固源；轻量方案安装即用，但部分源无法解析。之后可在「设置 → 运行方案」随时切换。"
+                        <TextBlock Text="订阅里的 jar 爬虫统一由 Tinydroid 运行时解析（单进程 Android 11 兼容层，能解析 ftyguard 加固源）。首次使用需要下载约 50 MB 运行时。"
                                    Style="{StaticResource BodyMutedText}" FontSize="14"
-                                   TextWrapping="Wrap" Margin="0,16,0,0" MaxWidth="760" HorizontalAlignment="Left" />
+                                   TextWrapping="Wrap" Margin="0,16,0,0" MaxWidth="820" HorizontalAlignment="Left" />
 
-                        <Grid Margin="0,24,0,0" ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+                        <Border Margin="0,24,0,0" Background="{StaticResource SurfaceBrush}"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                CornerRadius="12" Padding="18,16">
+                            <StackPanel Spacing="6">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="Tinydroid 方案" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PaperBrush}" />
+                                    <Border BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                                            CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                        <TextBlock Text="内置" FontSize="10" Foreground="{StaticResource AccentBrush}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="单进程 Android 11（API 30）兼容层（arm64-v8a），体积小、启动快，加固源原生运行；同时只能运行一个 Tinydroid 实例。"
+                                           Style="{StaticResource BodyMutedText}" FontSize="12.5"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
 
-                            <!-- 轻量方案 -->
-                            <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}"
-                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                    CornerRadius="12" Padding="16,14,16,14">
-                                <RadioButton x:Name="LiteRadio" GroupName="RuntimeChoice" Tag="lite"
-                                             Checked="RuntimeRadio_Checked"
-                                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                             VerticalContentAlignment="Top"
-                                             AutomationProperties.Name="轻量方案">
-                                    <StackPanel Spacing="6" Margin="0,2,0,0">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="轻量方案" FontSize="16" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource PaperBrush}" />
-                                            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                                    CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock Text="安装即用" FontSize="10"
-                                                           Foreground="{StaticResource MutedBrush}" />
-                                            </Border>
-                                        </StackPanel>
-                                        <TextBlock Text="用桌面 JVM 直接解析片源，安装完就能用，不需要下载任何东西。"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock Text="优点" FontSize="11" Foreground="{StaticResource OkBrush}"
-                                                   Margin="0,4,0,0" />
-                                        <TextBlock Text="· 不占额外空间&#x0a;· 启动快，不用等虚拟机&#x0a;· 占内存少，不依赖硬件虚拟化"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" LineHeight="19" />
-                                        <TextBlock Text="缺点" FontSize="11" Foreground="{StaticResource BadBrush}"
-                                                   Margin="0,4,0,0" />
-                                        <TextBlock Text="· 无法解析 ftyguard 一类加固源（真实代码在加密包 + ARM64 原生库中，需要真 Android ART）"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" LineHeight="19" />
-                                    </StackPanel>
-                                </RadioButton>
-                            </Border>
-
-                            <!-- 虚拟机方案 -->
-                            <Border Grid.Column="1" Background="{StaticResource SurfaceBrush}"
-                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                    CornerRadius="12" Padding="16,14,16,14">
-                                <RadioButton x:Name="VmRadio" GroupName="RuntimeChoice" Tag="vm"
-                                             Checked="RuntimeRadio_Checked"
-                                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                             VerticalContentAlignment="Top"
-                                             AutomationProperties.Name="虚拟机方案">
-                                    <StackPanel Spacing="6" Margin="0,2,0,0">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="虚拟机方案" FontSize="16" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource PaperBrush}" />
-                                            <Border BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
-                                                    CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock Text="推荐" FontSize="10"
-                                                           Foreground="{StaticResource AccentBrush}" />
-                                            </Border>
-                                        </StackPanel>
-                                        <TextBlock Text="下载 Android 13 虚拟机运行时（解压后约 350 MB），在虚拟机里解析加固源。"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock Text="优点" FontSize="11" Foreground="{StaticResource OkBrush}"
-                                                   Margin="0,4,0,0" />
-                                        <TextBlock Text="· 兼容性最好，ftyguard 加固源也能解析&#x0a;· 适合订阅里含加密 / 加固站点的用户"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" LineHeight="19" />
-                                        <TextBlock Text="缺点" FontSize="11" Foreground="{StaticResource BadBrush}"
-                                                   Margin="0,4,0,0" />
-                                        <TextBlock Text="· 要另外下载约 350 MB 运行时&#x0a;· 首次解析要等虚拟机启动（约 10~40 秒）&#x0a;· 占用较多内存；未开启 WHPX 时明显更慢"
-                                                   Style="{StaticResource BodyMutedText}" FontSize="12"
-                                                   TextWrapping="Wrap" LineHeight="19" />
-                                    </StackPanel>
-                                </RadioButton>
-                            </Border>
-                        </Grid>
-
-                        <!-- 虚拟机运行时下载（选中虚拟机方案时展开，可选下载） -->
-                        <Border x:Name="VmDownloadBox" Visibility="Collapsed"
+                        <!-- Tinydroid 运行时下载 -->
+                        <Border x:Name="TinyDownloadBox"
                                 Background="{StaticResource SurfaceBrush}"
                                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                                 CornerRadius="12" Padding="18,14" Margin="0,16,0,0">
                             <StackPanel Spacing="8">
                                 <Grid>
                                     <StackPanel>
-                                        <TextBlock Text="虚拟机运行时" FontSize="12.5" FontWeight="SemiBold"
+                                        <TextBlock Text="Tinydroid 运行时" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{StaticResource PaperBrush}" />
-                                        <TextBlock x:Name="VmRuntimeStateText" Text="未下载 · 解压后约 350 MB"
+                                        <TextBlock x:Name="TinyRuntimeStateText" Text="未下载 · 约 50 MB"
                                                    Style="{StaticResource MonoFaintText}" Margin="0,3,0,0"
                                                    TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Spacing="8"
                                                 HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Button x:Name="VmDownloadButton" Content="下载运行时"
+                                        <Button x:Name="TinyDownloadButton" Content="下载运行时"
                                                 Style="{StaticResource SmallGhostButtonStyle}"
-                                                Click="VmDownload_Click"
-                                                AutomationProperties.Name="下载虚拟机运行时" />
-                                        <Button x:Name="VmCancelButton" Content="取消下载"
+                                                Click="TinyDownload_Click"
+                                                AutomationProperties.Name="下载 Tinydroid 运行时" />
+                                        <Button x:Name="TinyCancelButton" Content="取消下载"
                                                 Style="{StaticResource SmallGhostButtonStyle}"
-                                                Click="VmCancel_Click" Visibility="Collapsed" />
-                                        <Button x:Name="VmLocalButton" Content="从本地包安装…"
+                                                Click="TinyCancel_Click" Visibility="Collapsed" />
+                                        <Button x:Name="TinyLocalButton" Content="从本地包安装…"
                                                 Style="{StaticResource SmallGhostButtonStyle}"
-                                                Click="VmLocal_Click" />
+                                                Click="TinyLocal_Click" />
                                     </StackPanel>
                                 </Grid>
-                                <ProgressBar x:Name="VmDownloadBar" Height="4" Minimum="0" Maximum="100"
+                                <ProgressBar x:Name="TinyDownloadBar" Height="4" Minimum="0" Maximum="100"
                                              Visibility="Collapsed" />
-                                <TextBlock x:Name="VmDownloadText" Style="{StaticResource BodyMutedText}"
+                                <TextBlock x:Name="TinyDownloadText" Style="{StaticResource BodyMutedText}"
                                            FontSize="11.5" TextWrapping="Wrap" />
-                                <TextBlock x:Name="VmWhpxHint" Style="{StaticResource MonoFaintText}" FontSize="10"
-                                           TextWrapping="Wrap" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
 

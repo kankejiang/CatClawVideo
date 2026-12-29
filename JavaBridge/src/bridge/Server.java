@@ -100,7 +100,7 @@ public class Server {
         // http(s) 引用没法就地验货，交给 Art.materialize 取回后再说
         if (path.startsWith("http://") || path.startsWith("https://")) return true;
         try {
-            File f = new File(path);
+            File f = new File(Art.localPath(path));
             if (!f.isFile()) return false;
             byte[] head = new byte[3];
             try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
@@ -448,6 +448,7 @@ public class Server {
                                 || p.startsWith("/data/catclaw/shared_prefs/");
                         if (!allowed || p.contains(".."))
                             throw new IllegalArgumentException("writefile: path 不在白名单");
+                        p = Art.localPath(p);   // Tinydroid/真 Android：/data/cache 不可写，映射到 data.dir
                         byte[] data = java.util.Base64.getDecoder().decode(req.optString("data", ""));
                         java.io.File f = new java.io.File(p);
                         java.io.File parent = f.getParentFile();
@@ -613,7 +614,7 @@ public class Server {
                         // 用来取壳运行时才解出的 /data/cache/sharedb/config.db —— 里面才有
                         // `do=quark&type=<词>` 的词表（宿主侧回显探针已确认键名是 type，值全被拒）。
                         // 安全边界：只允许读普通文件、有体积上限、不带写路径的能力。
-                        java.io.File rf = new java.io.File(req.optString("path"));
+                        java.io.File rf = new java.io.File(Art.localPath(req.optString("path")));
                         if (rf.isDirectory()) {
                             // 只读取证也用来**定位**文件（壳解出的 dex 名字带哈希/按需生成）
                             org.json.JSONArray ls = new org.json.JSONArray();
@@ -858,9 +859,15 @@ public class Server {
                         if (pn.isEmpty()) pn = "default";
                         java.io.File dir = new java.io.File(System.getProperty("data.dir", "data"), "shared_prefs");
                         if (!dir.isDirectory()) dir.mkdirs();
-                        java.nio.file.Files.write(new java.io.File(dir, pn + ".xml").toPath(),
-                                xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        System.err.println("[prefs] 宿主回灌 " + pn + "（" + xml.length() + "B）");
+                        java.io.File target = new java.io.File(dir, pn + ".xml");
+                        String outXml = xml;
+                        if (req.optBoolean("merge", false) && target.isFile() && !xml.contains("<set ")) {
+                            outXml = mergePrefsXml(target, xml);
+                        }
+                        java.nio.file.Files.write(target.toPath(),
+                                outXml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        System.err.println("[prefs] 宿主回灌 " + pn + "（" + outXml.length() + "B"
+                                + (outXml != xml ? "，已合并设备已有键" : "") + "）");
                         yield "ok";
                     }
                     default -> {
@@ -1255,8 +1262,14 @@ public class Server {
                 String assetJar = (rawJar != null && !rawJar.isEmpty()) ? rawJar
                         : (jars != null && jars.length() > 0 ? jars.getString(0) : null);
                 if (assetJar != null) {
-                    android.content.res.AssetManager.setSourceJar(assetJar);
-                    System.err.println("[assets] 源 jar = " + assetJar);
+                    if (!Art.onRealAndroid()) {
+                        android.content.res.AssetManager.setSourceJar(assetJar);
+                        System.err.println("[assets] 源 jar = " + assetJar);
+                    } else {
+                        // 真 Android 没有桩 AssetManager.setSourceJar；由 Art.loadSpider 用
+                        // AssetManager.addAssetPath(jar) 挂载同一个 jar 的 assets/。
+                        System.err.println("[assets] 真 Android：交由 Art.loadSpider 挂载 assets 源 = " + assetJar);
+                    }
                 }
             } catch (Throwable t) {
                 System.err.println("[assets] 设置源失败: " + t);
@@ -2291,6 +2304,37 @@ public class Server {
         }
     }
 
+    /** 合并宿主回灌的 prefs XML：宿主有值的键覆盖，设备上独有的键保留。 */
+    private static String mergePrefsXml(java.io.File existing, String incoming) {
+        java.util.LinkedHashMap<String, String> inc = new java.util.LinkedHashMap<>();
+        for (String ln : incoming.split("\r?\n")) {
+            String k = prefKey(ln);
+            if (k != null) inc.put(k, ln.trim());
+        }
+        if (inc.isEmpty()) return incoming;
+        StringBuilder sb = new StringBuilder("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
+        for (String ln : inc.values()) sb.append("    ").append(ln).append('\n');
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(existing), "UTF-8"))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                String k = prefKey(ln);
+                if (k != null && !inc.containsKey(k)) sb.append("    ").append(ln.trim()).append('\n');
+            }
+        } catch (Throwable ignored) { }
+        sb.append("</map>\n");
+        return sb.toString();
+    }
+
+    private static String prefKey(String ln) {
+        String s = ln.trim();
+        if (!s.startsWith("<") || s.startsWith("</")) return null;
+        int i = s.indexOf("name=\"");
+        if (i < 0) return null;
+        int j = s.indexOf('"', i + 6);
+        return j < 0 ? null : s.substring(i + 6, j);
+    }
+
     /** sharedb 上次同步状态（内容键）：变了才上行，避免每个 call 都刷事件。 */
     private static volatile String sharedbKey;
 
@@ -2303,7 +2347,7 @@ public class Server {
      */
     private static void sharedbSync() {
         try {
-            java.io.File dir = new java.io.File("/data/cache/sharedb");
+            java.io.File dir = new java.io.File(Art.localPath("/data/cache/sharedb"));
             java.io.File[] fs = dir.listFiles();
             StringBuilder key = new StringBuilder();
             org.json.JSONArray files = new org.json.JSONArray();
