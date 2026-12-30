@@ -108,8 +108,19 @@
                         <Button x:Name="RailLibrary" Style="{StaticResource RailButtonStyle}" Tag="library"
                                 Click="Rail_Click" ToolTipService.ToolTip="我的">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon x:Name="RailLibraryIcon" FontFamily="{StaticResource IconFont}"
-                                          Glyph="&#xE8F1;" FontSize="20" />
+                                <Grid Width="34" Height="22" HorizontalAlignment="Center">
+                                    <FontIcon x:Name="RailLibraryIcon" FontFamily="{StaticResource IconFont}"
+                                              Glyph="&#xE8F1;" FontSize="20"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <Border x:Name="RailLibraryBadge" Visibility="Collapsed"
+                                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                                            Margin="0,-3,-5,0" MinWidth="16" Height="16"
+                                            CornerRadius="8" Padding="4,0" Background="#E5484D">
+                                        <TextBlock x:Name="RailLibraryBadgeText" Text="0"
+                                                   Foreground="White" FontSize="9" FontWeight="Bold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                </Grid>
                                 <TextBlock x:Name="RailLibraryText" Text="我的" FontSize="11"
                                            CharacterSpacing="60" HorizontalAlignment="Center" />
                             </StackPanel>
@@ -144,13 +155,13 @@
 
         <!-- 拖入文件 / URL：窗口任意位置松手即可播放 -->
         <Border x:Name="DropHint" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
-                Background="#D90C0A08" BorderBrush="{StaticResource AccentBrush}" BorderThickness="2"
+                Background="#D90C0A08" BorderBrush="{StaticResource MediaAccentBrush}" BorderThickness="2"
                 CornerRadius="16" Margin="22">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
                 <TextBlock Text="松手播放" FontFamily="{StaticResource SerifFont}" FontSize="34"
-                           Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                           Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
                 <TextBlock Text="本地视频文件 / http(s) 媒体直链" FontSize="13"
-                           Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" />
+                           Foreground="{StaticResource MediaMutedBrush}" HorizontalAlignment="Center" />
             </StackPanel>
         </Border>
     </Grid>

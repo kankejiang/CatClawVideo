@@ -147,7 +147,7 @@
                                     <StackPanel>
                                         <TextBlock Text="主题" FontSize="13.5" FontWeight="SemiBold"
                                                    Foreground="{StaticResource PaperBrush}" />
-                                        <TextBlock Text="暖炭黑、全黑、暖褐三套色板。"
+                                        <TextBlock Text="暖炭黑、全黑、暖褐与浅色四套色板。"
                                                    Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right"
@@ -165,6 +165,11 @@
                                         <Button x:Name="ThemeWarm" Style="{StaticResource GhostButtonStyle}" Height="32"
                                                 Padding="10,0" CornerRadius="8" Tag="warm" Click="Theme_Click">
                                             <TextBlock x:Name="ThemeWarmText" Text="暖褐" FontSize="11.5"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Button>
+                                        <Button x:Name="ThemeLight" Style="{StaticResource GhostButtonStyle}" Height="32"
+                                                Padding="10,0" CornerRadius="8" Tag="light" Click="Theme_Click">
+                                            <TextBlock x:Name="ThemeLightText" Text="浅色" FontSize="11.5"
                                                        Foreground="{StaticResource MutedBrush}" />
                                         </Button>
                                     </StackPanel>

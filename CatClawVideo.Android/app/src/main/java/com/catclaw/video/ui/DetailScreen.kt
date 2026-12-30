@@ -382,6 +382,16 @@ internal fun DetailContentScreen(
         }
         if (loaded.isEmpty() && message == null) message = "该站点没有返回可播放线路"
         loading = false
+        // 打开详情即视为已查看更新：清掉该片的待更新红点，并把已知集数推进到当前最新。
+        val latestLine = loaded.maxByOrNull { it.episodes.size }
+        val maxEpisodes = latestLine?.episodes?.size ?: 0
+        if (maxEpisodes > 0) {
+            val latestEpisodeName = latestLine?.episodes?.lastOrNull()?.name
+            container.videoUpdates.recordDetailSeen(item, maxEpisodes, latestEpisodeName)
+            if (favoriteItem.sourceKey != item.sourceKey || favoriteItem.id != item.id) {
+                container.videoUpdates.recordDetailSeen(favoriteItem, maxEpisodes, latestEpisodeName)
+            }
+        }
         // 订阅源多半没有演职员：详情缺头像/角色时异步调豆瓣 celebrities 补齐，失败静默忽略。
         if (cast.none { it.avatarUrl != null } || director.isNullOrBlank()) {
             val title = item.title
@@ -413,6 +423,19 @@ internal fun DetailContentScreen(
                 }
             }
             favorite = !favorite
+            if (favorite) {
+                val latestLine = sources.maxByOrNull { it.episodes.size }
+                val maxEpisodes = latestLine?.episodes?.size ?: 0
+                if (maxEpisodes > 0) {
+                    container.videoUpdates.recordDetailSeen(
+                        favoriteItem,
+                        maxEpisodes,
+                        latestLine?.episodes?.lastOrNull()?.name,
+                    )
+                }
+            } else {
+                container.videoUpdates.pruneToLibrary()
+            }
         }
     }
 
@@ -2096,6 +2119,7 @@ private fun DetailPlayer(
         }
     }
 
+    val canControl = !resolving && error == null
     Box(modifier = rootModifier) {
         if (player != null) {
             AndroidView(
@@ -2216,10 +2240,21 @@ private fun DetailPlayer(
                 )
             }
 
-            resolving -> CircularProgressIndicator(
-                color = colors.brand,
-                modifier = Modifier.align(Alignment.Center).size(34.dp),
-            )
+            resolving -> Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(
+                    color = colors.brand,
+                    modifier = Modifier.size(34.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "正在加载线路…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.85f),
+                )
+            }
 
             error != null -> Column(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
@@ -2312,7 +2347,7 @@ private fun DetailPlayer(
                         .size(34.dp)
                         .clip(RoundedCornerShape(Radius.pill))
                         .focusRing(RoundedCornerShape(Radius.pill), scaleOnFocus = false)
-                        .clickableNoRipple {
+                        .clickableNoRipple(enabled = canControl) {
                             val p = player
                             if (p == null) startSignal++ else if (p.isPlaying) p.pause() else p.play()
                             controlsVisible = true
@@ -2322,7 +2357,7 @@ private fun DetailPlayer(
                     Icon(
                         imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (playing) "暂停" else "播放",
-                        tint = Color.White,
+                        tint = if (canControl) Color.White else Color.White.copy(alpha = 0.35f),
                         modifier = Modifier.size(20.dp),
                     )
                 }

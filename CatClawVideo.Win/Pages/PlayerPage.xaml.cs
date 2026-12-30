@@ -141,6 +141,8 @@ public sealed partial class PlayerPage : Page
     private DateTime _lastScreenshotAt = DateTime.MinValue;
     private bool _suppressSeek;
     private bool _ready;
+    /// <summary>正在解析线路 / 加载播放地址：播放按钮置灰不可点，直到 mpv 真正就绪。</summary>
+    private bool _lineLoading;
     private bool _real;
     private bool _coreReady;
     private MpvHost? _mpv;
@@ -240,10 +242,12 @@ public sealed partial class PlayerPage : Page
         PlayerSubtitle.Text = film.Quote;
         PlayerMedia.Source = film.BackdropSource;
         _ready = false;
+        _lineLoading = true;
         _real = false;
         _info = _request.Info;
         UpdateToolbarLabels();
         ApplyLiveChrome(_request.IsLive);
+        UpdatePlaybackButtonsAvailability();
         UpdateMeta();
         // 点播和直播都支持滚轮 / ↑↓ 调音量；点播的 ↑↓ 走音量键，直播的 ↑↓ 是换台，
         // 所以直播只装滚轮鼠标钩子（不装点播键盘钩子）。
@@ -372,10 +376,13 @@ public sealed partial class PlayerPage : Page
             return;
         }
         _real = false;
+        _ready = false;
+        _lineLoading = true;
         _coreReady = false;
         _eofHandled = false;
         _autoNextPending = false;
         _skipEndFired = false;
+        UpdatePlaybackButtonsAvailability();
         var loadGen = ++_loadGeneration;
         // 片头跳过：起播位置不早于片头（对齐 Android：max(续播, 片头)）
         var skippedIntro = false;
@@ -426,6 +433,8 @@ public sealed partial class PlayerPage : Page
             _real = true;
             _playing = true;
             _ready = true;
+            _lineLoading = false;
+            UpdatePlaybackButtonsAvailability();
             _startedAt = DateTime.Now;
             _stallReported = false;
             _liveFrameSeen = false;
@@ -578,13 +587,13 @@ public sealed partial class PlayerPage : Page
     {
         var active = _skipStartSec > 0.5 || _skipEndSec > 0.5;
         SkipText.Foreground = active
-            ? (Brush)Application.Current.Resources["AccentBrush"]
-            : (Brush)Application.Current.Resources["MutedBrush"];
+            ? (Brush)Application.Current.Resources["MediaAccentBrush"]
+            : (Brush)Application.Current.Resources["MediaMutedBrush"];
         SkipButton.BorderBrush = active
-            ? (Brush)Application.Current.Resources["AccentBrush"]
+            ? (Brush)Application.Current.Resources["MediaAccentBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0x2A, 0xEF, 0xE6, 0xD6));
         SkipButton.Background = active
-            ? (Brush)Application.Current.Resources["AccentSoftBrush"]
+            ? (Brush)Application.Current.Resources["MediaAccentSoftBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0x14, 0xEF, 0xE6, 0xD6));
     }
 
@@ -592,14 +601,14 @@ public sealed partial class PlayerPage : Page
     {
         DanmakuText.Text = _danmakuOn ? "弹幕开" : "弹幕";
         DanmakuText.Foreground = _danmakuOn
-            ? (Brush)Application.Current.Resources["AccentBrush"]
-            : (Brush)Application.Current.Resources["MutedBrush"];
+            ? (Brush)Application.Current.Resources["MediaAccentBrush"]
+            : (Brush)Application.Current.Resources["MediaMutedBrush"];
         // 对齐 Android 0.4.5 ControlChip：开启时品牌色字/描边 + 柔光底
         DanmakuButton.BorderBrush = _danmakuOn
-            ? (Brush)Application.Current.Resources["AccentBrush"]
+            ? (Brush)Application.Current.Resources["MediaAccentBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0x2A, 0xEF, 0xE6, 0xD6));
         DanmakuButton.Background = _danmakuOn
-            ? (Brush)Application.Current.Resources["AccentSoftBrush"]
+            ? (Brush)Application.Current.Resources["MediaAccentSoftBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0x14, 0xEF, 0xE6, 0xD6));
     }
 
@@ -691,12 +700,14 @@ public sealed partial class PlayerPage : Page
 
     private void ShowLoadingNotice(string message)
     {
+        _lineLoading = true;
         PlaybackNoticeTitle.Text = "正在加载播放地址";
         PlaybackNoticeText.Text = message;
         PlaybackNoticeActions.Visibility = Visibility.Collapsed;
         PlaybackLoadingRing.Visibility = Visibility.Visible;
         PlaybackLoadingRing.IsActive = true;
         PlaybackNotice.Visibility = Visibility.Visible;
+        UpdatePlaybackButtonsAvailability();
     }
 
     private void ShowEmpty(string message)
@@ -704,6 +715,7 @@ public sealed partial class PlayerPage : Page
         _real = false;
         _coreReady = false;
         _ready = false;
+        _lineLoading = false;
         _playing = false;
         PlaybackNoticeTitle.Text = _request.IsLive ? "直播打不开" : "播放失败";
         PlaybackNoticeText.Text = _request.IsLive
@@ -1015,13 +1027,37 @@ public sealed partial class PlayerPage : Page
         DurTime.Text = FormatTime(_duration);
         CenterIcon.Glyph = _playing ? "\uE769" : "\uE768";
         PlayToggleIcon.Glyph = _playing ? "\uE769" : "\uE768";
+        UpdatePlaybackButtonsAvailability();
+    }
+
+    /// <summary>线路没解析出来 / 播放器没就绪时，播放按钮统一变灰且不可点击。</summary>
+    private void UpdatePlaybackButtonsAvailability()
+    {
+        if (CenterButton is null || PlayToggleButton is null)
+        {
+            return;
+        }
+        var interactive = _ready && !_lineLoading && !_shutdown;
+        CenterButton.IsEnabled = interactive;
+        CenterButton.Opacity = interactive ? 1 : 0.55;
+        CenterButton.Background = interactive
+            ? new SolidColorBrush(ColorHelper.FromArgb(0xEB, 0xEF, 0xE6, 0xD6))
+            : new SolidColorBrush(ColorHelper.FromArgb(0x99, 0x8E, 0x8A, 0x82));
+        CenterIcon.Foreground = interactive
+            ? (Brush)Application.Current.Resources["DarkInkBrush"]
+            : new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x3F, 0x3D, 0x3A));
+        PlayToggleButton.IsEnabled = interactive;
+        PlayToggleButton.Opacity = interactive ? 1 : 0.45;
+        PlayToggleIcon.Foreground = interactive
+            ? (Brush)Application.Current.Resources["MediaPaperBrush"]
+            : (Brush)Application.Current.Resources["MediaMutedBrush"];
     }
 
     private async void PlayToggle_Click(object sender, RoutedEventArgs e) => await TogglePlayAsync();
 
     private async Task TogglePlayAsync()
     {
-        if (!_ready)
+        if (!_ready || _lineLoading)
         {
             return;
         }
@@ -3061,7 +3097,7 @@ public sealed partial class PlayerPage : Page
         var ch = CurrentLiveChannel;
         var fav = ch is not null && AppPrefs.Current.LiveFavorites.Contains(ch.Key);
         LiveFavIcon.Glyph = fav ? "\uE735" : "\uE734";
-        LiveFavIcon.Foreground = (Brush)Application.Current.Resources[fav ? "AccentBrush" : "PaperBrush"];
+        LiveFavIcon.Foreground = (Brush)Application.Current.Resources[fav ? "MediaAccentBrush" : "MediaPaperBrush"];
     }
 
     /// <summary>暂停浮层 / 暂停按钮文案；暂停时临时藏起 mpv 子窗口（它总在 XAML 之上）。</summary>
@@ -3260,16 +3296,16 @@ public sealed partial class PlayerPage : Page
             {
                 Text = _liveEpgLoading ? "节目单加载中…" : "今天暂无节目数据",
                 FontSize = 12,
-                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                Foreground = (Brush)Application.Current.Resources["MediaMutedBrush"],
                 Margin = new Thickness(2, 12, 0, 0),
             });
             return;
         }
 
-        var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        var faint = (Brush)Application.Current.Resources["FaintBrush"];
+        var accent = (Brush)Application.Current.Resources["MediaAccentBrush"];
+        var paper = (Brush)Application.Current.Resources["MediaPaperBrush"];
+        var muted = (Brush)Application.Current.Resources["MediaMutedBrush"];
+        var faint = (Brush)Application.Current.Resources["MediaFaintBrush"];
         var mono = (FontFamily)Application.Current.Resources["MonoFont"];
 
         foreach (var p in today)
@@ -3322,8 +3358,8 @@ public sealed partial class PlayerPage : Page
         LivePanelChannelsHeader.Visibility = epg ? Visibility.Collapsed : Visibility.Visible;
         LivePanelChannelList.Visibility = epg ? Visibility.Collapsed : Visibility.Visible;
         LivePanelEpgPane.Visibility = epg ? Visibility.Visible : Visibility.Collapsed;
-        var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var accent = (Brush)Application.Current.Resources["MediaAccentBrush"];
+        var muted = (Brush)Application.Current.Resources["MediaMutedBrush"];
         LiveTabChannelsText.Foreground = epg ? muted : accent;
         LiveTabChannelsText.FontWeight = epg ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold;
         LiveTabEpgText.Foreground = epg ? accent : muted;
@@ -3970,9 +4006,9 @@ public sealed partial class PlayerPage : Page
         }
         _pickerLineIndex = Math.Clamp(_pickerLineIndex, 0, film.PlayLines.Count - 1);
         PickerSourcePanel.Children.Clear();
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var accentSoft = (Brush)Application.Current.Resources["AccentSoftBrush"];
+        var paper = (Brush)Application.Current.Resources["MediaPaperBrush"];
+        var accent = (Brush)Application.Current.Resources["MediaAccentBrush"];
+        var accentSoft = (Brush)Application.Current.Resources["MediaAccentSoftBrush"];
         for (var i = 0; i < film.PlayLines.Count; i++)
         {
             var index = i;

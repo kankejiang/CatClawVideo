@@ -495,7 +495,7 @@ internal fun LiveEpgDialog(
                                             shape,
                                         )
                                     } else {
-                                        Modifier.background(Color.White.copy(alpha = 0.04f))
+                                        Modifier.background(colors.surfaceElevated)
                                     }
                                 )
                                 .then(if (selected) Modifier.focusRequester(dayFocus) else Modifier)
@@ -976,7 +976,7 @@ private fun LiveSourceRow(
                         listOf(colors.brand.copy(alpha = 0.14f), colors.brand.copy(alpha = 0.03f)),
                     )
                 } else {
-                    SolidColor(Color.White.copy(alpha = 0.025f))
+                    SolidColor(colors.surfaceElevated)
                 }
             )
             .border(
@@ -1003,7 +1003,7 @@ private fun LiveSourceRow(
                     .clip(CircleShape)
                     .border(
                         1.5.dp,
-                        if (selected) colors.brand else Color.White.copy(alpha = 0.28f),
+                        if (selected) colors.brand else colors.textTertiary,
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,

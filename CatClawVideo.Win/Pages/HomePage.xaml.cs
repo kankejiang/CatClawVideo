@@ -864,7 +864,7 @@ public sealed partial class HomePage : Page
         var focus = Math.Clamp(_continueFocusIndex, 0, Math.Max(0, total - 1));
         var older = Math.Max(0, total - 1 - focus);
         var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var dimDot = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x44, 0xF0, 0xE9, 0xDC));
+        var dimDot = (Brush)Application.Current.Resources["LineStrongBrush"];
 
         ContinueFootArrow.Visibility = total > 1 ? Visibility.Visible : Visibility.Collapsed;
         ContinueFootArrow.Glyph = older > 0 ? "\uE70D" : "\uE70E";
@@ -1293,28 +1293,10 @@ public sealed partial class HomePage : Page
         root.Children.Add(art);
         root.Children.Add(info);
 
-        var frontBackground = new LinearGradientBrush
-        {
-            StartPoint = new Windows.Foundation.Point(0, 0),
-            EndPoint = new Windows.Foundation.Point(1, 1),
-        };
-        frontBackground.GradientStops.Add(new GradientStop
-        {
-            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x3A, 0x2A, 0x18),
-            Offset = 0,
-        });
-        frontBackground.GradientStops.Add(new GradientStop
-        {
-            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x2A, 0x21, 0x19),
-            Offset = 0.5,
-        });
-        frontBackground.GradientStops.Add(new GradientStop
-        {
-            Color = Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x1F, 0x19, 0x14),
-            Offset = 1,
-        });
-        // 信息带必须是**不透明**底色，否则被正面压住的下一张牌会把海报带/按钮透出来。
-        info.Background = isFront ? frontBackground : surface;
+        // 正面信息带用不透明底色（暗色暖褐渐变 / 浅色米白渐变），否则被压住的下一张牌会把海报带透出来。
+        info.Background = isFront
+            ? (Brush)Application.Current.Resources["ContinueCardFrontBrush"]
+            : surface;
         var button = new Button
         {
             Content = root,
@@ -1816,11 +1798,11 @@ public sealed partial class HomePage : Page
 
     private void SetChipActive(Button button, bool active)
     {
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var selected = (Brush)Application.Current.Resources["SelectedBrush"];
+        var selectedText = (Brush)Application.Current.Resources["SelectedTextBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        button.Background = active ? paper : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0));
-        button.Foreground = active ? darkInk : muted;
+        button.Background = active ? selected : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0));
+        button.Foreground = active ? selectedText : muted;
         button.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
     }
 
@@ -1888,6 +1870,7 @@ public sealed partial class HomePage : Page
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = choice.IsCurrent ? accent : paper,
                 TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
             };
             var sub = new TextBlock
             {
@@ -1896,17 +1879,26 @@ public sealed partial class HomePage : Page
                 FontSize = 9,
                 Foreground = muted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(8, 0, 0, 0),
+                MaxWidth = 120,
             };
-            var content = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
-            content.Children.Add(name);
-            content.Children.Add(sub);
+            // 单行紧凑排布：名称占左侧、类型/语言信息靠右，同样高度能多看约一倍的站点。
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(name, 0);
+            Grid.SetColumn(sub, 1);
+            grid.Children.Add(name);
+            grid.Children.Add(sub);
             var row = new Button
             {
-                Content = content,
+                Content = grid,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(8, 7, 8, 7),
+                Padding = new Thickness(8, 4, 8, 4),
+                MinHeight = 0,
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(4),
@@ -1979,6 +1971,8 @@ public sealed partial class HomePage : Page
         // 不再让它们排在新任务前面等 28~35 秒。
         TvBoxRuntime.Instance.CancelActiveJvmWork("切换站点");
         SiteProgress.IsActive = true;
+        SiteChoicesPanel.IsHitTestVisible = false;
+        SiteChoicesPanel.Opacity = 0.55;
         status.Text = $"正在加载 {choice.DisplayName}…";
         try
         {
@@ -2001,6 +1995,8 @@ public sealed partial class HomePage : Page
         {
             _siteSwitching = false;
             SiteProgress.IsActive = false;
+            SiteChoicesPanel.IsHitTestVisible = true;
+            SiteChoicesPanel.Opacity = 1;
         }
     }
 

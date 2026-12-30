@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BugReport
@@ -112,6 +114,7 @@ import com.catclaw.video.ui.theme.AccentPresets
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
+import com.catclaw.video.ui.theme.ThemeMode
 import com.catclaw.video.ui.theme.ThemeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -145,6 +148,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val appUpdate = rememberAppUpdateCenter()
     val sites by container.sites.collectAsStateWithLifecycle()
+    val colors = CatClaw.colors
 
     var autoSwitch by remember { mutableStateOf(Prefs.autoSwitch(context)) }
     var autoNext by remember { mutableStateOf(Prefs.autoNext(context)) }
@@ -188,6 +192,7 @@ fun SettingsScreen(
     var liveShowSpeed by remember { mutableStateOf(Prefs.liveShowSpeed(context)) }
     var liveShowResolution by remember { mutableStateOf(Prefs.liveShowResolution(context)) }
     var showLiveInfoDialog by remember { mutableStateOf(false) }
+    var showThemeModeDialog by remember { mutableStateOf(false) }
     var deviceModeInput by remember { mutableIntStateOf(Prefs.deviceMode(context)) }
     var showDeviceModeDialog by remember { mutableStateOf(false) }
 
@@ -614,7 +619,7 @@ fun SettingsScreen(
                                         .background(Brush.linearGradient(listOf(preset.secondary, preset.brand)))
                                         .border(
                                             width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) Color.White else Color.Black.copy(alpha = 0.35f),
+                                            color = if (selected) colors.textPrimary else Color.Black.copy(alpha = 0.35f),
                                             shape = RoundedCornerShape(Radius.pill),
                                         )
                                         .clickable {
@@ -627,19 +632,28 @@ fun SettingsScreen(
                                         Icon(
                                             Icons.Default.Check,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = colors.onBrand,
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
                                 }
                             }
                         }
+                        val themeMode = ThemeState.mode
                         SettingRow(
-                            icon = Icons.Default.DarkMode,
-                            title = "深色模式",
-                            desc = "影院暗色（当前固定）",
-                            right = { SettingValue("深色") },
-                            onClick = null,
+                            icon = when (themeMode) {
+                                ThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
+                                ThemeMode.LIGHT -> Icons.Default.LightMode
+                                ThemeMode.DARK -> Icons.Default.DarkMode
+                            },
+                            title = "外观模式",
+                            desc = when (themeMode) {
+                                ThemeMode.SYSTEM -> "跟随系统深色 / 浅色设置自动切换"
+                                ThemeMode.LIGHT -> "明亮纸白界面，适合白天或亮环境"
+                                ThemeMode.DARK -> "影院暗色，适合夜间与弱光环境"
+                            },
+                            right = { SettingValue(themeMode.label) },
+                            onClick = { showThemeModeDialog = true },
                         )
                     }
                 }
@@ -1333,6 +1347,59 @@ fun SettingsScreen(
         )
     }
 
+    if (showThemeModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeModeDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("外观模式") },
+            text = {
+                Column {
+                    ThemeMode.entries.forEach { option ->
+                        val selected = ThemeState.mode == option
+                        TextButton(
+                            onClick = {
+                                ThemeState.setMode(context, option)
+                                showThemeModeDialog = false
+                                snackbar.show("外观模式已切换为「${option.label}」")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = option.label,
+                                modifier = Modifier.weight(1f),
+                                color = if (selected) {
+                                    CatClaw.colors.brand
+                                } else {
+                                    CatClaw.colors.textPrimary
+                                },
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = CatClaw.colors.brand,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = "「跟随系统」会跟随手机深色模式自动切换；播放器与直播画面始终使用深色控制条。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThemeModeDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
     if (showLiveInfoDialog) {
         AlertDialog(
             onDismissRequest = { showLiveInfoDialog = false },
@@ -1632,7 +1699,7 @@ private fun SettingRow(
             modifier = Modifier
                 .size(30.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.White.copy(alpha = 0.05f)),
+                .background(colors.surfaceElevated),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
@@ -1697,7 +1764,7 @@ private fun CatClawSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
                 .padding(top = 2.dp, start = if (checked) 20.dp else 2.dp)
                 .size(20.dp)
                 .clip(RoundedCornerShape(Radius.pill))
-                .background(Color.White),
+                .background(if (checked) colors.onBrand else Color.White),
         )
     }
 }

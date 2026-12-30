@@ -19,6 +19,8 @@
                         <TextBlock Text="看过与想看的" Style="{StaticResource SerifPageTitle}" Margin="0,11,0,0" />
                         <TextBlock x:Name="LibraryIntro" Text="播放历史与收藏都落在本机。"
                                    Style="{StaticResource BodyMutedText}" FontSize="13" Margin="0,8,0,0" />
+                        <TextBlock x:Name="UpdateNoticeText" Visibility="Collapsed"
+                                   Foreground="#E5484D" FontWeight="SemiBold" FontSize="12" Margin="0,7,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                 VerticalAlignment="Bottom" Margin="0,0,0,3">

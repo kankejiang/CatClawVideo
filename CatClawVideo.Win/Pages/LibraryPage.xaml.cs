@@ -19,12 +19,25 @@ public sealed partial class LibraryPage : Page
     {
         InitializeComponent();
         Loaded += LibraryPage_Loaded;
+        Unloaded += (_, _) => UpdateReminderService.Changed -= OnUpdatesChanged;
     }
 
     private async void LibraryPage_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateReminderService.Changed -= OnUpdatesChanged;
+        UpdateReminderService.Changed += OnUpdatesChanged;
         ApplyTabVisual();
         await ReloadAsync();
+    }
+
+    private void OnUpdatesChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_loading) return;
+            UpdateStats();
+            Render();
+        });
     }
 
     private async Task ReloadAsync()
@@ -73,6 +86,17 @@ public sealed partial class LibraryPage : Page
         LibraryIntro.Text = _history.Count == 0 && _favorites.Count == 0
             ? "播放历史与收藏都落在本机；看过什么会自动记下来。"
             : $"{_history.Count} 条记录 · {_favorites.Count} 个收藏 · 共 {sites} 个来源站点";
+        var updateTotal = UpdateReminderService.TotalNewEpisodes;
+        var updatedFilms = UpdateReminderService.UpdatedFilmCount;
+        if (updateTotal > 0)
+        {
+            UpdateNoticeText.Text = $"● {updatedFilms} 部影片有更新 · 共 {updateTotal} 集待看（打开详情查看后清除提醒）";
+            UpdateNoticeText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateNoticeText.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void Tab_Click(object sender, RoutedEventArgs e)
@@ -88,15 +112,15 @@ public sealed partial class LibraryPage : Page
 
     private void ApplyTabVisual()
     {
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var selected = (Brush)Application.Current.Resources["SelectedBrush"];
+        var selectedText = (Brush)Application.Current.Resources["SelectedTextBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
         var transparent = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
         var historyActive = _tab == "history";
-        TabHistory.Background = historyActive ? paper : transparent;
-        TabHistory.Foreground = historyActive ? darkInk : muted;
-        TabFavorites.Background = historyActive ? transparent : paper;
-        TabFavorites.Foreground = historyActive ? muted : darkInk;
+        TabHistory.Background = historyActive ? selected : transparent;
+        TabHistory.Foreground = historyActive ? selectedText : muted;
+        TabFavorites.Background = historyActive ? transparent : selected;
+        TabFavorites.Foreground = historyActive ? muted : selectedText;
         ClearText.Text = historyActive ? "清空历史" : "清空收藏";
     }
 
@@ -146,6 +170,7 @@ public sealed partial class LibraryPage : Page
         {
             await PlaybackStore.RemoveAsync(entry.SourceId, entry.ItemId);
             _history.RemoveAll(x => x.SourceId == entry.SourceId && x.ItemId == entry.ItemId);
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }
@@ -161,6 +186,7 @@ public sealed partial class LibraryPage : Page
         {
             await PlaybackStore.RemoveFavoriteAsync(entry.SourceId, entry.ItemId);
             _favorites.RemoveAll(x => x.SourceId == entry.SourceId && x.ItemId == entry.ItemId);
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }
@@ -199,6 +225,7 @@ public sealed partial class LibraryPage : Page
                 await PlaybackStore.ClearFavoritesAsync();
                 _favorites.Clear();
             }
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }

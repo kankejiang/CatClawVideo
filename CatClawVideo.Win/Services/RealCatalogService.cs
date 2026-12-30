@@ -102,11 +102,10 @@ public static class RealCatalogService
         onDetail?.Invoke("正在读取订阅配置");
         // 没有任何可用片源时不要回落到任何内置源：片源页是空的，首页却
         // 刷出一堆条目，用户会以为「删了还内置着」。快照文件丢了的残留记录也不算数。
-        var hasUsableSource = !string.IsNullOrWhiteSpace(TvBoxConfigService.CurrentImportPath)
-                              || TvBoxConfigService.LoadImports().Any(x => File.Exists(x.CachePath));
+        var hasUsableSource = TvBoxConfigService.HasUsableSource();
         if (!hasUsableSource)
         {
-            throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅");
+            throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅或 Python 脚本源");
         }
         var config = await TvBoxConfigService.LoadAsync();
         var site = TvBoxConfigService.FindSite(config, siteKey) ??
@@ -282,6 +281,46 @@ public static class RealCatalogService
 
     private static readonly Dictionary<string, (string Raw, DateTime At)> DetailCache = new();
     private static readonly TimeSpan DetailCacheTtl = TimeSpan.FromMinutes(10);
+
+    /// <summary>详情接口返回的集数摘要（更新提醒后台扫描用，不打断用户正在进行的加载）。</summary>
+    public sealed class DetailSummary
+    {
+        public int Episodes { get; init; }
+        public string LatestEpisode { get; init; } = "";
+    }
+
+    /// <summary>
+    /// 后台扫描专用：只取详情接口的最大线路集数与最后一集名称。
+    /// 不调用 <see cref="LoadDetailAsync"/>，因此不会取消用户正在进行的首页/详情 JVM 请求。
+    /// </summary>
+    public static async Task<DetailSummary?> FetchDetailSummaryAsync(
+        TvBoxSiteConfig site,
+        string itemId,
+        string title,
+        string? remarks,
+        TimeSpan timeout)
+    {
+        if (string.IsNullOrWhiteSpace(itemId)) return null;
+        var runtime = TvBoxRuntime.Instance;
+        await runtime.LoadSiteAsync(site).ConfigureAwait(false);
+        var raw = await runtime.CallWithTimeoutAsync(
+            site.Key, "detailContent", timeout, new object?[] { itemId }).ConfigureAwait(false);
+        var probe = new Film
+        {
+            Title = title,
+            Note = remarks ?? "",
+            RealSiteKey = site.Key,
+            RealItemId = itemId,
+        };
+        if (!ApplyDetail(probe, raw)) return null;
+        var line = probe.PlayLines.OrderByDescending(x => x.Episodes.Count).FirstOrDefault();
+        if (line is null || line.Episodes.Count == 0) return null;
+        return new DetailSummary
+        {
+            Episodes = line.Episodes.Count,
+            LatestEpisode = line.Episodes[^1].Name,
+        };
+    }
 
     /// <summary>把 detailContent 原始 JSON 应用到 film；返回是否解析出可播放线路（失败结果不进缓存）。</summary>
     private static bool ApplyDetail(Film film, string raw)

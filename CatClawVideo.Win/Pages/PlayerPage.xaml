@@ -2,7 +2,7 @@
     x:Class="CatClawVideo.Win.Pages.PlayerPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Background="#FF0C0A08" IsTabStop="True" UseSystemFocusVisuals="False">
+    Background="#FF0C0A08" RequestedTheme="Dark" IsTabStop="True" UseSystemFocusVisuals="False">
 
     <Grid PointerMoved="PlayerRoot_PointerMoved" PointerWheelChanged="PlayerRoot_PointerWheelChanged">
         <Image x:Name="PlayerMedia" Stretch="UniformToFill" HorizontalAlignment="Center"
@@ -10,31 +10,31 @@
         <Grid x:Name="VideoHost" Margin="0" Background="Transparent" Visibility="Collapsed" />
         <Border x:Name="PlaybackNotice" Visibility="Collapsed" Canvas.ZIndex="20" HorizontalAlignment="Center"
                 VerticalAlignment="Center" MaxWidth="520" Padding="28,24"
-                Background="#E6120E0A" BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
+                Background="#E6120E0A" BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1"
                 CornerRadius="4">
             <StackPanel Spacing="12">
                 <TextBlock x:Name="PlaybackNoticeTitle" Text="无法播放"
                            FontFamily="{StaticResource SerifFont}" FontSize="22"
-                           Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                           Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
                 <TextBlock x:Name="PlaybackNoticeText" Text="这条线路不可用。可以返回详情换线路，或先用测试信号确认放映机本身。"
-                           FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                           FontSize="12.5" Foreground="{StaticResource MediaMutedBrush}" TextWrapping="Wrap"
                            TextAlignment="Center" />
                 <ProgressRing x:Name="PlaybackLoadingRing" Width="24" Height="24" IsActive="False"
                               Visibility="Collapsed" HorizontalAlignment="Center" />
                 <StackPanel x:Name="PlaybackNoticeActions" Orientation="Horizontal" Spacing="10"
                             HorizontalAlignment="Center">
-                    <Button x:Name="CrossSourceButton" Visibility="Collapsed" Style="{StaticResource GhostButtonStyle}"
+                    <Button x:Name="CrossSourceButton" Visibility="Collapsed" Style="{StaticResource MediaGhostButtonStyle}"
                             Height="34" Padding="14,0" CornerRadius="8" Click="CrossSourceSearch_Click"
                             AutomationProperties.Name="跨源搜索">
-                        <TextBlock Text="跨源搜索" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                        <TextBlock Text="跨源搜索" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
-                    <Button x:Name="TestSignalButton" Style="{StaticResource GhostButtonStyle}" Height="34" Padding="14,0"
+                    <Button x:Name="TestSignalButton" Style="{StaticResource MediaGhostButtonStyle}" Height="34" Padding="14,0"
                             CornerRadius="8" Click="TestSignal_Click">
-                        <TextBlock Text="播放测试信号" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                        <TextBlock Text="播放测试信号" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
-                    <Button Style="{StaticResource GhostButtonStyle}" Height="34" Padding="14,0"
+                    <Button Style="{StaticResource MediaGhostButtonStyle}" Height="34" Padding="14,0"
                             CornerRadius="8" Click="Back_Click">
-                        <TextBlock Text="返回详情" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                        <TextBlock Text="返回详情" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                 </StackPanel>
             </StackPanel>
@@ -54,53 +54,53 @@
                     Width="40" Height="40" Click="Back_Click" ToolTipService.ToolTip="返回详情"
                     AutomationProperties.Name="返回">
                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72B;" FontSize="18"
-                          Foreground="{StaticResource PaperBrush}" />
+                          Foreground="{StaticResource MediaPaperBrush}" />
             </Button>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,0,0,0">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <TextBlock x:Name="PlayerTitle" Text="—" FontFamily="{StaticResource SerifFont}"
-                               FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                               FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                TextTrimming="CharacterEllipsis" MaxWidth="560" VerticalAlignment="Center" />
                     <Border x:Name="LiveBadge" Visibility="Collapsed" VerticalAlignment="Center"
-                            BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="3" Padding="7,4">
+                            BorderBrush="{StaticResource MediaAccentBrush}" BorderThickness="1" CornerRadius="3" Padding="7,4">
                         <TextBlock Text="LIVE" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                   CharacterSpacing="120" Foreground="{StaticResource AccentBrush}" />
+                                   CharacterSpacing="120" Foreground="{StaticResource MediaAccentBrush}" />
                     </Border>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,3,0,0">
                     <TextBlock x:Name="PlayerSub" Text="" FontFamily="{StaticResource MonoFont}"
-                               FontSize="9.5" CharacterSpacing="70" Foreground="{StaticResource MutedBrush}"
+                               FontSize="9.5" CharacterSpacing="70" Foreground="{StaticResource MediaMutedBrush}"
                                TextTrimming="CharacterEllipsis" MaxWidth="520" VerticalAlignment="Center" />
-                    <TextBlock Text="·" FontSize="10" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="·" FontSize="10" Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="PlayerEp" Text="—" FontFamily="{StaticResource MonoFont}"
-                               FontSize="9.5" CharacterSpacing="70" Foreground="{StaticResource FaintBrush}"
+                               FontSize="9.5" CharacterSpacing="70" Foreground="{StaticResource MediaFaintBrush}"
                                VerticalAlignment="Center" />
                 </StackPanel>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                <Border x:Name="QualityTag" VerticalAlignment="Center" BorderBrush="{StaticResource LineStrongBrush}"
+                <Border x:Name="QualityTag" VerticalAlignment="Center" BorderBrush="{StaticResource MediaLineStrongBrush}"
                         BorderThickness="1" CornerRadius="4" Padding="7,4">
                     <TextBlock x:Name="QualityText" Text="1080P" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                               CharacterSpacing="100" Foreground="{StaticResource PaperBrush}" />
+                               CharacterSpacing="100" Foreground="{StaticResource MediaPaperBrush}" />
                 </Border>
-                <Border x:Name="FormatTag" VerticalAlignment="Center" BorderBrush="{StaticResource LineStrongBrush}"
+                <Border x:Name="FormatTag" VerticalAlignment="Center" BorderBrush="{StaticResource MediaLineStrongBrush}"
                         BorderThickness="1" CornerRadius="4" Padding="7,4">
                     <TextBlock x:Name="FormatText" Text="HLS" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                               CharacterSpacing="100" Foreground="{StaticResource PaperBrush}" />
+                               CharacterSpacing="100" Foreground="{StaticResource MediaPaperBrush}" />
                 </Border>
                 <Button x:Name="EpisodePickerButton" Style="{StaticResource PlayerChipButtonStyle}"
                         Click="EpisodePicker_Click" ToolTipService.ToolTip="选集与线路" AutomationProperties.Name="选集">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8FD;" FontSize="14"
-                                  Foreground="{StaticResource PaperBrush}" />
-                        <TextBlock Text="选集" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
+                        <TextBlock Text="选集" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                     </StackPanel>
                 </Button>
             </StackPanel>
         </Grid>
 
         <!-- 中央播放 / 暂停 -->
-        <Button x:Name="CenterButton" Style="{StaticResource PrimaryButtonStyle}"
+        <Button x:Name="CenterButton" Style="{StaticResource MediaPrimaryButtonStyle}"
                 Width="82" Height="82" CornerRadius="41" Padding="0"
                 Background="#EBEFE6D6" HorizontalAlignment="Center" VerticalAlignment="Center"
                 Click="PlayToggle_Click">
@@ -109,7 +109,7 @@
         </Button>
 
         <TextBlock x:Name="PlayerSubtitle" Text=""
-                   FontFamily="{StaticResource SerifFont}" FontSize="17" Foreground="{StaticResource PaperBrush}"
+                   FontFamily="{StaticResource SerifFont}" FontSize="17" Foreground="{StaticResource MediaPaperBrush}"
                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,96"
                    TextAlignment="Center" TextWrapping="NoWrap" />
 
@@ -122,13 +122,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="CurTime" Grid.Column="0" Text="00:00" FontFamily="{StaticResource MonoFont}"
-                           FontSize="10.5" CharacterSpacing="40" Foreground="{StaticResource PaperBrush}"
+                           FontSize="10.5" CharacterSpacing="40" Foreground="{StaticResource MediaPaperBrush}"
                            VerticalAlignment="Center" MinWidth="42" />
                 <Slider x:Name="SeekSlider" Grid.Column="1" Minimum="0" Maximum="1" Value="0"
-                        Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
+                        Foreground="{StaticResource MediaAccentBrush}" Background="#33EFE6D6"
                         Height="22" VerticalAlignment="Center" ValueChanged="Seek_ValueChanged" />
                 <TextBlock x:Name="DurTime" Grid.Column="2" Text="00:00" FontFamily="{StaticResource MonoFont}"
-                           FontSize="10.5" CharacterSpacing="40" Foreground="{StaticResource MutedBrush}"
+                           FontSize="10.5" CharacterSpacing="40" Foreground="{StaticResource MediaMutedBrush}"
                            VerticalAlignment="Center" MinWidth="42" TextAlignment="Right" />
             </Grid>
             <Grid x:Name="ControlRow" Margin="0,0,0,0" ColumnSpacing="8">
@@ -138,20 +138,20 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                    <Button Style="{StaticResource PlayerControlButtonStyle}" Click="PlayToggle_Click"
+                    <Button x:Name="PlayToggleButton" Style="{StaticResource PlayerControlButtonStyle}" Click="PlayToggle_Click"
                             ToolTipService.ToolTip="播放 / 暂停" AutomationProperties.Name="播放或暂停">
                         <FontIcon x:Name="PlayToggleIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE769;"
-                                  FontSize="19" Foreground="{StaticResource PaperBrush}" />
+                                  FontSize="19" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                     <Button x:Name="VolumeButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
                             Click="Volume_Click" ToolTipService.ToolTip="静音（M）" AutomationProperties.Name="静音">
                         <FontIcon x:Name="VolumeIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE995;"
-                                  FontSize="16" Foreground="{StaticResource PaperBrush}" />
+                                  FontSize="16" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                     <!-- 音量细调：0–100，滚轮 / ↑↓ 每次 ±5 -->
                     <Slider x:Name="VolumeSlider" Width="92" Minimum="0" Maximum="100" Value="100"
                             StepFrequency="5" SmallChange="5" LargeChange="10"
-                            Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
+                            Foreground="{StaticResource MediaAccentBrush}" Background="#33EFE6D6"
                             Height="22" VerticalAlignment="Center" Margin="2,0,0,0"
                             ValueChanged="VolumeSlider_ValueChanged"
                             ToolTipService.ToolTip="音量（↑/↓ 或滚轮）"
@@ -165,9 +165,9 @@
                             Click="Speed_Click" AutomationProperties.Name="播放倍速" ToolTipService.ToolTip="倍速">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE916;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                             <TextBlock x:Name="SpeedText" Text="1.0×" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="10.5" CharacterSpacing="20" Foreground="{StaticResource PaperBrush}"
+                                       FontSize="10.5" CharacterSpacing="20" Foreground="{StaticResource MediaPaperBrush}"
                                        VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -175,43 +175,43 @@
                             Click="Aspect_Click" AutomationProperties.Name="画面比例" ToolTipService.ToolTip="画面比例">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7F4;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                             <TextBlock x:Name="AspectText" Text="适应" FontSize="11"
-                                       Foreground="{StaticResource PaperBrush}" VerticalAlignment="Center" />
+                                       Foreground="{StaticResource MediaPaperBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="AudioButton" Style="{StaticResource PlayerChipButtonStyle}"
                             Click="Audio_Click" AutomationProperties.Name="音轨" ToolTipService.ToolTip="音轨">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7F5;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
-                            <TextBlock Text="音轨" FontSize="11" Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
+                            <TextBlock Text="音轨" FontSize="11" Foreground="{StaticResource MediaPaperBrush}" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="SubtitleButton" Style="{StaticResource PlayerChipButtonStyle}"
                             Click="Subtitle_Click" AutomationProperties.Name="字幕" ToolTipService.ToolTip="字幕">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8D2;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
-                            <TextBlock Text="字幕" FontSize="11" Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
+                            <TextBlock Text="字幕" FontSize="11" Foreground="{StaticResource MediaPaperBrush}" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="DanmakuButton" Style="{StaticResource PlayerChipButtonStyle}"
                             Click="Danmaku_Click" AutomationProperties.Name="弹幕开关" ToolTipService.ToolTip="弹幕">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8D2;" FontSize="13"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                             <TextBlock x:Name="DanmakuText" Text="弹幕" FontSize="11"
-                                       Foreground="{StaticResource MutedBrush}" />
+                                       Foreground="{StaticResource MediaMutedBrush}" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="SkipButton" Style="{StaticResource PlayerChipButtonStyle}"
                             Click="Skip_Click" AutomationProperties.Name="跳过片头片尾" ToolTipService.ToolTip="跳过片头片尾">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                             <TextBlock x:Name="SkipText" Text="跳过" FontSize="11"
-                                       Foreground="{StaticResource MutedBrush}" />
+                                       Foreground="{StaticResource MediaMutedBrush}" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -220,20 +220,20 @@
                     <Button x:Name="ScreenshotButton" Style="{StaticResource PlayerControlButtonStyle}" Click="Screenshot_Click"
                             ToolTipService.ToolTip="截图（S）" AutomationProperties.Name="截图">
                         <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE722;" FontSize="16"
-                                  Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                     <Button x:Name="NextButton" Style="{StaticResource PlayerChipButtonStyle}" Click="NextEpisode_Click"
                             ToolTipService.ToolTip="下一集" AutomationProperties.Name="下一集">
                         <StackPanel Orientation="Horizontal" Spacing="5">
-                            <TextBlock Text="下一集" FontSize="11" Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock Text="下一集" FontSize="11" Foreground="{StaticResource MediaPaperBrush}" />
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="FullScreenButton" Style="{StaticResource PlayerControlButtonStyle}" Click="FullScreen_Click"
                             ToolTipService.ToolTip="全屏" AutomationProperties.Name="全屏">
                         <FontIcon x:Name="FullScreenIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE740;" FontSize="18"
-                                  Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                 </StackPanel>
             </Grid>
@@ -241,12 +241,12 @@
 
         <!-- ══ 点播选集 / 线路面板（对齐 Android EpisodePickerSheet；打开时隐藏 mpv HWND）══ -->
         <Grid x:Name="EpisodePickerHost" Visibility="Collapsed">
-            <Button Style="{StaticResource TextButtonStyle}" Background="#CC080604" BorderThickness="0"
+            <Button Style="{StaticResource MediaTextButtonStyle}" Background="#CC080604" BorderThickness="0"
                     CornerRadius="0" Height="Auto" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                     Click="EpisodePickerDismiss_Click" AutomationProperties.Name="关闭选集" />
-            <Border Width="440" HorizontalAlignment="Right" Background="{StaticResource BgDeepBrush}"
-                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1,0,0,0" Padding="24,20,22,18">
+            <Border Width="440" HorizontalAlignment="Right" Background="{StaticResource MediaBgDeepBrush}"
+                    BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1,0,0,0" Padding="24,20,22,18">
                 <Grid RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -257,15 +257,15 @@
                     <Grid Grid.Row="0">
                         <StackPanel Spacing="3">
                             <TextBlock Text="EPISODES / 选集" Style="{StaticResource EyebrowText}" FontSize="9.5"
-                                       CharacterSpacing="150" Foreground="{StaticResource AccentBrush}" />
+                                       CharacterSpacing="150" Foreground="{StaticResource MediaAccentBrush}" />
                             <TextBlock x:Name="PickerFilmTitle" Text="—" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="25" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       FontSize="25" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                        TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                         <Button Style="{StaticResource PlayerControlButtonStyle}" HorizontalAlignment="Right"
                                 VerticalAlignment="Top" Click="EpisodePickerDismiss_Click" AutomationProperties.Name="关闭">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="15"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                         </Button>
                     </Grid>
                     <StackPanel Grid.Row="1" Spacing="7">
@@ -277,7 +277,7 @@
                     </StackPanel>
                     <Grid Grid.Row="2" Margin="0,4,0,0">
                         <TextBlock Text="选集" FontFamily="{StaticResource SerifFont}" FontSize="19"
-                                   Foreground="{StaticResource PaperBrush}" />
+                                   Foreground="{StaticResource MediaPaperBrush}" />
                         <TextBlock x:Name="PickerEpisodeLabel" Text="—" HorizontalAlignment="Right"
                                    VerticalAlignment="Bottom" Style="{StaticResource MonoFaintText}" FontSize="9.5" />
                     </Grid>
@@ -325,17 +325,17 @@
                             Background="#66000000" BorderBrush="#33EFE6D6" BorderThickness="1"
                             Click="Back_Click" AutomationProperties.Name="返回">
                         <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72B;" FontSize="16"
-                                  Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
 
                     <Border Grid.Column="1" x:Name="LiveTopEmblem" Width="42" Height="42" CornerRadius="10"
-                            Background="{StaticResource AccentDeepBrush}" VerticalAlignment="Center">
+                            Background="{StaticResource MediaAccentDeepBrush}" VerticalAlignment="Center">
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                             <TextBlock x:Name="LiveTopEmblemTop" Text="CCTV" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="6.5" CharacterSpacing="80" Foreground="{StaticResource Paper2Brush}"
+                                       FontSize="6.5" CharacterSpacing="80" Foreground="{StaticResource MediaPaper2Brush}"
                                        HorizontalAlignment="Center" Visibility="Collapsed" />
                             <TextBlock x:Name="LiveTopEmblemMain" Text="1" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                        HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
@@ -343,16 +343,16 @@
                     <StackPanel Grid.Column="2" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock x:Name="LiveTitle" Text="—" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="24" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       FontSize="24" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                        TextTrimming="CharacterEllipsis" MaxWidth="330" />
-                            <Border Background="{StaticResource AccentBrush}" CornerRadius="3" Padding="7,3"
+                            <Border Background="{StaticResource MediaAccentBrush}" CornerRadius="3" Padding="7,3"
                                     VerticalAlignment="Center">
                                 <TextBlock Text="LIVE" FontFamily="{StaticResource MonoFont}" FontSize="8"
                                            CharacterSpacing="120" Foreground="{StaticResource DarkInkBrush}" />
                             </Border>
                         </StackPanel>
                         <TextBlock x:Name="LiveMeta" Text="CH 01 · 央视频道 · 线路 1/1" FontFamily="{StaticResource MonoFont}"
-                                   FontSize="9" CharacterSpacing="80" Foreground="{StaticResource MutedBrush}"
+                                   FontSize="9" CharacterSpacing="80" Foreground="{StaticResource MediaMutedBrush}"
                                    Margin="0,4,0,0" />
                     </StackPanel>
 
@@ -360,29 +360,29 @@
                             Background="#66000000" BorderBrush="#33EFE6D6" BorderThickness="1"
                             Click="LivePrev_Click" AutomationProperties.Name="上一台">
                         <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76B;" FontSize="13"
-                                  Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                     <Button Grid.Column="4" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
                             Background="#66000000" BorderBrush="#33EFE6D6" BorderThickness="1"
                             Click="LiveNext_Click" AutomationProperties.Name="下一台">
                         <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="13"
-                                  Foreground="{StaticResource PaperBrush}" />
+                                  Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                     <TextBlock Grid.Column="5" x:Name="LiveIndex" Text="01 / 112" FontFamily="{StaticResource MonoFont}"
-                               FontSize="9" CharacterSpacing="60" Foreground="{StaticResource FaintBrush}"
+                               FontSize="9" CharacterSpacing="60" Foreground="{StaticResource MediaFaintBrush}"
                                VerticalAlignment="Center" Margin="2,0,6,0" />
 
                     <Border Grid.Column="6" BorderBrush="#33EFE6D6" BorderThickness="1" CornerRadius="3"
                             Padding="7,4" Background="#66000000" VerticalAlignment="Center">
                         <TextBlock x:Name="LiveResText" Text="1080P" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                   CharacterSpacing="80" Foreground="{StaticResource PaperBrush}" />
+                                   CharacterSpacing="80" Foreground="{StaticResource MediaPaperBrush}" />
                     </Border>
 
                     <StackPanel Grid.Column="7" VerticalAlignment="Center" Margin="4,0,2,0">
                         <TextBlock x:Name="LiveClock" Text="--:--" FontFamily="{StaticResource MonoFont}" FontSize="17"
-                                   FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                   FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                    HorizontalAlignment="Right" />
-                        <TextBlock x:Name="LiveDate" Text="" FontSize="7.5" Foreground="{StaticResource FaintBrush}"
+                        <TextBlock x:Name="LiveDate" Text="" FontSize="7.5" Foreground="{StaticResource MediaFaintBrush}"
                                    HorizontalAlignment="Right" />
                     </StackPanel>
 
@@ -390,7 +390,7 @@
                             Background="#66000000" BorderBrush="#33EFE6D6" BorderThickness="1"
                             Click="LiveFavorite_Click" AutomationProperties.Name="收藏当前频道">
                         <FontIcon x:Name="LiveFavIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE734;"
-                                  FontSize="14" Foreground="{StaticResource PaperBrush}" />
+                                  FontSize="14" Foreground="{StaticResource MediaPaperBrush}" />
                     </Button>
                 </Grid>
 
@@ -403,13 +403,13 @@
 
                     <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border Background="{StaticResource AccentBrush}" CornerRadius="3" Padding="6,2"
+                            <Border Background="{StaticResource MediaAccentBrush}" CornerRadius="3" Padding="6,2"
                                     VerticalAlignment="Center">
                                 <TextBlock x:Name="LiveProgTag" Text="正在播出" FontFamily="{StaticResource MonoFont}"
                                            FontSize="8" CharacterSpacing="60" Foreground="{StaticResource DarkInkBrush}" />
                             </Border>
                             <TextBlock x:Name="LiveProgTitle" Text="暂无节目单" FontFamily="{StaticResource SerifFont}"
-                                       FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                       FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                        TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
@@ -421,20 +421,20 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="LiveProgStart" Grid.Column="0" Text="20:00" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="9" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                       FontSize="9" Foreground="{StaticResource MediaMutedBrush}" VerticalAlignment="Center" />
                             <ProgressBar x:Name="LiveProgBar" Grid.Column="1" Minimum="0" Maximum="1" Value="0"
-                                         Height="3" Foreground="{StaticResource AccentBrush}"
+                                         Height="3" Foreground="{StaticResource MediaAccentBrush}"
                                          Background="#33EFE6D6" VerticalAlignment="Center" />
                             <TextBlock x:Name="LiveProgEnd" Grid.Column="2" Text="21:00" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="9" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                       FontSize="9" Foreground="{StaticResource MediaMutedBrush}" VerticalAlignment="Center" />
                             <TextBlock x:Name="LiveProgPct" Grid.Column="3" Text="已播 0%" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="9" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                       FontSize="9" Foreground="{StaticResource MediaAccentBrush}" VerticalAlignment="Center" />
                         </Grid>
 
                         <StackPanel x:Name="LiveNextRow" Orientation="Horizontal" Spacing="8" Margin="0,7,0,0">
                             <TextBlock Text="接下来" FontFamily="{StaticResource MonoFont}" FontSize="8"
-                                       CharacterSpacing="80" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                            <TextBlock x:Name="LiveNextText" Text="" FontSize="10.5" Foreground="{StaticResource MutedBrush}"
+                                       CharacterSpacing="80" Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="LiveNextText" Text="" FontSize="10.5" Foreground="{StaticResource MediaMutedBrush}"
                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         </StackPanel>
                     </StackPanel>
@@ -444,40 +444,40 @@
                         <Button x:Name="LiveVolumeButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
                                 Click="Volume_Click" ToolTipService.ToolTip="静音（M）" AutomationProperties.Name="静音">
                             <FontIcon x:Name="LiveVolumeIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE995;"
-                                      FontSize="16" Foreground="{StaticResource PaperBrush}" />
+                                      FontSize="16" Foreground="{StaticResource MediaPaperBrush}" />
                         </Button>
                         <Slider x:Name="LiveVolumeSlider" Width="78" Minimum="0" Maximum="100" Value="100"
                                 StepFrequency="5" SmallChange="5" LargeChange="10"
-                                Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6"
+                                Foreground="{StaticResource MediaAccentBrush}" Background="#33EFE6D6"
                                 Height="22" VerticalAlignment="Center"
                                 ValueChanged="VolumeSlider_ValueChanged"
                                 ToolTipService.ToolTip="音量" AutomationProperties.Name="直播音量" />
                         <Button x:Name="LiveScreenshotButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
                                 Click="Screenshot_Click" ToolTipService.ToolTip="截图（S）" AutomationProperties.Name="截图">
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE722;" FontSize="16"
-                                      Foreground="{StaticResource PaperBrush}" />
+                                      Foreground="{StaticResource MediaPaperBrush}" />
                         </Button>
-                        <Button x:Name="LiveChannelsButton" Style="{StaticResource GhostButtonStyle}" Height="40" Padding="12,0"
+                        <Button x:Name="LiveChannelsButton" Style="{StaticResource MediaGhostButtonStyle}" Height="40" Padding="12,0"
                                 CornerRadius="10" Click="LiveChannels_Click" AutomationProperties.Name="频道列表">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE8FD;" FontSize="12"
-                                          Foreground="{StaticResource PaperBrush}" />
-                                <TextBlock Text="频道列表" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                          Foreground="{StaticResource MediaPaperBrush}" />
+                                <TextBlock Text="频道列表" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="LiveEpgButton" Style="{StaticResource GhostButtonStyle}" Height="40" Padding="12,0"
+                        <Button x:Name="LiveEpgButton" Style="{StaticResource MediaGhostButtonStyle}" Height="40" Padding="12,0"
                                 CornerRadius="10" Click="LiveEpg_Click" AutomationProperties.Name="节目单">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE787;" FontSize="12"
-                                          Foreground="{StaticResource PaperBrush}" />
-                                <TextBlock Text="节目单" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                          Foreground="{StaticResource MediaPaperBrush}" />
+                                <TextBlock Text="节目单" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="LiveLineButton" Style="{StaticResource GhostButtonStyle}" Height="40" Padding="12,0"
+                        <Button x:Name="LiveLineButton" Style="{StaticResource MediaGhostButtonStyle}" Height="40" Padding="12,0"
                                 CornerRadius="10" Click="LiveLine_Click" AutomationProperties.Name="切换线路">
-                            <TextBlock x:Name="LiveLineText" Text="线路 1/1" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                            <TextBlock x:Name="LiveLineText" Text="线路 1/1" FontSize="11.5" Foreground="{StaticResource MediaPaperBrush}" />
                         </Button>
-                        <Button x:Name="LivePauseButton" Style="{StaticResource PrimaryButtonStyle}" Height="40" Padding="14,0"
+                        <Button x:Name="LivePauseButton" Style="{StaticResource MediaPrimaryButtonStyle}" Height="40" Padding="14,0"
                                 CornerRadius="10" Click="LivePause_Click" AutomationProperties.Name="暂停直播">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon x:Name="LivePauseIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE769;"
@@ -489,7 +489,7 @@
                         <Button x:Name="LiveFullScreenButton" Style="{StaticResource PlayerControlButtonStyle}" Width="34" Height="34"
                                 Click="FullScreen_Click" ToolTipService.ToolTip="退出全屏" AutomationProperties.Name="退出全屏">
                             <FontIcon x:Name="LiveFullScreenIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE73F;"
-                                      FontSize="16" Foreground="{StaticResource PaperBrush}" />
+                                      FontSize="16" Foreground="{StaticResource MediaPaperBrush}" />
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -500,12 +500,12 @@
             <Grid x:Name="LivePausedOverlay" Visibility="Collapsed" Background="#CC0A0806">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
                     <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE769;" FontSize="36"
-                              Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                              Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
                     <TextBlock Text="已暂停直播" FontFamily="{StaticResource SerifFont}" FontSize="30"
-                               FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
-                    <TextBlock Text="继续后从当前直播位置接着看" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                               FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
+                    <TextBlock Text="继续后从当前直播位置接着看" FontSize="12" Foreground="{StaticResource MediaMutedBrush}"
                                HorizontalAlignment="Center" />
-                    <Button Style="{StaticResource PrimaryButtonStyle}" Height="40" Padding="20,0" CornerRadius="20"
+                    <Button Style="{StaticResource MediaPrimaryButtonStyle}" Height="40" Padding="20,0" CornerRadius="20"
                             HorizontalAlignment="Center" Margin="0,8,0,0" Click="LivePause_Click"
                             AutomationProperties.Name="继续播放">
                         <StackPanel Orientation="Horizontal" Spacing="7">
@@ -523,7 +523,7 @@
                 <Button HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="#B3080604"
                         BorderThickness="0" Padding="0" IsTabStop="False" Click="LivePanelDismiss_Click" />
                 <Border Width="420" HorizontalAlignment="Right" VerticalAlignment="Stretch"
-                        Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineStrongBrush}"
+                        Background="{StaticResource MediaSurfaceBrush}" BorderBrush="{StaticResource MediaLineStrongBrush}"
                         BorderThickness="1,0,0,0" Padding="16,14,16,14">
                     <Grid RowSpacing="10">
                         <Grid.RowDefinitions>
@@ -534,30 +534,30 @@
 
                         <Grid Grid.Row="0">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button x:Name="LiveTabChannels" Style="{StaticResource TextButtonStyle}" Height="32" Padding="8,0"
+                                <Button x:Name="LiveTabChannels" Style="{StaticResource MediaTextButtonStyle}" Height="32" Padding="8,0"
                                         Click="LiveTabChannels_Click">
                                     <TextBlock x:Name="LiveTabChannelsText" Text="频道列表" FontSize="12.5"
-                                               Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" />
+                                               Foreground="{StaticResource MediaAccentBrush}" FontWeight="SemiBold" />
                                 </Button>
-                                <Button x:Name="LiveTabEpg" Style="{StaticResource TextButtonStyle}" Height="32" Padding="8,0"
+                                <Button x:Name="LiveTabEpg" Style="{StaticResource MediaTextButtonStyle}" Height="32" Padding="8,0"
                                         Click="LiveTabEpg_Click">
                                     <TextBlock x:Name="LiveTabEpgText" Text="节目单" FontSize="12.5"
-                                               Foreground="{StaticResource MutedBrush}" />
+                                               Foreground="{StaticResource MediaMutedBrush}" />
                                 </Button>
                             </StackPanel>
                             <Button HorizontalAlignment="Right" Style="{StaticResource IconOnlyButtonStyle}" Width="32" Height="32"
                                     Click="LivePanelDismiss_Click" AutomationProperties.Name="关闭面板">
                                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE711;" FontSize="12"
-                                          Foreground="{StaticResource MutedBrush}" />
+                                          Foreground="{StaticResource MediaMutedBrush}" />
                             </Button>
                         </Grid>
 
                         <Grid Grid.Row="1" x:Name="LivePanelChannelsHeader">
-                            <TextBox x:Name="LivePanelSearch" Style="{StaticResource SearchTextBoxStyle}"
+                            <TextBox x:Name="LivePanelSearch" Style="{StaticResource MediaSearchTextBoxStyle}"
                                      PlaceholderText="搜索频道" Height="34" Padding="30,0,10,0"
                                      TextChanged="LivePanelSearch_TextChanged" />
                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE721;" FontSize="12"
-                                      Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Left"
+                                      Foreground="{StaticResource MediaFaintBrush}" HorizontalAlignment="Left"
                                       VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False" />
                         </Grid>
 
@@ -575,10 +575,10 @@
                                         <TextBlock Grid.Column="0" Text="{Binding No}" Style="{StaticResource MonoFaintText}"
                                                    FontSize="9" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13"
-                                                   Foreground="{StaticResource PaperBrush}" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{StaticResource MediaPaperBrush}" TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="2" Text="{Binding Mark}" FontSize="11"
-                                                   Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                                   Foreground="{StaticResource MediaAccentBrush}" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>

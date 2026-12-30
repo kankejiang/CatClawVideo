@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +59,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.catclaw.video.data.model.SpiderKind
 import com.catclaw.video.data.model.VodFilterGroup
 import com.catclaw.video.data.model.VodPlaySource
@@ -144,16 +146,23 @@ internal fun CatClawSheet(
 fun SitePickerSheet(
     sites: List<VodSite>,
     currentKey: String?,
+    switchingKey: String? = null,
     onPick: (VodSite) -> Unit,
     onManageSources: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val busy = switchingKey != null
+    val switchingName = sites.firstOrNull { it.key == switchingKey }?.name
     val firstFocus = remember { FocusRequester() }
     val filtered = remember(sites, query) {
         val kw = query.trim()
         if (kw.isEmpty()) sites else sites.filter { it.name.contains(kw, ignoreCase = true) }
     }
+    // 手机横屏高度很矮（通常 360~410dp）：站点弹层尽量顶满高度，并压缩标题/搜索区间距，
+    // 否则去掉系统栏与弹层头部后列表只剩两三行。竖屏保持原来的 82%。
+    val compactHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+    val sheetHeightFraction = if (compactHeight) 0.96f else 0.82f
     // 打开时直接停在当前勾选的站点，而不是又从第 1 行开始翻。
     // 搜索后当前站点可能被过滤掉，此时回到结果顶部；清空搜索再回到当前站点。
     val listState = rememberLazyListState(
@@ -167,7 +176,7 @@ fun SitePickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.82f)
+                .fillMaxHeight(sheetHeightFraction)
                 .padding(horizontal = Space.screenH),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -178,6 +187,7 @@ fun SitePickerSheet(
                         selected = false,
                         onClick = onManageSources,
                         leadingIcon = Icons.Default.SwapHoriz,
+                        enabled = !busy,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.weight(1f))
@@ -195,7 +205,7 @@ fun SitePickerSheet(
                     color = CatClaw.colors.textTertiary,
                 )
             }
-            Spacer(Modifier.height(Space.md))
+            Spacer(Modifier.height(if (compactHeight) Space.xs else Space.md))
             SearchField(
                 value = query,
                 onValueChange = { query = it },
@@ -203,7 +213,27 @@ fun SitePickerSheet(
                 placeholder = "搜索站点名",
                 focusRequester = firstFocus,
             )
-            Spacer(Modifier.height(Space.sm))
+            Spacer(Modifier.height(if (compactHeight) Space.xs else Space.sm))
+            if (busy) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (compactHeight) 2.dp else Space.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = CatClaw.colors.brand,
+                    )
+                    Spacer(Modifier.width(Space.sm))
+                    Text(
+                        text = "正在加载 ${switchingName ?: "站点"}…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                }
+            }
             if (filtered.isEmpty()) {
                 EmptyState(
                     icon = Icons.Default.Check,
@@ -215,8 +245,8 @@ fun SitePickerSheet(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = Space.xl),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(bottom = Space.lg),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     // 下标参与 key：即使上游数据（旧缓存/自定义订阅）仍有重复 key，
                     // 滚动到第二条时也不会触发 Compose「Key was already used」闪退。
@@ -224,6 +254,8 @@ fun SitePickerSheet(
                         SitePickerRow(
                             site = site,
                             selected = site.key == currentKey,
+                            switching = site.key == switchingKey,
+                            enabled = !busy,
                             onClick = { onPick(site) },
                         )
                     }
@@ -245,33 +277,46 @@ internal fun sitePickerInitialIndex(sites: List<VodSite>, currentKey: String?): 
 }
 
 @Composable
-private fun SitePickerRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
+private fun SitePickerRow(
+    site: VodSite,
+    selected: Boolean,
+    switching: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val colors = CatClaw.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(CatClawShape.card)
             .focusRing(CatClawShape.card, scaleOnFocus = false)
-            .clickable(enabled = site.playable, onClick = onClick)
-            .padding(horizontal = Space.md, vertical = 11.dp),
+            .clickable(enabled = enabled && site.playable, onClick = onClick)
+            .padding(horizontal = Space.md, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = site.name,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
                 color = if (site.playable) colors.textPrimary else colors.textTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = site.statusNote ?: typeLabel(site),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp),
                 color = if (site.playable) colors.textTertiary else colors.warning,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (selected) {
+        if (switching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = colors.brand,
+            )
+        } else if (selected) {
             Icon(
                 Icons.Default.Check,
                 contentDescription = "当前",

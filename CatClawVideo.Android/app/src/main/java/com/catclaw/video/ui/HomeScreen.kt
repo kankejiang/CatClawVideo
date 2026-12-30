@@ -183,6 +183,8 @@ fun HomeScreen(
     var page by container.homePageState
     var refreshing by remember { mutableStateOf(false) }
     var showSitePicker by remember { mutableStateOf(false) }
+    /** 站点弹层里正在切换的目标站点；加载分类期间保持弹层并显示转圈。 */
+    var switchingSiteKey by remember { mutableStateOf<String?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var filtersByCategory by container.homeFiltersState
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
@@ -540,24 +542,41 @@ fun HomeScreen(
             SitePickerSheet(
                 sites = sites,
                 currentKey = currentSite?.key,
+                switchingKey = switchingSiteKey,
                 onPick = { site ->
-                    showSitePicker = false
-                    if (site.key != currentSite?.key) {
-                        container.resetHomeState()
-                        homeFeed = emptyList()
-                        folderEpoch++
-                        folderTrail = emptyList()
-                        folderItems = emptyList()
-                        scope.launch { gridState.scrollToItem(0) }
-                        // 同样交给容器作用域：切完片源马上进详情也不会中断分类加载
-                        container.selectSiteAsync(site)
+                    if (switchingSiteKey == null) {
+                        if (site.key == currentSite?.key) {
+                            showSitePicker = false
+                        } else {
+                            switchingSiteKey = site.key
+                            container.resetHomeState()
+                            homeFeed = emptyList()
+                            folderEpoch++
+                            folderTrail = emptyList()
+                            folderItems = emptyList()
+                            scope.launch { gridState.scrollToItem(0) }
+                            // 同样交给容器作用域：切完片源马上进详情也不会中断分类加载
+                            container.selectSiteAsync(site)
+                            scope.launch {
+                                try {
+                                    container.awaitSiteSelected()
+                                    val err = container.error.value
+                                    if (err == null) snackbar.show("已切换到 ${site.name}")
+                                } finally {
+                                    if (switchingSiteKey == site.key) switchingSiteKey = null
+                                    showSitePicker = false
+                                }
+                            }
+                        }
                     }
                 },
                 onManageSources = {
-                    showSitePicker = false
-                    onOpenSources()
+                    if (switchingSiteKey == null) {
+                        showSitePicker = false
+                        onOpenSources()
+                    }
                 },
-                onDismiss = { showSitePicker = false },
+                onDismiss = { if (switchingSiteKey == null) showSitePicker = false },
             )
         }
 

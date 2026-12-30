@@ -79,17 +79,30 @@ public sealed partial class MainWindow : Window
         TryResizeWindow();
 
         // 关闭主窗口时一并关停已移交出去的悬浮播放（窗口 / 解码），否则会残留
-        Closed += (_, _) => FloatingPlayback.Shutdown();
+        Closed += (_, _) =>
+        {
+            UpdateReminderService.Changed -= OnUpdateReminderChanged;
+            FloatingPlayback.Shutdown();
+        };
+
+        // 更新提醒：先读本地缓存显示角标，启动后由后台扫描收藏/历史刷新。
+        UpdateReminderService.Initialize();
+        UpdateReminderService.Changed += OnUpdateReminderChanged;
+        RefreshUpdateBadge();
 
         // 主题与启动页都来自 prefs.json（设置页写；这里只读）。
         var prefs = AppPrefs.Current;
         var savedTheme = string.IsNullOrWhiteSpace(prefs.Theme) ? ThemeService.LoadSaved() : prefs.Theme;
         ThemeService.Apply(savedTheme);
+        RefreshThemeChrome();
 
+        // 旧版把本地 .py 包成单站订阅：先迁到独立 Python 列表，再判断是否首次启动
+        TvBoxConfigService.EnsurePythonImportsMigrated();
         // 首次启动（没走过向导、且一条导入订阅都没有）直接进引导页，
         // 而不是让用户面对一个空片库自己猜下一步。
         var needsOnboarding = !prefs.FirstRunDone
-                              && TvBoxConfigService.LoadImports().Count == 0;
+                              && TvBoxConfigService.LoadImports().Count == 0
+                              && TvBoxConfigService.LoadPythonSources().Count == 0;
         if (needsOnboarding)
         {
             SetOnboardingMode(true);
@@ -106,6 +119,9 @@ public sealed partial class MainWindow : Window
         SetRailActive(startPage);
         NavigateRoot(startPage);
 
+        // 启动后台扫描已收藏/历史影片的更新（延后等待首屏加载，不抢占用户操作）。
+        _ = UpdateReminderService.ScanOnStartupAsync();
+
         // 应用一启动就在后台预热 Tinydroid（即使还没添加订阅），
         // 否则首次导入订阅、打开片库时要把冷启动算进去。
         // 运行时未下载 / 首次启动向导中：PrewarmArtAsync 内部直接返回。
@@ -114,6 +130,28 @@ public sealed partial class MainWindow : Window
         if (prefs.CheckSourceOnStartup)
         {
             _ = ValidateSourceOnStartupAsync();
+        }
+    }
+
+    private void OnUpdateReminderChanged()
+    {
+        DispatcherQueue.TryEnqueue(RefreshUpdateBadge);
+    }
+
+    /// <summary>刷新左侧「我的」入口的累计更新红点（数字 &gt;99 显示 99+）。</summary>
+    private void RefreshUpdateBadge()
+    {
+        var total = UpdateReminderService.TotalNewEpisodes;
+        if (total > 0)
+        {
+            RailLibraryBadgeText.Text = total > 99 ? "99+" : total.ToString();
+            RailLibraryBadge.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(RailLibrary, $"我的 · {total} 集更新待查看");
+        }
+        else
+        {
+            RailLibraryBadge.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(RailLibrary, "我的");
         }
     }
 
@@ -141,8 +179,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var path = TvBoxConfigService.CurrentImportPath;
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (!TvBoxConfigService.HasUsableSource())
             {
                 ShowStatus("还没有片源");
                 return;
@@ -166,12 +203,25 @@ public sealed partial class MainWindow : Window
         var titleBar = AppWindow.TitleBar;
         titleBar.ButtonBackgroundColor = ColorHelper.FromArgb(0, 0, 0, 0);
         titleBar.ButtonInactiveBackgroundColor = ColorHelper.FromArgb(0, 0, 0, 0);
-        titleBar.ButtonForegroundColor = ColorHelper.FromArgb(255, 163, 152, 138);
-        titleBar.ButtonInactiveForegroundColor = ColorHelper.FromArgb(255, 117, 108, 97);
-        titleBar.ButtonHoverBackgroundColor = ColorHelper.FromArgb(255, 26, 22, 18);
-        titleBar.ButtonHoverForegroundColor = ColorHelper.FromArgb(255, 239, 230, 214);
-        titleBar.ButtonPressedBackgroundColor = ColorHelper.FromArgb(255, 34, 28, 22);
-        titleBar.ButtonPressedForegroundColor = ColorHelper.FromArgb(255, 239, 230, 214);
+        titleBar.ButtonForegroundColor = ResourceColor("MutedBrush");
+        titleBar.ButtonInactiveForegroundColor = ResourceColor("FaintBrush");
+        titleBar.ButtonHoverBackgroundColor = ResourceColor("SurfaceBrush");
+        titleBar.ButtonHoverForegroundColor = ResourceColor("PaperBrush");
+        titleBar.ButtonPressedBackgroundColor = ResourceColor("Surface2Brush");
+        titleBar.ButtonPressedForegroundColor = ResourceColor("PaperBrush");
+    }
+
+    private static Windows.UI.Color ResourceColor(string key) =>
+        Application.Current.Resources.TryGetValue(key, out var value) && value is SolidColorBrush brush
+            ? brush.Color
+            : Colors.Transparent;
+
+    /// <summary>主题切换后刷新：根元素明暗（原生控件跟随浅色/暗色）+ 标题栏按钮配色 + 侧栏高亮。</summary>
+    public void RefreshThemeChrome()
+    {
+        RootGrid.RequestedTheme = ThemeService.IsLight ? ElementTheme.Light : ElementTheme.Dark;
+        ConfigureTitleBar();
+        SetRailActive(_lastRailPage);
     }
 
     private void TryResizeWindow()
@@ -369,7 +419,7 @@ public sealed partial class MainWindow : Window
         var accent = (Brush)Application.Current.Resources["AccentBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
         var transparent = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
-        var activeSoft = new SolidColorBrush(ColorHelper.FromArgb(0x1F, 0xE7, 0xA2, 0x3E));
+        var activeSoft = (Brush)Application.Current.Resources["AccentSoftBrush"];
 
         foreach (var (key, (button, icon, text)) in _railItems)
         {

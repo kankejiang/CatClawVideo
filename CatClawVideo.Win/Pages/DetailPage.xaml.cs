@@ -258,10 +258,26 @@ public sealed partial class DetailPage : Page
                 ? _film.PlayLines[Math.Min(_lineIndex, _film.PlayLines.Count - 1)].Name
                 : _film.PlayNote ?? "订阅源没有返回播放线路";
         UpdateLineMenu();
+        UpdatePlaybackButtonsAvailability();
         var siteName = string.IsNullOrWhiteSpace(_film.SourceName) ? "未知订阅源" : _film.SourceName;
         SourceLineText.Text = _film.IsReal ? siteName : $"{siteName} · {LineText.Text}";
         BuildEpisodes();
         BuildRelated();
+        // 打开详情即视为已查看更新：清掉该片的待更新数（同时刷新「我的」入口和列表红点）。
+        if (_film.IsReal && _film.PlayLines.Count > 0)
+        {
+            var latestLine = _film.PlayLines.OrderByDescending(x => x.Episodes.Count).FirstOrDefault();
+            if (latestLine is { Episodes.Count: > 0 })
+            {
+                UpdateReminderService.MarkSeen(
+                    _film.RealSiteKey,
+                    _film.RealItemId,
+                    _film.Title,
+                    _film.RemotePosterUrl,
+                    latestLine.Episodes.Count,
+                    latestLine.Episodes[^1].Name);
+            }
+        }
         OnFilmShownForPreview();
     }
 
@@ -619,8 +635,8 @@ public sealed partial class DetailPage : Page
             };
             if (number == _episodePage)
             {
-                button.Background = (Brush)Application.Current.Resources["PaperBrush"];
-                button.Foreground = (Brush)Application.Current.Resources["DarkInkBrush"];
+                button.Background = (Brush)Application.Current.Resources["SelectedBrush"];
+                button.Foreground = (Brush)Application.Current.Resources["SelectedTextBrush"];
             }
             else
             {
@@ -808,6 +824,10 @@ public sealed partial class DetailPage : Page
             }
             ApplyFavoriteVisual(favorited);
             await SyncFavoriteAsync();
+            if (!favorited)
+            {
+                await UpdateReminderService.PruneAsync();
+            }
             App.MainWindow?.ShowStatus(favorited ? "已加入片单" : "已从片单移除");
         }
         catch (Exception ex)
@@ -901,13 +921,13 @@ public sealed class EpisodeVm
         LineIndex = lineIndex;
         EpisodeNumber = episodeNumber;
         Background = current
-            ? (Brush)Application.Current.Resources["PaperBrush"]
+            ? (Brush)Application.Current.Resources["SelectedBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
         Foreground = current
-            ? (Brush)Application.Current.Resources["DarkInkBrush"]
+            ? (Brush)Application.Current.Resources["SelectedTextBrush"]
             : (Brush)Application.Current.Resources["MutedBrush"];
         BorderBrush = current
-            ? (Brush)Application.Current.Resources["PaperBrush"]
+            ? (Brush)Application.Current.Resources["SelectedBrush"]
             : (Brush)Application.Current.Resources["LineBrush"];
     }
 

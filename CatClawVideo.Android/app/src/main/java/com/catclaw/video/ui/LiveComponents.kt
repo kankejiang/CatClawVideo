@@ -806,7 +806,7 @@ internal fun LiveChannelTile(
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                     ),
-                    color = if (selected) colors.textPrimary else Color(0xFFE8EBF2),
+                    color = if (selected) colors.textPrimary else colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -935,7 +935,7 @@ internal fun LiveChannelRow(
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                     ),
-                    color = if (selected) colors.textPrimary else Color(0xFFE8EBF2),
+                    color = if (selected) colors.textPrimary else colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

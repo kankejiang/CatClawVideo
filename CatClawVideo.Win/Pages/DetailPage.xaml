@@ -43,9 +43,9 @@
                 <!-- 左：小窗播放窗口 + 播放入口/收藏/片源 -->
                 <StackPanel Grid.Column="0" Spacing="14">
                     <!-- 封面/中央播放键 → 内嵌 mpv；顶部信息条与底部控制行在 HWND 外，始终可点 -->
-                    <Border x:Name="PreviewCard" Height="462" CornerRadius="6" Background="#FF12100D"
+                    <Border x:Name="PreviewCard" Height="462" CornerRadius="6" Background="#FF12100D" RequestedTheme="Dark"
                             VerticalAlignment="Top"
-                            BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                            BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="30" />
@@ -59,13 +59,13 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                <Ellipse Width="6" Height="6" Fill="{StaticResource MediaAccentBrush}" VerticalAlignment="Center" />
                                 <TextBlock x:Name="PreviewMeta" Grid.Column="1" Text="小窗预览 · PREVIEW"
                                            FontFamily="{StaticResource MonoFont}" FontSize="9" CharacterSpacing="70"
-                                           Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource MediaMutedBrush}" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="2" Text="LIBMPV" FontFamily="{StaticResource MonoFont}" FontSize="8"
-                                           CharacterSpacing="100" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                           CharacterSpacing="100" Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                             </Grid>
 
                             <Grid x:Name="PreviewStage" Grid.Row="1" Background="#FF000000">
@@ -73,7 +73,7 @@
                                 <Border x:Name="PreviewScrim" Background="#A6000000" />
                                 <Border x:Name="PosterChip" Width="86" Height="128" CornerRadius="4"
                                         HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="16,0,0,16"
-                                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                                        BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1">
                                     <Image x:Name="PosterImage" Stretch="UniformToFill" ImageFailed="PosterImage_ImageFailed" />
                                 </Border>
                                 <Grid x:Name="PreviewVideoHost" Background="Black" Visibility="Collapsed" />
@@ -88,20 +88,20 @@
                                 <StackPanel x:Name="PreviewLoading" HorizontalAlignment="Center" VerticalAlignment="Center"
                                             Spacing="9" Visibility="Collapsed">
                                     <ProgressRing x:Name="PreviewLoadingRing" Width="26" Height="26" IsActive="False"
-                                                  Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" />
+                                                  Foreground="{StaticResource MediaAccentBrush}" HorizontalAlignment="Center" />
                                     <TextBlock x:Name="PreviewLoadingText" Text="正在解析播放地址…" FontSize="11"
-                                               Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
+                                               Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
                                 </StackPanel>
                                 <Border x:Name="PreviewErrorBox" Visibility="Collapsed" MaxWidth="360" Margin="16" Padding="12,9"
-                                        CornerRadius="6" Background="#D90C0A08" BorderBrush="{StaticResource LineStrongBrush}"
+                                        CornerRadius="6" Background="#D90C0A08" BorderBrush="{StaticResource MediaLineStrongBrush}"
                                         BorderThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <StackPanel Spacing="6">
                                         <TextBlock Text="小窗播放失败" FontFamily="{StaticResource SerifFont}" FontSize="15"
-                                                   Foreground="{StaticResource PaperBrush}" HorizontalAlignment="Center" />
-                                        <TextBlock x:Name="PreviewErrorText" Text="" FontSize="11" Foreground="{StaticResource MutedBrush}"
+                                                   Foreground="{StaticResource MediaPaperBrush}" HorizontalAlignment="Center" />
+                                        <TextBlock x:Name="PreviewErrorText" Text="" FontSize="11" Foreground="{StaticResource MediaMutedBrush}"
                                                    TextWrapping="Wrap" TextAlignment="Center" MaxLines="4" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="点中央按钮重试 · 或点右下全屏换线/重试" FontSize="9"
-                                                   Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Center" />
+                                                   Foreground="{StaticResource MediaFaintBrush}" HorizontalAlignment="Center" />
                                     </StackPanel>
                                 </Border>
                             </Grid>
@@ -118,22 +118,22 @@
                                         Width="32" Height="32" Click="PreviewPlayToggle_Click"
                                         AutomationProperties.Name="播放或暂停" ToolTipService.ToolTip="播放 / 暂停">
                                     <FontIcon x:Name="PreviewPlayIcon" FontFamily="{StaticResource IconFont}" Glyph="&#xE768;"
-                                              FontSize="15" Foreground="{StaticResource PaperBrush}" />
+                                              FontSize="15" Foreground="{StaticResource MediaPaperBrush}" />
                                 </Button>
                                 <TextBlock x:Name="PreviewCurTime" Grid.Column="1" Text="00:00" FontFamily="{StaticResource MonoFont}"
-                                           FontSize="10" Foreground="{StaticResource PaperBrush}" VerticalAlignment="Center"
+                                           FontSize="10" Foreground="{StaticResource MediaPaperBrush}" VerticalAlignment="Center"
                                            MinWidth="32" />
                                 <Slider x:Name="PreviewSeekSlider" Grid.Column="2" Minimum="0" Maximum="1" Value="0" IsEnabled="False"
-                                        Foreground="{StaticResource AccentBrush}" Background="#33EFE6D6" Height="20"
+                                        Foreground="{StaticResource MediaAccentBrush}" Background="#33EFE6D6" Height="20"
                                         VerticalAlignment="Center" Margin="2,0" ValueChanged="PreviewSeek_ValueChanged" />
                                 <TextBlock x:Name="PreviewDurTime" Grid.Column="3" Text="00:00" FontFamily="{StaticResource MonoFont}"
-                                           FontSize="10" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                                           FontSize="10" Foreground="{StaticResource MediaMutedBrush}" VerticalAlignment="Center"
                                            MinWidth="38" TextAlignment="Right" />
                                 <Button x:Name="PreviewFullButton" Grid.Column="4" Style="{StaticResource PlayerControlButtonStyle}"
                                         Width="32" Height="32" Click="PreviewFullButton_Click"
                                         AutomationProperties.Name="全屏播放" ToolTipService.ToolTip="全屏播放">
                                     <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE740;" FontSize="15"
-                                              Foreground="{StaticResource PaperBrush}" />
+                                              Foreground="{StaticResource MediaPaperBrush}" />
                                 </Button>
                             </Grid>
                         </Grid>
@@ -459,7 +459,7 @@
             </Border>
         </StackPanel>
     </ScrollViewer>
-    <Grid x:Name="CrossSourceOverlay" Visibility="Collapsed" Background="#D9080604">
+    <Grid x:Name="CrossSourceOverlay" Visibility="Collapsed" Background="{StaticResource ModalScrimBrush}">
         <Border Width="620" MaxHeight="680" Background="{StaticResource SurfaceBrush}"
                 BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1" CornerRadius="12"
                 Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center">

@@ -183,6 +183,7 @@ public sealed partial class SettingsPage : Page
         ThemeTheaterText.Foreground = theme == "theater" ? paper : muted;
         ThemeBlackText.Foreground = theme == "black" ? paper : muted;
         ThemeWarmText.Foreground = theme == "warm" ? paper : muted;
+        ThemeLightText.Foreground = theme == "light" ? paper : muted;
     }
 
     private void Persist(string what)

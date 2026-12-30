@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -342,6 +343,10 @@ private fun MainShell(
         else -> MainTab.Home
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // 更新提醒：启动后台扫描收藏/历史；「我的」导航入口显示累计待更新集数。
+    val videoUpdates by container.videoUpdates.updates.collectAsStateWithLifecycle()
+    val libraryUpdateBadge = videoUpdates.values.sumOf { it.newEpisodes }
+    LaunchedEffect(Unit) { container.videoUpdates.startOnAppLaunch() }
 
     val switchTab: (MainTab) -> Unit = { tab ->
         val route = when (tab) {
@@ -381,7 +386,7 @@ private fun MainShell(
     val bottomBar: (@Composable () -> Unit)? = if (landscape) {
         null
     } else {
-        { CatClawBottomBar(selected = selected, onSelect = switchTab) }
+        { CatClawBottomBar(selected = selected, onSelect = switchTab, libraryBadge = libraryUpdateBadge) }
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -390,6 +395,7 @@ private fun MainShell(
                 selected = selected,
                 onSelect = switchTab,
                 onSettings = { rootNav.navigate(Routes.SETTINGS) },
+                libraryBadge = libraryUpdateBadge,
                 modifier = Modifier.fillMaxHeight(),
             )
         }

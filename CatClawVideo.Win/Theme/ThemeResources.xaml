@@ -38,6 +38,58 @@
     <SolidColorBrush x:Key="BlackBrush" Color="#FF000000" />
     <SolidColorBrush x:Key="PlayerScrimBrush" Color="#B80C0A08" />
 
+    <!-- 选中芯片 / 弹层 / 关于页玻璃卡片：由 ThemeService 按色板改写（浅色时翻转为深墨选中、浅底弹层） -->
+    <SolidColorBrush x:Key="SelectedBrush" Color="#FFEFE6D6" />
+    <SolidColorBrush x:Key="SelectedTextBrush" Color="#FF17120C" />
+    <SolidColorBrush x:Key="ModalBgBrush" Color="#FF181410" />
+    <SolidColorBrush x:Key="ModalScrimBrush" Color="#CC080604" />
+    <SolidColorBrush x:Key="GlassBrush" Color="#1AEFE6D6" />
+    <SolidColorBrush x:Key="GlassBorderBrush" Color="#28EFE6D6" />
+    <SolidColorBrush x:Key="GlassSoftBrush" Color="#0FEFE6D6" />
+    <SolidColorBrush x:Key="GlassSoftBorderBrush" Color="#24EFE6D6" />
+    <SolidColorBrush x:Key="GlassStrongBrush" Color="#2EEFE6D6" />
+    <SolidColorBrush x:Key="GlassStrongBorderBrush" Color="#57EFE6D6" />
+    <SolidColorBrush x:Key="GlassDividerBrush" Color="#24A3988A" />
+    <SolidColorBrush x:Key="ScrimOverlayBrush" Color="#99000000" />
+
+    <!-- 搜索页独立的 Android 冷黑色板（默认值 = 安卓深色默认方案，浅色模式切换为 Android 浅色） -->
+    <SolidColorBrush x:Key="AndroidBgBrush" Color="#FF07080C" />
+    <SolidColorBrush x:Key="AndroidSurfaceBrush" Color="#FF12151D" />
+    <SolidColorBrush x:Key="AndroidSurfaceElevatedBrush" Color="#FF181C26" />
+    <SolidColorBrush x:Key="AndroidSurfaceSunkenBrush" Color="#FF0B0D13" />
+    <SolidColorBrush x:Key="AndroidHairlineBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="AndroidHairlineStrongBrush" Color="#24FFFFFF" />
+    <SolidColorBrush x:Key="AndroidTextPrimaryBrush" Color="#FFF3F5F9" />
+    <SolidColorBrush x:Key="AndroidTextSecondaryBrush" Color="#FF98A1B3" />
+    <SolidColorBrush x:Key="AndroidTextTertiaryBrush" Color="#FF6B7487" />
+    <SolidColorBrush x:Key="AndroidBrandBrush" Color="#FFFF6B35" />
+    <SolidColorBrush x:Key="AndroidBrandSoftBrush" Color="#FF2A1912" />
+    <SolidColorBrush x:Key="AndroidOnBrandBrush" Color="#FF1A0B03" />
+    <SolidColorBrush x:Key="AndroidBadBrush" Color="#FFFF6B6B" />
+
+    <!-- 始终压在影像 / 视频上的固定暗色令牌：不随浅色模式翻转（播放器、直播、首页主视觉、详情小窗预览） -->
+    <SolidColorBrush x:Key="MediaBgBrush" Color="#FF12100D" />
+    <SolidColorBrush x:Key="MediaBgDeepBrush" Color="#FF0E0C0A" />
+    <SolidColorBrush x:Key="MediaSurfaceBrush" Color="#FF1A1612" />
+    <SolidColorBrush x:Key="MediaSurface2Brush" Color="#FF221C16" />
+    <SolidColorBrush x:Key="MediaPaperBrush" Color="#FFEFE6D6" />
+    <SolidColorBrush x:Key="MediaPaper2Brush" Color="#FFE4DAC8" />
+    <SolidColorBrush x:Key="MediaInkBrush" Color="#FFF0E9DC" />
+    <SolidColorBrush x:Key="MediaMutedBrush" Color="#FFA3988A" />
+    <SolidColorBrush x:Key="MediaFaintBrush" Color="#FF756C61" />
+    <SolidColorBrush x:Key="MediaLineBrush" Color="#1AF0E9DC" />
+    <SolidColorBrush x:Key="MediaLineStrongBrush" Color="#2EF0E9DC" />
+    <SolidColorBrush x:Key="MediaAccentBrush" Color="#FFE7A23E" />
+    <SolidColorBrush x:Key="MediaAccentDeepBrush" Color="#FFB87A22" />
+    <SolidColorBrush x:Key="MediaAccentSoftBrush" Color="#1FE7A23E" />
+
+    <!-- 首页「继续观看」水车牌正面信息带底色：暗色是暖褐渐变，浅色换成米白渐变 -->
+    <LinearGradientBrush x:Key="ContinueCardFrontBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#FF3A2A18" Offset="0" />
+        <GradientStop Color="#FF2A2119" Offset="0.5" />
+        <GradientStop Color="#FF1F1914" Offset="1" />
+    </LinearGradientBrush>
+
     <LinearGradientBrush x:Key="HeroScrimBrush" StartPoint="0,0.5" EndPoint="1,0.5">
         <GradientStop Color="#F20D0A07" Offset="0" />
         <GradientStop Color="#C70D0A07" Offset="0.34" />
@@ -285,7 +337,7 @@
         <Setter Property="Height" Value="38" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource MediaPaperBrush}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="CornerRadius" Value="19" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -297,7 +349,7 @@
         <Setter Property="Height" Value="32" />
         <Setter Property="Padding" Value="11,0" />
         <Setter Property="Background" Value="#14EFE6D6" />
-        <Setter Property="Foreground" Value="{StaticResource PaperBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource MediaPaperBrush}" />
         <Setter Property="BorderBrush" Value="#2AEFE6D6" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="16" />
@@ -354,6 +406,33 @@
         <Setter Property="MinWidth" Value="0" />
         <Setter Property="HorizontalAlignment" Value="Right" />
         <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- 播放器 / 直播页专用：压在影像上的控件一律走固定暗色令牌，不随浅色模式翻转 -->
+    <Style x:Key="MediaPrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
+        <Setter Property="Background" Value="{StaticResource MediaAccentBrush}" />
+    </Style>
+    <Style x:Key="MediaGhostButtonStyle" TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
+        <Setter Property="Foreground" Value="{StaticResource MediaPaperBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource MediaLineStrongBrush}" />
+    </Style>
+    <Style x:Key="MediaTextButtonStyle" TargetType="Button" BasedOn="{StaticResource TextButtonStyle}">
+        <Setter Property="Foreground" Value="{StaticResource MediaMutedBrush}" />
+    </Style>
+    <Style x:Key="MediaIconButtonStyle" TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+        <Setter Property="Foreground" Value="{StaticResource MediaMutedBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource MediaLineBrush}" />
+    </Style>
+    <Style x:Key="MediaSearchTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource SearchTextBoxStyle}">
+        <Setter Property="Background" Value="{StaticResource MediaSurfaceBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource MediaInkBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource MediaLineBrush}" />
+        <Setter Property="PlaceholderForeground" Value="{StaticResource MediaFaintBrush}" />
+        <Setter Property="SelectionHighlightColor" Value="{StaticResource MediaAccentBrush}" />
+    </Style>
+    <Style x:Key="MediaFormTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource MediaSearchTextBoxStyle}">
+        <Setter Property="Height" Value="42" />
+        <Setter Property="Background" Value="{StaticResource MediaBgBrush}" />
     </Style>
 
     <!-- WinUI 控件在暗色主题下仍会取系统蓝色，这里统一压到琥珀/纸色 -->

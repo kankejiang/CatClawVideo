@@ -117,10 +117,10 @@
                                     HorizontalAlignment="Right" VerticalAlignment="Top"
                                     Margin="0,20,22,0">
                             <Border x:Name="HeroBadge" Visibility="Collapsed"
-                                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1"
+                                    BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1"
                                     Background="#470A0806" CornerRadius="3" Padding="8,4">
                                 <TextBlock x:Name="HeroBadgeText" Text="" FontFamily="{StaticResource MonoFont}"
-                                           FontSize="9" CharacterSpacing="140" Foreground="{StaticResource PaperBrush}" />
+                                           FontSize="9" CharacterSpacing="140" Foreground="{StaticResource MediaPaperBrush}" />
                             </Border>
                         </StackPanel>
 
@@ -133,7 +133,7 @@
 
                             <Border Grid.Column="0" Width="142" Height="213" CornerRadius="3"
                                     Background="{StaticResource Surface2Brush}"
-                                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                                    BorderBrush="{StaticResource MediaLineStrongBrush}" BorderThickness="1">
                                 <Grid>
                                     <Image x:Name="HeroPoster" Stretch="UniformToFill" />
                                     <!-- 等待片库：海报槽占位（胶片齿孔 + 旋转片盘 + 流光），等待态显示 -->
@@ -194,7 +194,7 @@
                                         </Ellipse>
                                         <TextBlock Text="LOADING" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                                                    Margin="0,0,0,21" FontFamily="{StaticResource MonoFont}" FontSize="8"
-                                                   CharacterSpacing="220" Foreground="{StaticResource FaintBrush}" />
+                                                   CharacterSpacing="220" Foreground="{StaticResource MediaFaintBrush}" />
                                         <!-- 斜向流光 -->
                                         <Rectangle Width="70" Height="213" HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                                    IsHitTestVisible="False">
@@ -216,12 +216,12 @@
                             <StackPanel Grid.Column="1" Margin="28,0,0,0"
                                         VerticalAlignment="Bottom" MaxWidth="600">
                                 <StackPanel Orientation="Horizontal" Spacing="13">
-                                    <Rectangle Width="24" Height="1" Fill="{StaticResource PaperBrush}" Opacity="0.6"
+                                    <Rectangle Width="24" Height="1" Fill="{StaticResource MediaPaperBrush}" Opacity="0.6"
                                                VerticalAlignment="Center" />
                             <TextBlock Text="本期推荐" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
-                                               CharacterSpacing="180" Foreground="{StaticResource PaperBrush}" />
+                                               CharacterSpacing="180" Foreground="{StaticResource MediaPaperBrush}" />
                                     <TextBlock x:Name="HeroNo" Text="" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
-                                               CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" />
+                                               CharacterSpacing="180" Foreground="{StaticResource MediaMutedBrush}" />
                                 </StackPanel>
                                 <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
@@ -230,19 +230,19 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock x:Name="HeroTitle" Grid.Column="0" Text="等待片库"
                                                FontFamily="{StaticResource SerifFont}"
-                                               FontSize="50" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                               FontSize="50" FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                                LineHeight="52" MaxWidth="600" TextTrimming="CharacterEllipsis"
                                                TextWrapping="NoWrap" />
                                     <!-- 等待片库：三个呼吸圆点（等待态显示） -->
                                     <StackPanel x:Name="HeroTypingDots" Grid.Column="1" Orientation="Horizontal" Spacing="5"
                                                 VerticalAlignment="Bottom" Margin="10,0,0,11" Visibility="Collapsed">
-                                        <Ellipse x:Name="HeroDot1" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
-                                        <Ellipse x:Name="HeroDot2" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
-                                        <Ellipse x:Name="HeroDot3" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Opacity="0.25" />
+                                        <Ellipse x:Name="HeroDot1" Width="7" Height="7" Fill="{StaticResource MediaAccentBrush}" Opacity="0.25" />
+                                        <Ellipse x:Name="HeroDot2" Width="7" Height="7" Fill="{StaticResource MediaAccentBrush}" Opacity="0.25" />
+                                        <Ellipse x:Name="HeroDot3" Width="7" Height="7" Fill="{StaticResource MediaAccentBrush}" Opacity="0.25" />
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock x:Name="HeroEn" Text="LIBRARY" FontFamily="{StaticResource SerifFont}"
-                                           FontSize="10" CharacterSpacing="240" Foreground="{StaticResource MutedBrush}"
+                                           FontSize="10" CharacterSpacing="240" Foreground="{StaticResource MediaMutedBrush}"
                                            Margin="0,8,0,0" />
                                 <!-- 等待片库：四段式进度（读取配置 → 唤醒放映机 → 连接订阅源 → 拉取片库） -->
                                 <StackPanel x:Name="HeroLoadingPanel" Margin="0,20,0,0" Visibility="Collapsed">
@@ -254,24 +254,24 @@
                                         <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                                             <Grid Width="14" Height="14" VerticalAlignment="Center">
                                                 <Ellipse x:Name="HeroPulseHalo" Width="14" Height="14"
-                                                         Fill="{StaticResource AccentBrush}" Opacity="0"
+                                                         Fill="{StaticResource MediaAccentBrush}" Opacity="0"
                                                          RenderTransformOrigin="0.5,0.5">
                                                     <Ellipse.RenderTransform>
                                                         <ScaleTransform x:Name="HeroPulseHaloScale" ScaleX="0.4" ScaleY="0.4" />
                                                     </Ellipse.RenderTransform>
                                                 </Ellipse>
                                                 <Ellipse x:Name="HeroPulseDot" Width="6" Height="6"
-                                                         Fill="{StaticResource AccentBrush}"
+                                                         Fill="{StaticResource MediaAccentBrush}"
                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             </Grid>
                                             <TextBlock x:Name="HeroStageText" Text="正在读取订阅配置" FontSize="12.5"
-                                                       Foreground="{StaticResource Paper2Brush}" VerticalAlignment="Center" />
+                                                       Foreground="{StaticResource MediaPaper2Brush}" VerticalAlignment="Center" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                                             <TextBlock x:Name="HeroPctNum" Text="0" FontFamily="{StaticResource MonoFont}"
-                                                       FontSize="21" Foreground="{StaticResource PaperBrush}" />
+                                                       FontSize="21" Foreground="{StaticResource MediaPaperBrush}" />
                                             <TextBlock Text="%" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
-                                                       Foreground="{StaticResource MutedBrush}" VerticalAlignment="Bottom"
+                                                       Foreground="{StaticResource MediaMutedBrush}" VerticalAlignment="Bottom"
                                                        Margin="2,0,0,3" />
                                         </StackPanel>
                                     </Grid>
@@ -326,9 +326,9 @@
                                                           FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
                                             </Grid>
                                             <TextBlock x:Name="HeroStepText1" Text="配置" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                                       Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                                         </StackPanel>
-                                        <Rectangle x:Name="HeroStepSep1" Grid.Column="1" Height="1" Fill="{StaticResource LineBrush}"
+                                        <Rectangle x:Name="HeroStepSep1" Grid.Column="1" Height="1" Fill="{StaticResource MediaLineBrush}"
                                                    Margin="10,0" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                             <Grid Width="12" Height="12">
@@ -337,9 +337,9 @@
                                                           FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
                                             </Grid>
                                             <TextBlock x:Name="HeroStepText2" Text="引擎" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                                       Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                                         </StackPanel>
-                                        <Rectangle x:Name="HeroStepSep2" Grid.Column="3" Height="1" Fill="{StaticResource LineBrush}"
+                                        <Rectangle x:Name="HeroStepSep2" Grid.Column="3" Height="1" Fill="{StaticResource MediaLineBrush}"
                                                    Margin="10,0" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                             <Grid Width="12" Height="12">
@@ -348,9 +348,9 @@
                                                           FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
                                             </Grid>
                                             <TextBlock x:Name="HeroStepText3" Text="连接" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                                       Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                                         </StackPanel>
-                                        <Rectangle x:Name="HeroStepSep3" Grid.Column="5" Height="1" Fill="{StaticResource LineBrush}"
+                                        <Rectangle x:Name="HeroStepSep3" Grid.Column="5" Height="1" Fill="{StaticResource MediaLineBrush}"
                                                    Margin="10,0" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                             <Grid Width="12" Height="12">
@@ -359,31 +359,31 @@
                                                           FontSize="7" Foreground="{StaticResource DarkInkBrush}" Visibility="Collapsed" />
                                             </Grid>
                                             <TextBlock x:Name="HeroStepText4" Text="片库" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                                       Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                                                       Foreground="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Grid>
 
                                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,11,0,0">
                                         <TextBlock x:Name="HeroElapsedText" Text="已等待 0.0 秒" FontFamily="{StaticResource MonoFont}"
-                                                   FontSize="9" Foreground="{StaticResource FaintBrush}" />
+                                                   FontSize="9" Foreground="{StaticResource MediaFaintBrush}" />
                                         <TextBlock Text="·" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                                                   Foreground="{StaticResource FaintBrush}" Opacity="0.45" />
+                                                   Foreground="{StaticResource MediaFaintBrush}" Opacity="0.45" />
                                         <TextBlock x:Name="HeroWaitHint" Text="首次冷启动通常需要 10–20 秒" FontFamily="{StaticResource MonoFont}"
-                                                   FontSize="9" Foreground="{StaticResource FaintBrush}" />
+                                                   FontSize="9" Foreground="{StaticResource MediaFaintBrush}" />
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="HeroMetaRow" Orientation="Horizontal" Spacing="9" Margin="0,13,0,0">
-                                    <TextBlock x:Name="HeroYear" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="HeroGenres" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="HeroEpisodes" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
-                                    <Ellipse Width="3" Height="3" Fill="{StaticResource FaintBrush}" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="HeroDuration" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock x:Name="HeroYear" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MediaMutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroGenres" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MediaMutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroEpisodes" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MediaMutedBrush}" />
+                                    <Ellipse Width="3" Height="3" Fill="{StaticResource MediaFaintBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HeroDuration" Text="—" Style="{StaticResource MonoText}" Foreground="{StaticResource MediaMutedBrush}" />
                                 </StackPanel>
                                 <TextBlock x:Name="HeroQuote" Text="从订阅源加载片库后，这里会显示当前站点推荐。"
                                            FontFamily="{StaticResource SerifFont}" FontSize="15"
-                                           Foreground="{StaticResource Paper2Brush}" TextWrapping="Wrap"
+                                           Foreground="{StaticResource MediaPaper2Brush}" TextWrapping="Wrap"
                                            MaxLines="2" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" />
                                 <StackPanel Orientation="Horizontal" Spacing="13" Margin="0,20,0,0">
                                     <Button x:Name="HeroPlayButton" Style="{StaticResource PrimaryButtonStyle}" Height="42" Click="HeroPlay_Click">
@@ -395,9 +395,9 @@
                                     </Button>
                                     <Button x:Name="HeroDetailButton" Style="{StaticResource TextButtonStyle}" Click="HeroDetail_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="影片详情" FontSize="12.5" Foreground="{StaticResource MutedBrush}" />
+                                            <TextBlock Text="影片详情" FontSize="12.5" Foreground="{StaticResource MediaMutedBrush}" />
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE76C;" FontSize="12"
-                                                      Foreground="{StaticResource MutedBrush}" />
+                                                      Foreground="{StaticResource MediaMutedBrush}" />
                                         </StackPanel>
                                     </Button>
                                     <Button x:Name="HomeRetryButton" Style="{StaticResource GhostButtonStyle}" Height="42"
@@ -405,8 +405,8 @@
                                             ToolTipService.ToolTip="重新向订阅源请求片库">
                                         <StackPanel Orientation="Horizontal" Spacing="7">
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE72C;" FontSize="13"
-                                                      Foreground="{StaticResource PaperBrush}" />
-                                            <TextBlock Text="重新加载" FontSize="12.5" Foreground="{StaticResource PaperBrush}" />
+                                                      Foreground="{StaticResource MediaPaperBrush}" />
+                                            <TextBlock Text="重新加载" FontSize="12.5" Foreground="{StaticResource MediaPaperBrush}" />
                                         </StackPanel>
                                     </Button>
                                     <!-- 没有片源时的主操作：一键进入「设置 → 片源管理」添加订阅源 -->
@@ -491,7 +491,7 @@
                                 </Grid>
                                 <!-- 等待片库：放映单小进度线（等待态显示） -->
                                 <Grid x:Name="SideMiniTrack" Height="2" Visibility="Collapsed">
-                                    <Border Background="#14F0E9DC" CornerRadius="1" />
+                                    <Border Background="{StaticResource LineBrush}" CornerRadius="1" />
                                     <Border x:Name="SideMiniFill" HorizontalAlignment="Left" Width="0" CornerRadius="1"
                                             Background="{StaticResource AccentBrush}" />
                                 </Grid>
@@ -576,15 +576,15 @@
                                     <Grid>
                                         <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                                         <Border Background="#330A0806" VerticalAlignment="Bottom" Height="56" />
-                                        <Border Background="#5A0A0806" BorderBrush="{StaticResource LineStrongBrush}"
+                                        <Border Background="#5A0A0806" BorderBrush="{StaticResource MediaLineStrongBrush}"
                                                 BorderThickness="1" CornerRadius="2" Padding="6,3"
                                                 HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9,9,0,0">
                                             <TextBlock Text="{Binding TypeLabel}" FontFamily="{StaticResource MonoFont}"
                                                        FontSize="8.5" CharacterSpacing="130"
-                                                       Foreground="{StaticResource PaperBrush}" />
+                                                       Foreground="{StaticResource MediaPaperBrush}" />
                                         </Border>
                                         <Border x:Name="PlayBadge" Width="44" Height="44" CornerRadius="22"
-                                                Background="{StaticResource PaperBrush}" Opacity="0"
+                                                Background="{StaticResource MediaPaperBrush}" Opacity="0"
                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                                 IsHitTestVisible="False">
                                             <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE768;"
@@ -709,7 +709,7 @@
                              PlaceholderText="搜索站点名或 Key" TextChanged="SiteSearchBox_TextChanged" />
                     <ScrollViewer Height="292" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="SiteChoicesPanel" Spacing="2" />
+                        <StackPanel x:Name="SiteChoicesPanel" Spacing="1" />
                     </ScrollViewer>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <ProgressRing x:Name="SiteProgress" Width="16" Height="16" IsActive="True" />

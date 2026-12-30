@@ -5,6 +5,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 /**
  * 设计令牌 · 颜色（TVBox 影视仓风格）。
@@ -51,7 +52,7 @@ data class CatClawColors(
     val skeletonHighlight: Color,
 )
 
-/** 暗色（默认也是唯一形态）。 */
+/** 暗色（影院暗色）。 */
 val DarkCatClawColors = CatClawColors(
     isDark = true,
     background = Color(0xFF07080C),
@@ -78,7 +79,7 @@ val DarkCatClawColors = CatClawColors(
     skeletonHighlight = Color(0xFF202634),
 )
 
-/** 亮色（保留结构，应用默认强制暗色）。 */
+/** 亮色纸白（浅色模式）。 */
 val LightCatClawColors = CatClawColors(
     isDark = false,
     background = Color(0xFFF5F6FA),
@@ -124,24 +125,36 @@ val AccentPresets = listOf(
     AccentPreset("星紫", Color(0xFF9B7ED8), Color(0xFFC9B4F5)),
 )
 
-/** 把主题色套到一套令牌上：按压态压暗、软底按 16% 混入面板色。 */
-fun CatClawColors.withAccent(preset: AccentPreset): CatClawColors = copy(
-    brand = preset.brand,
-    brandSecondary = preset.secondary,
-    brandPressed = preset.brand.copy(
-        red = preset.brand.red * 0.86f,
-        green = preset.brand.green * 0.86f,
-        blue = preset.brand.blue * 0.86f,
-    ),
-    // 深色底的软底：品牌色 16% 叠在 surface 上
-    brandSoft = Color(
-        red = preset.brand.red * 0.16f + surface.red * 0.84f,
-        green = preset.brand.green * 0.16f + surface.green * 0.84f,
-        blue = preset.brand.blue * 0.16f + surface.blue * 0.84f,
-    ),
-    favorite = preset.brand,
-    rating = preset.secondary,
-)
+/**
+ * 把主题色套到一套令牌上：按压态压暗、软底按比例混入面板色。
+ * 深色与浅色都用同一套预设色，浅色下按底上的文字改由对比度自动选深墨或白色。
+ */
+fun CatClawColors.withAccent(preset: AccentPreset): CatClawColors {
+    val pressedFactor = if (isDark) 0.86f else 0.80f
+    val softMix = if (isDark) 0.16f else 0.14f
+    val darkInk = Color(0xFF1A0B03)
+    val brandLum = preset.brand.luminance()
+    val inkLum = darkInk.luminance()
+    val contrastWithInk = (brandLum + 0.05f) / (inkLum + 0.05f)
+    val contrastWithWhite = 1.05f / (brandLum + 0.05f)
+    return copy(
+        brand = preset.brand,
+        brandSecondary = preset.secondary,
+        brandPressed = preset.brand.copy(
+            red = preset.brand.red * pressedFactor,
+            green = preset.brand.green * pressedFactor,
+            blue = preset.brand.blue * pressedFactor,
+        ),
+        brandSoft = Color(
+            red = preset.brand.red * softMix + surface.red * (1f - softMix),
+            green = preset.brand.green * softMix + surface.green * (1f - softMix),
+            blue = preset.brand.blue * softMix + surface.blue * (1f - softMix),
+        ),
+        onBrand = if (contrastWithInk >= contrastWithWhite) darkInk else Color.White,
+        favorite = preset.brand,
+        rating = preset.secondary,
+    )
+}
 
 val LocalCatClawColors = staticCompositionLocalOf { DarkCatClawColors }
 

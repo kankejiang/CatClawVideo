@@ -131,10 +131,9 @@ public static class AppPrefs
     internal static PrefsData Clamp(PrefsData d)
     {
         d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "theater" : d.Theme.Trim().ToLowerInvariant();
-        if (d.Theme is not ("theater" or "black" or "warm"))
+        if (d.Theme is not ("theater" or "black" or "warm" or "light"))
         {
-            // 老版本可能写过 "dark"/"light" 这类别的键；不认识就回默认色板，
-            // 免得设置页三个主题按钮全不亮。
+            // 不认识就回默认色板，免得设置页四个主题按钮全不亮。
             d.Theme = "theater";
         }
         d.StartPage = string.IsNullOrWhiteSpace(d.StartPage) ? "home" : d.StartPage.Trim().ToLowerInvariant();
@@ -309,7 +308,7 @@ public static class AppPrefs
 public sealed class PrefsData
 {
     // ── 外观 / 启动 ───────────────────────────────────────────────
-    /// <summary>theater | black | warm（与 ThemeService 的色板键一致）</summary>
+    /// <summary>theater | black | warm | light（与 ThemeService 的色板键一致）</summary>
     public string Theme { get; set; } = "theater";
 
     /// <summary>启动默认页：home | search | live | library | settings（旧值 sources 读取时迁移为 settings）</summary>

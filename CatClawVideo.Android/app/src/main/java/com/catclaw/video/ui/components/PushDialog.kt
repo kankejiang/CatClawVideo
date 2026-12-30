@@ -155,7 +155,7 @@ fun PushDialog(
                         else -> Text(
                             text = "服务启动失败\n端口被占用",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF8A8A93),
+                            color = colors.danger,
                             textAlign = TextAlign.Center,
                         )
                     }

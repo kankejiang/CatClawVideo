@@ -421,6 +421,7 @@ fun PlayerScreen(
     }
 
     fun togglePlayPause() {
+        if (resolving || error != null) return
         val p = player ?: return
         if (p.isPlaying) p.pause() else p.play()
         showControls()
@@ -1699,8 +1700,10 @@ fun PlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(Space.xs),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val playbackReady = !resolving && error == null && playRequest != null
                     IconButton(
-                        onClick = { togglePlayPause() },
+                        onClick = { if (playbackReady) togglePlayPause() },
+                        enabled = playbackReady,
                         modifier = Modifier
                             .focusRequester(playFocus)
                             .focusRing(RoundedCornerShape(Radius.pill)),
@@ -1709,7 +1712,7 @@ fun PlayerScreen(
                             imageVector = if (playing) Icons.Default.Pause
                             else Icons.Default.PlayArrow,
                             contentDescription = if (playing) "暂停" else "播放",
-                            tint = Color.White,
+                            tint = if (playbackReady) Color.White else Color.White.copy(alpha = 0.35f),
                         )
                     }
                     if (episodeCount > 1) {
@@ -1811,14 +1814,12 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = Color.White)
-                    if (statusText.isNotEmpty()) {
-                        Spacer(Modifier.height(Space.md))
-                        Text(
-                            text = statusText,
-                            color = Color.White.copy(alpha = 0.8f),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                    Spacer(Modifier.height(Space.md))
+                    Text(
+                        text = statusText.ifBlank { "正在加载线路…" },
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
@@ -1921,6 +1922,10 @@ fun PlayerScreen(
                 if (newSource != sourceIndex || newEpisode != episodeIndex) {
                     saveProgress()
                     pendingSeekMs = 0L
+                    // 切线路/切集立刻进入等待态，避免旧画面停留一拍才出现转圈
+                    resolving = true
+                    statusText = ""
+                    error = null
                     val lineChanged = newSource != sourceIndex
                     sourceIndex = newSource
                     episodeIndex = newEpisode
