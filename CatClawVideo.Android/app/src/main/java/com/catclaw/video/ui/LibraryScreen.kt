@@ -30,7 +30,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,7 +92,7 @@ fun LibraryScreen(
     bottomBar: (@Composable () -> Unit)?,
     landscape: Boolean,
     onOpenItem: (VodItem) -> Unit,
-    onOpenLocalFiles: () -> Unit,
+    onOpenSources: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onGoHome: () -> Unit,
@@ -170,7 +170,7 @@ fun LibraryScreen(
                         historyCount = history.size,
                         updateTotal = updateTotal,
                         updatedFilmCount = updatedFilmCount,
-                        onOpenLocalFiles = onOpenLocalFiles,
+                        onOpenSources = onOpenSources,
                         onOpenSettings = onOpenSettings,
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
@@ -215,7 +215,7 @@ fun LibraryScreen(
                         historyCount = history.size,
                         updateTotal = updateTotal,
                         updatedFilmCount = updatedFilmCount,
-                        onOpenLocalFiles = onOpenLocalFiles,
+                        onOpenSources = onOpenSources,
                         onOpenSettings = onOpenSettings,
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
@@ -267,7 +267,7 @@ private fun LibraryHeader(
     historyCount: Int,
     updateTotal: Int,
     updatedFilmCount: Int,
-    onOpenLocalFiles: () -> Unit,
+    onOpenSources: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearHistory: () -> Unit,
     onAbout: () -> Unit,
@@ -339,7 +339,7 @@ private fun LibraryHeader(
             modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
         ) {
-            QuickAction(Icons.Default.Storage, "本地文件", onOpenLocalFiles, Modifier.weight(1f))
+            QuickAction(Icons.Default.Subscriptions, "订阅源", onOpenSources, Modifier.weight(1f))
             QuickAction(Icons.Default.Settings, "设置", onOpenSettings, Modifier.weight(1f))
             QuickAction(Icons.Default.DeleteOutline, "清空记录", onClearHistory, Modifier.weight(1f))
             QuickAction(Icons.Default.Info, "关于", onAbout, Modifier.weight(1f))
@@ -533,7 +533,12 @@ private fun QuickAction(
             Icon(icon, contentDescription = null, tint = colors.brand, modifier = Modifier.size(16.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+        )
     }
 }
 

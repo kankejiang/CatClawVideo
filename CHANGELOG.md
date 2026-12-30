@@ -1,5 +1,21 @@
 # 更新日志
 
+## 0.6.7 — 2026-12-31
+
+> **Android 热修**：恢复「我的」页误删的源配置入口，快捷操作回到「源配置 / 设置 / 清空记录 / 关于」。
+
+### Android
+- 修复 0.6.6 本地资料库改版把「源配置」快捷入口换成「本地文件」的问题；本地文件入口仍在「设置」中。
+- `versionCode 24` / `versionName 0.6.7`。
+
+### Windows
+- 本版本没有 Windows 改动，继续使用 0.6.6 安装包。
+
+### 验证
+- Android `:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；`:app:testArm64DebugUnitTest` **161 / 161**。
+- `aapt2`：`versionCode 24` / `versionName 0.6.7`，arm32 `armeabi-v7a`、arm64 `arm64-v8a`；
+  `apksigner` 证书与 0.6.6 一致（`f7d616a6…e634`）。
+
 ## 0.6.6 — 2026-12-30
 
 > **浅色模式、追更提醒、本地 Python 源**：Windows / Android 双端新增浅色色板；
