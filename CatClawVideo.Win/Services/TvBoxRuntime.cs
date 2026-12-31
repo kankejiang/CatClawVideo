@@ -2785,6 +2785,12 @@ public sealed class TvBoxRuntime : IDisposable
                 WindowStyle = ProcessWindowStyle.Hidden,
                 CreateNoWindow = true,
             };
+            // Tinydroid 0.11.5 起默认开启匿名统计；后台无界面运行显式关闭。
+            // 旧运行时不一定认识这个参数，只在确认已是当前版本时传。
+            if (TinydroidRuntimeService.IsCurrentVersion)
+            {
+                psi.ArgumentList.Add("--no-stats");
+            }
             proc = Process.Start(psi) ?? throw new InvalidOperationException("Tinydroid 进程启动失败");
             _artHostExternal = false;
             _tinydroidOwned = true;

@@ -117,7 +117,7 @@ Write-Host ""
 Write-Host "[2.5/3] 打包 JavaBridge…" -ForegroundColor Yellow
 $javaSrc = Join-Path $root "JavaBridge"
 # 运行方案统一为 Tinydroid：主安装包带 JavaBridge（普通源 JVM 桥）、Tinydroid 桥 APK
-# （tinydroid\catclaw-bridge.apk）以及 Tinydroid 运行时 zip（tinydroid\tinydroid-v0.11.4.zip，约 47 MB），
+# （tinydroid\catclaw-bridge.apk）以及 Tinydroid 运行时 zip（tinydroid\tinydroid-v0.11.5.zip，约 50 MB），
 # 首次启动由应用自动解压到用户数据目录，无需联网下载。
 $javaRequired = @(
     "jre\bin\java.exe",
@@ -155,9 +155,9 @@ Invoke-Native { & robocopy (Join-Path $javaSrc "vendor") (Join-Path $javaDst "ve
 if ($LASTEXITCODE -ge 8) { Write-Host "拷贝 JavaBridge\vendor 失败" -ForegroundColor Red; Pause-And-Exit 1 }
 
 # Tinydroid 运行时（约 47 MB zip）：随主安装包内置，首次启动自动解压到用户数据目录，无需联网下载。
-$tinyVer = "v0.11.4"
+$tinyVer = "v0.11.5"
 $tinyZipName = "tinydroid-$tinyVer.zip"
-$tinyZipSha = "2165f657ab6d0a31c1715be8cfbaf0be1a89d60b59895954f97e263cf1cdadd5"
+$tinyZipSha = "0910ddda1ae66799388774db561e46dbca3a2990ea157acf505d5259c171b941"
 $tinyCache = Join-Path $root "native\$tinyZipName"
 if (-not (Test-Path $tinyCache) -or
     ((Get-FileHash -LiteralPath $tinyCache -Algorithm SHA256).Hash.ToLower() -ne $tinyZipSha)) {

@@ -930,7 +930,7 @@ public static class SelfTest
             var zip = Path.Combine(root, "tinydroid.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
             {
-                AddZipEntry(archive, "tinydroid-windows/tinydroid-v0.11.4.exe", "exe");
+                AddZipEntry(archive, "tinydroid-windows/tinydroid-v0.11.5.exe", "exe");
                 AddZipEntry(archive, "tinydroid-windows/image/system/build.prop", "prop");
                 AddZipEntry(archive, "tinydroid-windows/README.txt", "readme");
             }
@@ -943,7 +943,7 @@ public static class SelfTest
             Check("Tinydroid 运行时: tinydroid-windows/ 外层前缀被剥离且能定位 exe",
                 File.Exists(Path.Combine(TinydroidRuntimeService.InstallDir, "image", "system", "build.prop")) &&
                 TinydroidRuntimeService.ResolveExe() is { } exe &&
-                string.Equals(Path.GetFileName(exe), "tinydroid-v0.11.4.exe", StringComparison.OrdinalIgnoreCase));
+                string.Equals(Path.GetFileName(exe), "tinydroid-v0.11.5.exe", StringComparison.OrdinalIgnoreCase));
 
             var bad = Path.Combine(root, "bad.zip");
             using (var archive = ZipFile.Open(bad, ZipArchiveMode.Create))

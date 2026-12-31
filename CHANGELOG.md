@@ -2,19 +2,26 @@
 
 ## 0.6.7 — 2026-12-31
 
-> **Android 热修**：恢复「我的」页误删的源配置入口，快捷操作回到「源配置 / 设置 / 清空记录 / 关于」。
+> **Android 热修 + Windows 运行时升级**：恢复「我的」页误删的源配置入口；
+> Windows 端内置 Tinydroid 0.11.5，并支持从 0.11.4 覆盖升级且保留 Tinydroid 内应用数据。
 
 ### Android
 - 修复 0.6.6 本地资料库改版把「源配置」快捷入口换成「本地文件」的问题；本地文件入口仍在「设置」中。
 - `versionCode 24` / `versionName 0.6.7`。
 
 ### Windows
-- 本版本没有 Windows 改动，继续使用 0.6.6 安装包。
+- **Tinydroid 0.11.5**：安装包内置新运行时，首次安装自动解压；已装 0.11.4 的用户启动时覆盖升级，
+  保留 Tinydroid 里已有的应用、账号和设置。
+- 启动 Tinydroid 时传 `--no-stats`，关闭 0.11.5 默认开启的匿名每日统计。
+- Windows 安装包版本号补到 `0.6.7`（此前 0.6.7 只发布了 Android）。
 
 ### 验证
 - Android `:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；`:app:testArm64DebugUnitTest` **161 / 161**。
 - `aapt2`：`versionCode 24` / `versionName 0.6.7`，arm32 `armeabi-v7a`、arm64 `arm64-v8a`；
   `apksigner` 证书与 0.6.6 一致（`f7d616a6…e634`）。
+- Windows：`build-win-release.ps1 -NoPause` 通过（Inno 编译 157.7 秒），安装包 223.98 MB；
+  `CatClawVideo.exe` / `CatClawVideo.dll` 文件版本 `0.6.7.0`，内置 `tinydroid-v0.11.5.zip`
+  （SHA-256 与官方 `0910ddda…b941` 一致）。
 
 ## 0.6.6 — 2026-12-30
 
