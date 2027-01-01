@@ -1,5 +1,38 @@
 # 更新日志
 
+## 0.6.8 — 2027-01-01
+
+> **磁力播放与全功能补齐**：复刻 TVBox 迅雷磁力播放（迅雷 SDK 优先 + MonoTorrent 兜底）；
+> 双端补齐离线下载、WebDAV 备份、DLNA 投屏、直播回看、缓存管理、TMDb 与远程推送；
+> 同步重构首页/片库并优化页面切换动效。
+
+### 磁力与播放
+- **迅雷磁力播放**：Tinydroid 桥内置 `ThunderBridge` 与迅雷 SDK；Windows、Android 两侧在 `playerContent` 阶段拦截
+  磁力链接与 `thunder://`，迅雷优先解析，失败回落 MonoTorrent / 内置下载引擎。
+- **直播回看**：新增回看时段与录制流支持（Windows `LiveCatchup`）。
+- **DLNA 投屏**：新增投屏设备发现与播放控制（Windows `DlnaCastService`）。
+
+### 双端新功能
+- **离线下载**：任务队列、进度与本地文件管理（Android `OfflineDownloadManager`，Windows `OfflineDownloadService`）。
+- **WebDAV 备份**：支持把观看记录、收藏与配置备份/恢复到 WebDAV（Android `WebDavBackup`，Windows `WebDavBackupService`）。
+- **缓存管理**：缓存统计与一键清理（Windows `CacheManager` + TTL-LRU 缓存）。
+- **TMDb 元数据**：补齐影片详情与演职员信息（Android `TmdbApi`，Windows `TmdbService`）。
+- **远程推送**：Windows 端内建推送服务与事件总线，支持远程下发播放/订阅指令。
+- **内置 Python 运行时**：Windows 随包携带 Python 3.12 嵌入式运行时，本地 Python 源不再依赖系统环境。
+
+### 界面与稳定性
+- 首页「继续观看」卡片与横屏片库改版；页面切换、分类加载动效与懒加载、边加载边填充。
+- Android 横屏详情页左右等宽、演职员区可滚动；站点弹层适配矮屏电视盒子。
+- 修复 JVM 加载 dex2jar 产物的 `VerifyError`、海报下载慢 host 卡死首页、以及多项订阅与播放稳定性问题。
+- Android `versionCode 25` / `versionName 0.6.8`；Windows 安装包版本 `0.6.8`。
+
+### 验证
+- Android：`:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；`:app:testArm64DebugUnitTest` **161 / 161**。
+- `aapt2`：`versionCode 25` / `versionName 0.6.8`，arm64 `arm64-v8a`、arm32 `armeabi-v7a`；
+  `apksigner` 证书 `CN=CatClawVideo KT`，与 0.6.7 一致，可直接覆盖安装。
+- Windows：`build-win-release.ps1 -NoPause` 通过（Rust + self-contained dotnet publish + Inno Setup 213.7 秒），
+  安装包 233.74 MB；`CatClawVideo.exe` / `CatClawVideo.dll` 文件版本 `0.6.8.0`，内置 `tinydroid-v0.11.5.zip` 与 Python 3.12 运行时。
+
 ## 0.6.7 — 2026-12-31
 
 > **Android 热修 + Windows 运行时升级**：恢复「我的」页误删的源配置入口；
