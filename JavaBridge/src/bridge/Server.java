@@ -78,6 +78,50 @@ public class Server {
     }
 
     /**
+     * TVBox 迅雷磁力引擎（复刻 Android 侧 {@code ThunderBridge}）：
+     * init / list / play / stop。只在真 Android（Tinydroid）可用，
+     * 通过反射调用 APK 里的 com.catclaw.video.ThunderBridge（不依赖桌面 JVM 编译）。
+     */
+    private static String thunder(String method, JSONObject req) {
+        try {
+            if (!Art.onRealAndroid()) {
+                return "ERR:迅雷引擎需要 Tinydroid / 真 Android 环境";
+            }
+            Class<?> cls = Class.forName("com.catclaw.video.ThunderBridge");
+            if ("stop".equals(method)) {
+                cls.getMethod("stop").invoke(null);
+                return "OK";
+            }
+            if ("progress".equals(method)) {
+                return String.valueOf(cls.getMethod("taskProgress").invoke(null));
+            }
+            if ("list".equals(method)) {
+                Object r = cls.getMethod("listFiles", String.class, String.class)
+                        .invoke(null, req.optString("magnet"), req.optString("preferName"));
+                return String.valueOf(r);
+            }
+            if ("play".equals(method)) {
+                Object r = cls.getMethod("playFile", int.class).invoke(null, req.optInt("index"));
+                return String.valueOf(r);
+            }
+            if ("init".equals(method)) {
+                String cacheRoot = req.optString("cacheRoot", "");
+                if (cacheRoot == null || cacheRoot.isEmpty()) {
+                    cacheRoot = Art.dir("thunder-cache").getAbsolutePath();
+                }
+                Object r = cls.getMethod("init", Class.forName("android.content.Context"), String.class)
+                        .invoke(null, Art.getAndroidContext(), cacheRoot);
+                return String.valueOf(r);
+            }
+            return "ERR:unknown thunder method " + method;
+        } catch (Throwable t) {
+            Throwable c = t;
+            while (c.getCause() != null) c = c.getCause();
+            return "ERR:" + c.getClass().getSimpleName() + ": " + c.getMessage();
+        }
+    }
+
+    /**
      * ART 侧挑「含 dex 的那个 jar」：优先原始壳 jar（它自己会解出真 dex），其次任一入口带 dex。
      *
      * <p>判据是 zip 里有没有 {@code classes.dex}（或整个文件本身就是 dex）—— 纯 {@code .class}
@@ -402,20 +446,25 @@ public class Server {
                 });
                 continue;
             }
-            if ("call".equals(fop) || "load".equals(fop)) {
-                // call/load 重活异步执行（见 SITE_LOCKS 注释）：慢源不再堵快源，
-                // 搜索/切站的多源并发真正并行。轻 op（ping/probe/prefs…）保持同步直答。
+            if ("call".equals(fop) || "load".equals(fop) || "thunder".equals(fop)) {
+                // call/load/thunder 重活异步执行（见 SITE_LOCKS 注释）：慢源/磁力解析不再堵桥主循环，
+                // 搜索/切站的多源并发真正并行，ping/stackdump 探活也能照常回包。
                 final JSONObject freq = req;
                 CALL_POOL.submit(() -> {
                     OpWatchdog.begin(fid, fop);   // 任务实际开始时间（主循环 entry 记的是入队时间）
                     String o;
                     try {
-                        Object result = "call".equals(fop)
-                                ? call(freq.optString("site"), freq.optString("method"), freq.optJSONArray("args"))
-                                : loadFull(freq.optString("site"), freq.optString("className"), freq.optString("ext"),
-                                        freq.optJSONArray("jars"), freq.optString("shellJar", null),
-                                        freq.optString("rawJar", null), freq.optString("realJar", null),
-                                        freq.optInt("guardPort", 0), freq.optBoolean("force", false));
+                        Object result;
+                        if ("call".equals(fop)) {
+                            result = call(freq.optString("site"), freq.optString("method"), freq.optJSONArray("args"));
+                        } else if ("load".equals(fop)) {
+                            result = loadFull(freq.optString("site"), freq.optString("className"), freq.optString("ext"),
+                                    freq.optJSONArray("jars"), freq.optString("shellJar", null),
+                                    freq.optString("rawJar", null), freq.optString("realJar", null),
+                                    freq.optInt("guardPort", 0), freq.optBoolean("force", false));
+                        } else {
+                            result = thunder(req.optString("method"), freq);
+                        }
                         o = new JSONObject().put("id", fid).put("ok", true)
                                 .put("result", result == null ? JSONObject.NULL : result).toString();
                     } catch (Throwable t) {
@@ -437,6 +486,7 @@ public class Server {
                             req.optString("shellJar", null), req.optString("rawJar", null), req.optString("realJar", null),
                             req.optInt("guardPort", 0), req.optBoolean("force", false));
                     case "call" -> call(req.optString("site"), req.optString("method"), req.optJSONArray("args"));
+                    case "thunder" -> thunder(req.optString("method"), req);
                     case "writefile" -> {
                         // 宿主回灌持久化文件（网盘 Cookie 的 sharedb）：guest /data 是 tmpfs，
                         // VM 冷启即清，握手后把上次会话保存的文件写回来。路径白名单防任意写。

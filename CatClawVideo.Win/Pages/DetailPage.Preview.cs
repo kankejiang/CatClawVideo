@@ -588,6 +588,17 @@ public sealed partial class DetailPage
         }
     }
 
+    /// <summary>自动连播/悬浮窗切集后，把右侧选集高亮、集数文案和底部按钮同步到当前集。</summary>
+    private void SyncEpisodeSelectionUi()
+    {
+        if (!_pageAlive)
+        {
+            return;
+        }
+        BuildEpisodes();
+        DetailPlayText.Text = _film.Episodes > 0 ? $"悬浮窗播放 · 第 {_episode} 集" : "悬浮窗播放";
+    }
+
     private async Task<double> ResolvePreviewStartAsync(int lineIdx, int epIdx)
     {
         if (!AppPrefs.Current.ResumePlayback)
@@ -864,6 +875,7 @@ public sealed partial class DetailPage
             {
                 return;
             }
+            SyncEpisodeSelectionUi();
             await StartPreviewAsync();
         }
         finally
@@ -1144,6 +1156,7 @@ public sealed partial class DetailPage
                 PreviewDurTime.Text = "00:00";
                 PreviewPlayIcon.Glyph = "\uE769";
                 UpdatePreviewMetaText();
+                SyncEpisodeSelectionUi();
                 StartPreviewTimer();
             }
             _ = SavePreviewHistoryAsync(force: true);

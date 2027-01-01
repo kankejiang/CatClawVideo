@@ -49,11 +49,17 @@ public static class LiveService
         var prefs = AppPrefs.Current;
         var address = !string.IsNullOrWhiteSpace(overrideUrl) ? overrideUrl! : prefs.LiveApiUrl;
         var fromSubscription = false;
+        SubscriptionLive sub = default;
 
         if (string.IsNullOrWhiteSpace(address))
         {
-            address = ReadSubscriptionLiveUrl();
+            sub = ReadSubscriptionLive();
+            address = sub.Url;
             fromSubscription = !string.IsNullOrWhiteSpace(address);
+            if (string.IsNullOrWhiteSpace(address) && sub.IsSpider)
+            {
+                return await LoadSpiderLiveAsync(sub, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         if (string.IsNullOrWhiteSpace(address))
@@ -94,7 +100,12 @@ public static class LiveService
             Groups = groups,
             Source = fromSubscription ? $"{address}（来自订阅 lives）" : address,
             EpgUrl = ReadTvgUrl(text),
+            Catchup = sub.Catchup,
         };
+        if (result.EpgUrl.Length == 0 && !string.IsNullOrWhiteSpace(sub.Epg))
+        {
+            result.EpgUrl = sub.Epg;
+        }
         // M3U 头里自带 x-tvg-url（如 112114 的 xml.gz）而用户又没手动填过节目单地址：直接拿来用。
         if (result.EpgUrl.Length > 0 && string.IsNullOrWhiteSpace(prefs.LiveEpgUrl))
         {
@@ -109,15 +120,21 @@ public static class LiveService
         return result;
     }
 
-    /// <summary>从当前订阅 JSON 的 <c>lives</c> 段取第一条文本源（跳过 spider 型）。</summary>
-    private static string ReadSubscriptionLiveUrl()
+    private readonly record struct SubscriptionLive(
+        string Url, string Name, string Api, bool IsSpider, string Epg, LiveCatchup.Config? Catchup)
+    {
+        public bool HasAny => !string.IsNullOrWhiteSpace(Url) || IsSpider;
+    }
+
+    /// <summary>从当前订阅 JSON 的 lives 段取第一条文本源；全是 spider/.py/.js 时返回第一条 spider 源供 liveContent 解析。</summary>
+    private static SubscriptionLive ReadSubscriptionLive()
     {
         try
         {
             var path = TvBoxConfigService.CurrentImportPath;
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
-                return "";
+                return default;
             }
             var text = File.ReadAllText(path).TrimStart('\uFEFF');
             using var doc = JsonDocument.Parse(text, new JsonDocumentOptions
@@ -128,8 +145,9 @@ public static class LiveService
             if (!doc.RootElement.TryGetProperty("lives", out var lives) ||
                 lives.ValueKind != JsonValueKind.Array)
             {
-                return "";
+                return default;
             }
+            SubscriptionLive spiderFallback = default;
             foreach (var item in lives.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
@@ -137,26 +155,219 @@ public static class LiveService
                     continue;
                 }
                 var url = ReadString(item, "url");
-                if (string.IsNullOrWhiteSpace(url))
-                {
-                    url = ReadString(item, "api");
-                }
-                var type = item.TryGetProperty("type", out var t) && JsonNum.TryGetInt32(t, out var n) ? n : 0;
-                var isSpider = type == 3 ||
-                               url.EndsWith(".py", StringComparison.OrdinalIgnoreCase) ||
-                               url.EndsWith(".js", StringComparison.OrdinalIgnoreCase);
-                if (isSpider || string.IsNullOrWhiteSpace(url))
+                var api = ReadString(item, "api");
+                var name = ReadString(item, "name");
+                var epg = ReadString(item, "epg");
+                var probe = string.IsNullOrWhiteSpace(url) ? api : url;
+                if (string.IsNullOrWhiteSpace(probe))
                 {
                     continue;
                 }
-                return url;
+                var type = item.TryGetProperty("type", out var t) && JsonNum.TryGetInt32(t, out var n) ? n : 0;
+                var isSpider = type == 3 ||
+                               probe.EndsWith(".py", StringComparison.OrdinalIgnoreCase) ||
+                               probe.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+                               api.EndsWith(".py", StringComparison.OrdinalIgnoreCase) ||
+                               api.EndsWith(".js", StringComparison.OrdinalIgnoreCase);
+                var catchup = ParseCatchup(item);
+                if (isSpider)
+                {
+                    if (!spiderFallback.HasAny)
+                    {
+                        spiderFallback = new SubscriptionLive(url, name, api, true, epg, catchup);
+                    }
+                    continue;
+                }
+                return new SubscriptionLive(url, name, api, false, epg, catchup);
             }
+            return spiderFallback;
         }
         catch
         {
             // 订阅不可读时按「没配置直播源」处理
         }
-        return "";
+        return default;
+    }
+
+    private static LiveCatchup.Config? ParseCatchup(JsonElement item)
+    {
+        if (!item.TryGetProperty("catchup", out var node))
+        {
+            return null;
+        }
+        var cfg = new LiveCatchup.Config();
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            cfg.Type = ReadString(node, "type");
+            cfg.Source = ReadString(node, "source");
+            cfg.Replace = ReadString(node, "replace");
+            cfg.Regex = ReadString(node, "regex");
+        }
+        else if (node.ValueKind == JsonValueKind.String)
+        {
+            cfg.Type = node.GetString() ?? "";
+            cfg.Source = ReadString(item, "catchup-source");
+            cfg.Replace = ReadString(item, "catchup-replace");
+        }
+        return cfg.HasSource ? cfg : null;
+    }
+
+    private static async Task<LiveLoadResult> LoadSpiderLiveAsync(
+        SubscriptionLive entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var config = await TvBoxConfigService.LoadAsync().ConfigureAwait(false);
+            var probe = !string.IsNullOrWhiteSpace(entry.Api) ? entry.Api : entry.Url;
+            var site = config.Sites.FirstOrDefault(s =>
+                           string.Equals(s.Api, probe, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(s.Key, entry.Api, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(s.Jar, entry.Api, StringComparison.OrdinalIgnoreCase))
+                       ?? config.Sites.FirstOrDefault(s =>
+                           !string.IsNullOrWhiteSpace(entry.Name) &&
+                           (string.Equals(s.Name, entry.Name, StringComparison.OrdinalIgnoreCase) ||
+                            s.Name.Contains(entry.Name, StringComparison.OrdinalIgnoreCase) ||
+                            entry.Name.Contains(s.Name, StringComparison.OrdinalIgnoreCase)));
+            if (site is null)
+            {
+                return LiveLoadResult.Fail(
+                    $"「{entry.Name}」是 spider/脚本直播源（{probe}），但当前订阅里找不到对应站点；请先添加对应源");
+            }
+            var runtime = TvBoxRuntime.Instance;
+            await runtime.LoadSiteAsync(site).ConfigureAwait(false);
+            var raw = await runtime.CallAsync(site.Key, "liveContent", entry.Url).ConfigureAwait(false);
+            var groups = ParseLiveContent(raw);
+            if (groups.Count == 0)
+            {
+                return LiveLoadResult.Fail($"「{entry.Name}」的 liveContent 没有返回频道列表");
+            }
+            var result = new LiveLoadResult
+            {
+                Groups = groups,
+                Source = $"{(string.IsNullOrWhiteSpace(entry.Name) ? site.Name : entry.Name)}（spider live）",
+                Catchup = entry.Catchup,
+            };
+            if (!string.IsNullOrWhiteSpace(entry.Epg))
+            {
+                result.EpgUrl = entry.Epg;
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return LiveLoadResult.Fail($"「{entry.Name}」直播源加载失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>解析 liveContent 返回值：TXT / M3U / TVBox 直播 JSON 数组。</summary>
+    public static List<LiveGroup> ParseLiveContent(string raw)
+    {
+        var text = (raw ?? "").Trim().TrimStart('\uFEFF');
+        if (text.Length == 0)
+        {
+            return new List<LiveGroup>();
+        }
+        if (text.StartsWith('[') || text.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(text, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip,
+                });
+                var groups = ParseLiveJson(doc.RootElement);
+                if (groups.Count > 0)
+                {
+                    return groups;
+                }
+            }
+            catch
+            {
+                // 不是 JSON，继续按文本解析
+            }
+        }
+        return text.TrimStart().StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase)
+            ? ParseM3u(text)
+            : ParseTxt(text);
+    }
+
+    private static List<LiveGroup> ParseLiveJson(JsonElement root)
+    {
+        var groups = new List<LiveGroup>();
+        var elements = new List<(string Group, JsonElement Channels)>();
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var g in root.EnumerateArray())
+            {
+                if (g.ValueKind == JsonValueKind.Object &&
+                    g.TryGetProperty("channels", out var ch) && ch.ValueKind == JsonValueKind.Array)
+                {
+                    var name = ReadString(g, "group");
+                    if (string.IsNullOrWhiteSpace(name)) name = ReadString(g, "name");
+                    elements.Add((string.IsNullOrWhiteSpace(name) ? "未分组" : name, ch));
+                }
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Object &&
+                 root.TryGetProperty("channels", out var ch) && ch.ValueKind == JsonValueKind.Array)
+        {
+            var name = ReadString(root, "group");
+            elements.Add((string.IsNullOrWhiteSpace(name) ? "未分组" : name, ch));
+        }
+        foreach (var (groupName, channels) in elements)
+        {
+            var group = groups.FirstOrDefault(g => g.Name == groupName);
+            if (group is null)
+            {
+                group = new LiveGroup { Name = groupName };
+                groups.Add(group);
+            }
+            foreach (var ch in channels.EnumerateArray())
+            {
+                if (ch.ValueKind != JsonValueKind.Object) continue;
+                var name = ReadString(ch, "name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var urls = new List<string>();
+                if (ch.TryGetProperty("urls", out var u))
+                {
+                    if (u.ValueKind == JsonValueKind.Array)
+                    {
+                        urls.AddRange(u.EnumerateArray().Select(x => x.GetString() ?? "").Where(LooksLikeStreamUrl));
+                    }
+                    else if (u.ValueKind == JsonValueKind.String)
+                    {
+                        var single = u.GetString() ?? "";
+                        if (LooksLikeStreamUrl(single)) urls.Add(single);
+                    }
+                }
+                if (urls.Count == 0)
+                {
+                    var single = ReadString(ch, "url");
+                    if (LooksLikeStreamUrl(single)) urls.Add(single);
+                }
+                if (urls.Count == 0) continue;
+                var existing = group.Channels.FirstOrDefault(c => c.Name == name);
+                if (existing is not null)
+                {
+                    foreach (var url in urls)
+                    {
+                        if (!existing.Urls.Contains(url)) existing.Urls.Add(url);
+                    }
+                    continue;
+                }
+                group.Channels.Add(new LiveChannel
+                {
+                    Name = name,
+                    Group = groupName,
+                    Urls = urls,
+                    UserAgent = ReadString(ch, "ua"),
+                    Referer = ReadString(ch, "referer"),
+                });
+            }
+        }
+        groups.RemoveAll(g => g.Channels.Count == 0);
+        return groups;
     }
 
     private static string ReadString(JsonElement obj, string name)
@@ -324,6 +535,9 @@ public static class LiveService
         string? pendingTvgId = null;
         string? pendingUa = null;
         string? pendingReferer = null;
+        string? pendingCatchup = null;
+        string? pendingCatchupSource = null;
+        string? pendingCatchupReplace = null;
 
         LiveGroup GetGroup(string name)
         {
@@ -358,6 +572,9 @@ public static class LiveService
                 }
                 pendingUa = null;
                 pendingReferer = null;
+                pendingCatchup = Attr(line, "catchup");
+                pendingCatchupSource = Attr(line, "catchup-source");
+                pendingCatchupReplace = Attr(line, "catchup-replace");
                 continue;
             }
             if (line.StartsWith("#EXTGRP", StringComparison.OrdinalIgnoreCase))
@@ -403,6 +620,9 @@ public static class LiveService
                 EpgId = pendingTvgId ?? "",
                 UserAgent = pendingUa ?? "",
                 Referer = pendingReferer ?? "",
+                CatchupType = pendingCatchup ?? "",
+                CatchupSource = pendingCatchupSource ?? "",
+                CatchupReplace = pendingCatchupReplace ?? "",
                 Urls = { line },
             };
             var same = group.Channels.FirstOrDefault(c => c.Name == channel.Name);
@@ -411,6 +631,12 @@ public static class LiveService
                 if (!same.Urls.Contains(line))
                 {
                     same.Urls.Add(line);
+                }
+                if (string.IsNullOrWhiteSpace(same.CatchupSource) && channel.CatchupSource.Length > 0)
+                {
+                    same.CatchupType = channel.CatchupType;
+                    same.CatchupSource = channel.CatchupSource;
+                    same.CatchupReplace = channel.CatchupReplace;
                 }
             }
             else
@@ -421,6 +647,9 @@ public static class LiveService
             pendingGroup = null;
             pendingLogo = null;
             pendingTvgId = null;
+            pendingCatchup = null;
+            pendingCatchupSource = null;
+            pendingCatchupReplace = null;
         }
         groups.RemoveAll(g => g.Channels.Count == 0);
         return groups;
@@ -553,9 +782,9 @@ public static class LiveService
             return programs;
         }
 
-        // 只保留今天 ±1 天的节目，避免几十万条全带着
-        var from = DateTimeOffset.Now.Date.AddDays(-1);
-        var to = DateTimeOffset.Now.Date.AddDays(2);
+        // 保留今天前后 7 天，供多日节目单 / 回看使用（XMLTV 通常只给 3–7 天）
+        var from = DateTimeOffset.Now.Date.AddDays(-7);
+        var to = DateTimeOffset.Now.Date.AddDays(8);
         programs = programs.Where(p => p.End >= from && p.Start <= to).ToList();
         lock (EpgGate)
         {

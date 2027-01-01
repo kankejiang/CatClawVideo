@@ -23,6 +23,10 @@ public sealed partial class HomePage : Page
     private Film? _heroFilm;
     private string _catalogSiteKey = "";
     private int _homeLoadGeneration;
+    /// <summary>分类/筛选/翻页请求代次：切分类或换源后旧响应直接丢弃，避免旧页追加到新分类。</summary>
+    private int _catalogGeneration;
+    /// <summary>当前网格的卡片视图模型（按索引对应 PosterRepeater），用于海报懒加载完成后局部刷新。</summary>
+    private List<PosterVm> _posterVms = new();
 
     // ── 多维筛选 / 分页状态（TVBox filters + page/pagecount）─────────────
     private List<FilterGroupDto> _filters = new();
@@ -82,6 +86,8 @@ public sealed partial class HomePage : Page
         _waitTimer.Tick += WaitTimer_Tick;
         Loaded += HomePage_Loaded;
         PageScroll.ViewChanged += PageScroll_ViewChanged;
+        // 海报懒加载：卡片真正被 ItemsRepeater 实体化（进入可视区）时才去下载。
+        PosterRepeater.ElementPrepared += PosterRepeater_ElementPrepared;
     }
 
     // ── 继续观看「水车五牌弧形轮」──────────────────────────────────────────
@@ -150,6 +156,19 @@ public sealed partial class HomePage : Page
         _ = LoadRealAsync();
     }
 
+    /// <summary>手机推送订阅替换 CatalogStore 后，由 MainWindow 调用来刷新首页。</summary>
+    public void RefreshFromExternalCatalog()
+    {
+        _homeLoadGeneration++;
+        _waiting = false;
+        _realLoading = false;
+        _homeLoadFailed = false;
+        _homeNoSource = false;
+        HomeRetryButton.Visibility = Visibility.Collapsed;
+        ExitWaitingState();
+        ShowCatalogFromStore();
+    }
+
     /// <summary>
     /// 把 CatalogStore 里现有的片库同步到首页（首次加载成功后的返回，或别的页面换源后返回）。
     /// 片源变化时清掉上一份片库的筛选/分页状态，避免把旧站点的筛选条件带到新站点。
@@ -165,6 +184,9 @@ public sealed partial class HomePage : Page
         if (siteChanged)
         {
             _catalogSiteKey = CatalogStore.SiteKey;
+            _catalogGeneration++;
+            _categoryLoading = false;
+            _loadingMore = false;
             _activeFilters.Clear();
             _filters = new List<FilterGroupDto>();
             _page = 1;
@@ -241,7 +263,8 @@ public sealed partial class HomePage : Page
             SourcePillName.Text = $"{TvBoxConfigService.ActiveSourceLabel} · 连接中";
             // 订阅源/Guard 的 homeContent 偶发长时间不返回（尤其下载盘类源）；不能让首页无限卡在加载态。
             // WHPX 冷启动约 20–30 秒；无 WHPX 时自动回退 TCG 软件模拟，冷启动实测约 1 分钟，这里给 180 秒。
-            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage, onDetail: OnHomeDetail)
+            var result = await RealCatalogService.LoadHomeAsync(onStage: OnHomeStage, onDetail: OnHomeDetail,
+                    lazyPosters: true)
                 .WaitAsync(TimeSpan.FromSeconds(180));
             if (generation != _homeLoadGeneration)
             {
@@ -382,6 +405,10 @@ public sealed partial class HomePage : Page
         SideMiniTrack.Visibility = Visibility.Visible;
         SideWaitHint.Visibility = Visibility.Visible;
         SideWaitHint.Text = "Tinydroid 启动中";
+        StopSkeletonPulse();
+        HomeLoadingRing.IsActive = false;
+        HomeLoadingBanner.Visibility = Visibility.Collapsed;
+        HomeSkeleton.Opacity = 1;
         HomeSkeleton.Visibility = Visibility.Visible;
         HomeEmpty.Visibility = Visibility.Collapsed;
         HomeLoadMore.Visibility = Visibility.Collapsed;
@@ -758,7 +785,162 @@ public sealed partial class HomePage : Page
             SetHero(result.Films[0]);
         }
         ShowFilms();
+        if (!append)
+        {
+            EndCatalogLoading();
+            PlayGridEntranceAnimation();
+        }
         UpdateLoadMoreHint();
+    }
+
+    // ── 分类 / 站点的加载动画 + 海报懒加载 ─────────────────────────────
+
+    /// <summary>切站 / 切分类时的片库加载态：旧网格收起，显示转圈文案 + 呼吸骨架。</summary>
+    private void BeginCatalogLoading(string text)
+    {
+        if (_waiting)
+        {
+            return;
+        }
+        HomeLoadingText.Text = text;
+        HomeLoadingRing.IsActive = true;
+        HomeLoadingBanner.Visibility = Visibility.Visible;
+        PosterRepeater.Visibility = Visibility.Collapsed;
+        HomeEmpty.Visibility = Visibility.Collapsed;
+        HomeLoadMore.Visibility = Visibility.Collapsed;
+        HomeSkeleton.Visibility = Visibility.Visible;
+        StartSkeletonPulse();
+    }
+
+    private void EndCatalogLoading()
+    {
+        StopSkeletonPulse();
+        HomeLoadingRing.IsActive = false;
+        HomeLoadingBanner.Visibility = Visibility.Collapsed;
+        if (_waiting)
+        {
+            return;
+        }
+        HomeSkeleton.Visibility = Visibility.Collapsed;
+        HomeSkeleton.Opacity = 1;
+        PosterRepeater.Visibility = Visibility.Visible;
+    }
+
+    private void StartSkeletonPulse()
+    {
+        try
+        {
+            SkeletonPulseStoryboard.Begin();
+        }
+        catch
+        {
+            // 动画失败不影响加载流程
+        }
+    }
+
+    private void StopSkeletonPulse()
+    {
+        try
+        {
+            SkeletonPulseStoryboard.Stop();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    /// <summary>新片库就位后的入场：整面网格淡入 + 轻微上移（只动 Opacity / Y，走合成动画）。</summary>
+    private void PlayGridEntranceAnimation()
+    {
+        try
+        {
+            PosterRepeater.Opacity = 0;
+            PosterRepeaterTransform.Y = 16;
+            var storyboard = new Storyboard();
+            var fade = new DoubleAnimation
+            {
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(fade, PosterRepeater);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            var slide = new DoubleAnimation
+            {
+                To = 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(260)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(slide, PosterRepeaterTransform);
+            Storyboard.SetTargetProperty(slide, "Y");
+            storyboard.Children.Add(fade);
+            storyboard.Children.Add(slide);
+            storyboard.Begin();
+        }
+        catch
+        {
+            PosterRepeater.Opacity = 1;
+            PosterRepeaterTransform.Y = 0;
+        }
+    }
+
+    /// <summary>ItemsRepeater 实体化卡片（进入 / 接近可视区）→ 按需触发该片的海报下载。</summary>
+    private void PosterRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        PosterVm? vm = null;
+        if (args.Element is FrameworkElement element && element.DataContext is PosterVm bound)
+        {
+            vm = bound;
+        }
+        if (vm is null && args.Index >= 0 && args.Index < _posterVms.Count)
+        {
+            vm = _posterVms[args.Index];
+        }
+        if (vm is not null)
+        {
+            _ = LoadPosterAsync(vm);
+        }
+    }
+
+    /// <summary>为单张卡片懒加载海报；落盘后只通知这一张卡片刷新封面，不重建整面网格。</summary>
+    private async Task LoadPosterAsync(PosterVm vm)
+    {
+        var film = vm.Film;
+        if (string.IsNullOrWhiteSpace(film.RemotePosterUrl))
+        {
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(film.PosterPath) && File.Exists(film.PosterPath))
+        {
+            return;
+        }
+        try
+        {
+            await RealCatalogService.EnsurePosterAsync(film);
+        }
+        catch
+        {
+            return;
+        }
+        // 同一张图可能由另一张卡片触发下载并共用落盘文件：这里补挂一次本地缓存。
+        if (string.IsNullOrWhiteSpace(film.PosterPath))
+        {
+            RealCatalogService.AttachCachedPoster(film);
+        }
+        if (string.IsNullOrWhiteSpace(film.PosterPath))
+        {
+            return;
+        }
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            vm.RefreshCover();
+            if (ReferenceEquals(_heroFilm, film))
+            {
+                HeroImage.Source = film.BackdropSource ?? film.PosterSource;
+                HeroPoster.Source = film.PosterSource;
+            }
+        });
     }
 
     /// <summary>首页离线/超时态的「重新加载」按钮：重新向订阅源请求片库，不再只能干等“等待片库”。</summary>
@@ -1327,6 +1509,7 @@ public sealed partial class HomePage : Page
         var films = CatalogStore.Films
             .Select((f, i) => new PosterVm(f, i + 1))
             .ToList();
+        _posterVms = films;
         PosterRepeater.ItemsSource = films;
         HomeCount.Text = $"{films.Count} 部";
         // 等待片库时用骨架卡占位，别把「这个分类暂时没有片子」的空态提前亮出来。
@@ -1587,31 +1770,51 @@ public sealed partial class HomePage : Page
             return;
         }
 
+        var gen = ++_catalogGeneration;
+        _loadingMore = false;
         _categoryLoading = true;
         var previousCategory = _activeCategoryId;
         _activeCategoryId = string.IsNullOrWhiteSpace(categoryId) ? _activeCategoryId : categoryId;
+        var categoryName = _activeCategoryId is "" or "all"
+            ? "全部"
+            : CatalogStore.Categories.FirstOrDefault(c =>
+                string.Equals(c.Id, _activeCategoryId, StringComparison.OrdinalIgnoreCase))?.Name ?? "当前分类";
         BuildCategoryChips(CatalogStore.Categories, _activeCategoryId);
-        HomeIntro.Text = "正在从订阅源加载分类…";
+        HomeIntro.Text = $"正在从订阅源加载「{categoryName}」…";
+        BeginCatalogLoading($"正在加载「{categoryName}」…");
         try
         {
             var filters = _activeFilters.Count > 0
                 ? new Dictionary<string, string>(_activeFilters)
                 : null;
             var result = _activeCategoryId is "" or "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1)
-                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1);
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1, lazyPosters: true)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1, lazyPosters: true);
+            if (gen != _catalogGeneration)
+            {
+                return;
+            }
             ApplyResult(result, append: false);
             PageScroll.ChangeView(null, 0, null, true);
         }
         catch (Exception ex)
         {
+            if (gen != _catalogGeneration)
+            {
+                return;
+            }
             _activeCategoryId = previousCategory;
             BuildCategoryChips(CatalogStore.Categories, previousCategory);
             HomeIntro.Text = $"加载分类失败：{ShortMessage(ex.Message)}";
+            EndCatalogLoading();
+            ShowFilms();
         }
         finally
         {
-            _categoryLoading = false;
+            if (gen == _catalogGeneration)
+            {
+                _categoryLoading = false;
+            }
         }
     }
 
@@ -1738,6 +1941,7 @@ public sealed partial class HomePage : Page
         }
 
         _loadingMore = true;
+        var gen = _catalogGeneration;
         ShowLoadMore(true, "正在加载下一页…");
         try
         {
@@ -1746,8 +1950,12 @@ public sealed partial class HomePage : Page
                 : null;
             var next = _page + 1;
             var result = _activeCategoryId is "" or "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: next)
-                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, next);
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: next, lazyPosters: true)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, next, lazyPosters: true);
+            if (gen != _catalogGeneration)
+            {
+                return;
+            }
             // 服务端可能夹回同一个 page（没有下一页了）：用条数为 0 或页码没前进判定到底。
             if (result.Films.Count == 0 || result.Page <= _page)
             {
@@ -1762,13 +1970,19 @@ public sealed partial class HomePage : Page
         }
         catch (Exception ex)
         {
-            HomeIntro.Text = "加载下一页失败：" + ShortMessage(ex.Message);
+            if (gen == _catalogGeneration)
+            {
+                HomeIntro.Text = "加载下一页失败：" + ShortMessage(ex.Message);
+            }
         }
         finally
         {
-            _loadingMore = false;
-            ShowLoadMore(false, "");
-            UpdateLoadMoreHint();
+            if (gen == _catalogGeneration)
+            {
+                _loadingMore = false;
+                ShowLoadMore(false, "");
+                UpdateLoadMoreHint();
+            }
         }
     }
 
@@ -1967,6 +2181,9 @@ public sealed partial class HomePage : Page
     private async Task SwitchSiteFromHomeAsync(SiteChoice choice, TextBlock status)
     {
         _siteSwitching = true;
+        var gen = ++_catalogGeneration;
+        _categoryLoading = false;
+        _loadingMore = false;
         // 切站是用户的新任务：先把旧站点仍挂着的 load/call 作废，
         // 不再让它们排在新任务前面等 28~35 秒。
         TvBoxRuntime.Instance.CancelActiveJvmWork("切换站点");
@@ -1982,14 +2199,25 @@ public sealed partial class HomePage : Page
             _page = 1;
             _pageCount = 0;
             _pageExhausted = false;
-            var result = await RealCatalogService.LoadHomeAsync(choice.Key);
+            HomeIntro.Text = $"正在切换到「{choice.DisplayName}」，加载片库中…";
+            BeginCatalogLoading($"正在切换到「{choice.DisplayName}」…");
+            var result = await RealCatalogService.LoadHomeAsync(choice.Key, lazyPosters: true);
+            if (gen != _catalogGeneration)
+            {
+                return;
+            }
             ApplyResult(result, append: false);
             App.MainWindow?.SetStatus("LIVE · LIBRARY");
             SiteOverlay.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex)
         {
-            status.Text = $"切换失败：{ShortMessage(ex.Message)}";
+            if (gen == _catalogGeneration)
+            {
+                status.Text = $"切换失败：{ShortMessage(ex.Message)}";
+                EndCatalogLoading();
+                ShowFilms();
+            }
         }
         finally
         {
@@ -2071,13 +2299,20 @@ public sealed partial class HomePage : Page
         }
         try
         {
+            var gen = ++_catalogGeneration;
+            _categoryLoading = false;
+            _loadingMore = false;
             HomeIntro.Text = "登录状态已更新，正在刷新设置卡片…";
             var filters = _activeFilters.Count > 0
                 ? new Dictionary<string, string>(_activeFilters)
                 : null;
             var result = _activeCategoryId is "" or "all"
-                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1)
-                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1);
+                ? await RealCatalogService.LoadHomeAsync(siteKey, filters: filters, page: 1, lazyPosters: true)
+                : await RealCatalogService.LoadCategoryAsync(siteKey, _activeCategoryId, filters, 1, lazyPosters: true);
+            if (gen != _catalogGeneration)
+            {
+                return;
+            }
             ApplyResult(result, append: false);
         }
         catch (Exception ex)

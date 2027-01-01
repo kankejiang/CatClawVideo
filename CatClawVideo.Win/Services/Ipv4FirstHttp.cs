@@ -18,6 +18,8 @@ internal static class Ipv4FirstHttp
             AutomaticDecompression = decompression ? DecompressionMethods.All : DecompressionMethods.None,
             // 与手机 OkHttp 一致：优先 HTTP/2（实测同一源站 HTTP/1.1 更容易被卡在慢速传输上）
             EnableMultipleHttp2Connections = true,
+            // 共享 HttpClient 的连接定期换新，避免 DNS 变更后长期复用旧 IP。
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectCallback = async (context, cancellationToken) =>
             {
                 IPAddress[] addresses;
@@ -69,8 +71,7 @@ internal static class Ipv4FirstHttp
             var dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CatClawVideo", "tvbox");
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(dir, "load-errors.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} HTTP-CONN host={host} addr={address} ipv={(usedIpv4 ? 4 : 6)}{Environment.NewLine}");
         }

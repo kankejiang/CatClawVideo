@@ -5,6 +5,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
@@ -16,6 +17,21 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, (Button Button, FontIcon Icon, TextBlock Text)> _railItems;
     private string _lastRailPage = "home";
     private bool _openingPlayFromPlayer;
+
+    /// <summary>左侧灯箱栏的页面顺序：同级 Tab 切换时据此判断左滑还是右滑。</summary>
+    private static readonly string[] RailOrder = { "home", "play", "live", "search", "library", "settings" };
+
+    private static SlideNavigationTransitionInfo RailSlide(string fromPage, string toPage)
+    {
+        var from = Array.IndexOf(RailOrder, fromPage);
+        var to = Array.IndexOf(RailOrder, toPage);
+        return new SlideNavigationTransitionInfo
+        {
+            Effect = to >= from
+                ? SlideNavigationTransitionEffect.FromRight
+                : SlideNavigationTransitionEffect.FromLeft,
+        };
+    }
 
     public Frame RootFrame => ContentFrame;
 
@@ -269,11 +285,15 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
-            // 先压入设置页作为返回目标，再进入片源管理子页。
-            ContentFrame.Navigate(typeof(SettingsPage));
-            ContentFrame.Navigate(typeof(SourceConfigPage));
+            // 先压入设置页作为返回目标（静默，不播过渡），再进入片源管理子页（从右侧滑入，返回时向右滑出）。
+            ContentFrame.Navigate(typeof(SettingsPage), null, new SuppressNavigationTransitionInfo());
+            ContentFrame.Navigate(typeof(SourceConfigPage), null, new SlideNavigationTransitionInfo
+            {
+                Effect = SlideNavigationTransitionEffect.FromRight,
+            });
             return;
         }
+        var fromPage = _lastRailPage;
         var pageType = page switch
         {
             "search" => typeof(SearchPage),
@@ -295,7 +315,8 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        ContentFrame.Navigate(pageType);
+        // 同级 Tab 按灯箱栏顺序左右划走：点右边 Tab 从右滑入，点左边 Tab 从左滑入。
+        ContentFrame.Navigate(pageType, null, RailSlide(fromPage, _lastRailPage));
         ContentFrame.BackStack.Clear();
     }
 
@@ -317,6 +338,31 @@ public sealed partial class MainWindow : Window
             return;
         }
         ContentFrame.Navigate(typeof(PlayerPage));
+    }
+
+    /// <summary>手机遥控推送关键词：切到检索页并立即搜索。</summary>
+    public void OpenSearch(string query)
+    {
+        query = (query ?? "").Trim();
+        if (query.Length == 0)
+        {
+            return;
+        }
+        NavigateRoot("search");
+        if (ContentFrame.Content is SearchPage page)
+        {
+            page.ApplyExternalQuery(query);
+        }
+    }
+
+    /// <summary>外部（手机推送订阅）替换了 CatalogStore 后刷新首页。</summary>
+    public void ShowHomeAfterExternalReplace()
+    {
+        NavigateRoot("home");
+        if (ContentFrame.Content is HomePage page)
+        {
+            page.RefreshFromExternalCatalog();
+        }
     }
 
     /// <summary>

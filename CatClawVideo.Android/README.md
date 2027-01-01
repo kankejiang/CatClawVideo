@@ -498,15 +498,7 @@ LocalCatBundleTest > 8 tests, 8 passed（本地猫源 zip 解压 / MD5 校验 / 
 第 2 点同样影响 `MacCmsXml`（也用了 XmlPullParser），已一并改为 DOM。
 
 
-按约定，第一版只做点播主链路。以下留待后续：
-
-- 直播（`Live` 模块：EPG、时移回看）
-- WebDAV 网络媒体库
-- 下载 / BT（迅雷 .so 已在包里，引擎封装未接）
-- 投屏（DLNA）/ 串流（`CatClawVideo.Stream`）/ 遥控
-- JS 脚本爬虫（drpy2 / Jint 等价物）
-- 磁力播放
-- 弹幕**搜索 UI**（现在是按订阅模板自动拉，不能手动换源/搜索）
+当前版本已经补齐：直播（EPG、时移回看、spider 直播源）、WebDAV 配置云备份、离线下载队列（直链断点续传 / HLS 分片）、磁力 / BT（迅雷 `ThunderBridge`）、DLNA 投屏、局域网推送与遥控、JS 猫源运行时、TMDB 可选资料补全、弹幕搜索 UI 与画中画。`CatClawVideo.Stream` 桌面串流与网页动态嗅探仍作为后续增强项保留。
 
 ## 已知问题
 

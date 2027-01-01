@@ -2,10 +2,19 @@ package com.catclaw.video.ui
 
 import android.content.res.Configuration
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +43,7 @@ import com.catclaw.video.ui.components.CatClawSideRail
 import com.catclaw.video.ui.components.CatClawSnackbarState
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.MainTab
+import com.catclaw.video.ui.theme.CatClaw
 
 /**
  * 路由表。
@@ -141,6 +151,11 @@ fun CatClawNavHost() {
             navController = rootNav,
             startDestination = Routes.MAIN,
             modifier = Modifier.fillMaxSize(),
+            // 进详情 / 播放 / 设置等：新页从右滑入、旧页向左划走；返回时反向。
+            enterTransition = { NavMotion.pushEnter() },
+            exitTransition = { NavMotion.pushExit() },
+            popEnterTransition = { NavMotion.popEnter() },
+            popExitTransition = { NavMotion.popExit() },
         ) {
             composable(Routes.MAIN) {
                 MainShell(container = container, rootNav = rootNav)
@@ -400,57 +415,77 @@ private fun MainShell(
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            NavHost(
-                navController = tabNav,
-                startDestination = startRoute,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                composable(Routes.HOME) {
-                    HomeScreen(
-                        container = container,
-                        bottomBar = bottomBar,
-                        landscape = landscape,
-                        onOpenItem = openDetail,
-                        onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
-                        onOpenSearch = { switchTab(MainTab.Search) },
-                        onOpenHistory = { switchTab(MainTab.Library) },
-                    )
-                }
-                composable(Routes.LIVE) {
-                    LiveScreen(
-                        container = container,
-                        bottomBar = bottomBar,
-                        landscape = landscape,
-                        onPlayLive = { channel, list, index ->
-                            container.pendingLive = PendingLive(
-                                title = channel.name,
-                                url = channel.url,
-                                channels = list,
-                                index = index,
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    NavHost(
+                        navController = tabNav,
+                        startDestination = startRoute,
+                        modifier = Modifier.fillMaxSize(),
+                        // 标签按底栏顺序左右横滑；底栏在 NavHost 之外固定不动。
+                        enterTransition = { NavMotion.tabEnter(this) },
+                        exitTransition = { NavMotion.tabExit(this) },
+                        popEnterTransition = { NavMotion.tabEnter(this) },
+                        popExitTransition = { NavMotion.tabExit(this) },
+                    ) {
+                        composable(Routes.HOME) {
+                            HomeScreen(
+                                container = container,
+                                bottomBar = null,
+                                landscape = landscape,
+                                onOpenItem = openDetail,
+                                onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
+                                onOpenSearch = { switchTab(MainTab.Search) },
+                                onOpenHistory = { switchTab(MainTab.Library) },
                             )
-                            rootNav.navigate(Routes.LIVE_PLAYER)
-                        },
-                    )
+                        }
+                        composable(Routes.LIVE) {
+                            LiveScreen(
+                                container = container,
+                                bottomBar = null,
+                                landscape = landscape,
+                                onPlayLive = { channel, list, index ->
+                                    container.pendingLive = PendingLive(
+                                        title = channel.name,
+                                        url = channel.url,
+                                        channels = list,
+                                        index = index,
+                                    )
+                                    rootNav.navigate(Routes.LIVE_PLAYER)
+                                },
+                            )
+                        }
+                        composable(Routes.SEARCH) {
+                            SearchScreen(
+                                container = container,
+                                bottomBar = null,
+                                landscape = landscape,
+                                onOpenItem = openDetail,
+                            )
+                        }
+                        composable(Routes.LIBRARY) {
+                            LibraryScreen(
+                                container = container,
+                                bottomBar = null,
+                                landscape = landscape,
+                                onOpenItem = openDetail,
+                                onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
+                                onOpenSettings = { rootNav.navigate(Routes.SETTINGS) },
+                                onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
+                                onGoHome = { switchTab(MainTab.Home) },
+                            )
+                        }
+                    }
                 }
-                composable(Routes.SEARCH) {
-                    SearchScreen(
-                        container = container,
-                        bottomBar = bottomBar,
-                        landscape = landscape,
-                        onOpenItem = openDetail,
-                    )
-                }
-                composable(Routes.LIBRARY) {
-                    LibraryScreen(
-                        container = container,
-                        bottomBar = bottomBar,
-                        landscape = landscape,
-                        onOpenItem = openDetail,
-                        onOpenSources = { rootNav.navigate(Routes.SOURCE_CONFIG) },
-                        onOpenSettings = { rootNav.navigate(Routes.SETTINGS) },
-                        onOpenAbout = { rootNav.navigate(Routes.ABOUT) },
-                        onGoHome = { switchTab(MainTab.Home) },
-                    )
+                if (bottomBar != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CatClaw.colors.background)
+                            .navigationBarsPadding()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)),
+                    ) {
+                        bottomBar()
+                    }
                 }
             }
         }

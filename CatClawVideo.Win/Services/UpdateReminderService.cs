@@ -31,6 +31,12 @@ public static class UpdateReminderService
         WriteIndented = true,
         PropertyNameCaseInsensitive = true,
     };
+    /// <summary>同一部片两次追更检查的最小间隔：避免每次启动都把收藏/历史全站重扫一遍。</summary>
+    private static readonly TimeSpan ScanThrottle = TimeSpan.FromHours(12);
+    /// <summary>单次启动最多检查的条目数（收藏优先、历史按最近顺序）。</summary>
+    private const int MaxScanEntries = 60;
+    /// <summary>单次追更扫描总时间预算：到点就收工，剩余条目留给下次启动。</summary>
+    private static readonly TimeSpan ScanBudget = TimeSpan.FromSeconds(45);
     private static readonly Regex[] EpisodePatterns =
     {
         new(@"全\s*(\d+)\s*[集期话]", RegexOptions.Compiled),
@@ -202,8 +208,28 @@ public static class UpdateReminderService
         if (sites.Count == 0) return;
 
         var failedSites = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Dictionary<string, long> checkedAt;
+        lock (Gate)
+        {
+            EnsureLoadedLocked();
+            checkedAt = _items.ToDictionary(x => KeyOf(x.SourceId, x.ItemId), x => x.CheckedAt, StringComparer.OrdinalIgnoreCase);
+        }
+        var deadline = Environment.TickCount64 + (long)ScanBudget.TotalMilliseconds;
+        var attempted = 0;
         foreach (var entry in entries.Values)
         {
+            if (attempted >= MaxScanEntries || Environment.TickCount64 >= deadline)
+            {
+                break;
+            }
+            var entryKey = KeyOf(entry.SourceId, entry.ItemId);
+            if (checkedAt.TryGetValue(entryKey, out var lastChecked) &&
+                lastChecked > 0 &&
+                nowMs - lastChecked < (long)ScanThrottle.TotalMilliseconds)
+            {
+                continue;
+            }
             var candidates = new List<(TvBoxSiteConfig Site, string ItemId)>();
             if (sites.TryGetValue(entry.SourceId, out var sourceSite))
             {
@@ -225,14 +251,21 @@ public static class UpdateReminderService
                 // 别名记录损坏时忽略，只用原站点查
             }
 
+            attempted++;
             RealCatalogService.DetailSummary? summary = null;
             foreach (var (site, itemId) in candidates)
             {
+                if (Environment.TickCount64 >= deadline)
+                {
+                    break;
+                }
                 if (failedSites.TryGetValue(site.Key, out var failCount) && failCount >= 2) continue;
+                var remainingMs = Math.Max(2000, deadline - Environment.TickCount64);
                 try
                 {
                     summary = await RealCatalogService.FetchDetailSummaryAsync(
-                        site, itemId, entry.Title, entry.Remarks, TimeSpan.FromSeconds(12)).ConfigureAwait(false);
+                        site, itemId, entry.Title, entry.Remarks,
+                        TimeSpan.FromMilliseconds(Math.Min(12000, remainingMs))).ConfigureAwait(false);
                 }
                 catch
                 {

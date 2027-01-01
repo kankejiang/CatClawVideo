@@ -432,6 +432,7 @@ public sealed partial class PlayerPage : Page
             _coreReady = true;
             _real = true;
             _playing = true;
+            RemoteMediaState.SetMedia(_request.Film.Title, _request.EpisodeName, url, _request.IsLive);
             _ready = true;
             _lineLoading = false;
             UpdatePlaybackButtonsAvailability();
@@ -901,6 +902,7 @@ public sealed partial class PlayerPage : Page
             }
 
             _playing = !state.Paused;
+            RemoteMediaState.Update(_position, _duration, _playing);
             _suppressSeek = true;
             SeekSlider.Maximum = Math.Max(1, _duration);
             SeekSlider.Value = Math.Clamp(_position, 0, Math.Max(1, _duration));
@@ -2179,6 +2181,68 @@ public sealed partial class PlayerPage : Page
     }
 
     // ── 片头片尾跳过（对齐 Android skip.start / skip.end + 跳过弹窗）────
+
+    private async void Cast_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _info?.Url;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            App.MainWindow?.ShowStatus("当前没有可投屏的播放地址");
+            return;
+        }
+        var flyout = new MenuFlyout();
+        var searching = new MenuFlyoutItem { Text = "正在搜索同一 Wi-Fi 下的电视 / 盒子…", IsEnabled = false };
+        flyout.Items.Add(searching);
+        flyout.ShowAt(CastButton);
+
+        List<DlnaDevice> devices;
+        try
+        {
+            devices = await Task.Run(() => DlnaCastService.DiscoverAsync(TimeSpan.FromSeconds(2.5)));
+        }
+        catch (Exception ex)
+        {
+            searching.Text = "搜索失败：" + ex.Message;
+            return;
+        }
+        flyout.Items.Clear();
+        if (devices.Count == 0)
+        {
+            flyout.Items.Add(new MenuFlyoutItem
+            {
+                Text = "未发现 DLNA 设备（请确认电视与电脑在同一局域网）",
+                IsEnabled = false,
+            });
+            return;
+        }
+        foreach (var device in devices)
+        {
+            var item = new MenuFlyoutItem { Text = device.Name };
+            var picked = device;
+            item.Click += async (_, _) => await CastToDeviceAsync(picked);
+            flyout.Items.Add(item);
+        }
+    }
+
+    private async Task CastToDeviceAsync(DlnaDevice device)
+    {
+        var url = _info?.Url;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return;
+        }
+        try
+        {
+            var title = _info?.Title is { Length: > 0 } t ? t : _request.Film.Title;
+            await DlnaCastService.CastAsync(device, url, title);
+            PlayerEp.Text = $"DLNA · {device.Name}";
+            App.MainWindow?.ShowStatus($"已投屏到 {device.Name}");
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("投屏失败：" + ex.Message);
+        }
+    }
 
     private void Skip_Click(object sender, RoutedEventArgs e)
     {
@@ -4250,6 +4314,7 @@ public sealed partial class PlayerPage : Page
         }
         else
         {
+            RemoteMediaState.Clear(_info?.Url ?? "");
             StopMpv();
         }
     }

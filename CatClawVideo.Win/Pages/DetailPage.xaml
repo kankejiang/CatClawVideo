@@ -158,6 +158,15 @@
                                            Foreground="{StaticResource PaperBrush}" />
                             </StackPanel>
                         </Button>
+                        <Button x:Name="DownloadButton" Style="{StaticResource GhostButtonStyle}" Height="42" Padding="11,0"
+                                Click="Download_Click" AutomationProperties.Name="离线下载当前集"
+                                ToolTipService.ToolTip="离线下载当前线路的当前集">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE896;" FontSize="14"
+                                          Foreground="{StaticResource PaperBrush}" />
+                                <TextBlock Text="下载" FontSize="12" Foreground="{StaticResource PaperBrush}" />
+                            </StackPanel>
+                        </Button>
                         <Button Style="{StaticResource GhostButtonStyle}" Height="42" Padding="11,0" Click="Source_Click">
                             <StackPanel Orientation="Horizontal" Spacing="7">
                                 <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE71B;" FontSize="14"

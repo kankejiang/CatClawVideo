@@ -152,7 +152,7 @@ public sealed class PythonSpiderRuntime : IDisposable
         if (python is null)
         {
             throw new FileNotFoundException(
-                "没有找到 Python 3.11+。Python 源需要安装 Python，或设置 CATCLAW_PYTHON 指向 python.exe。");
+                "没有找到内置 Python 运行时（PythonBridge/python）或本机 Python 3.11+；可重新安装完整版，或设置 CATCLAW_PYTHON 指向 python.exe。");
         }
         var cacheDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -197,9 +197,7 @@ public sealed class PythonSpiderRuntime : IDisposable
                 var log = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "CatClawVideo", "python-bridge.log");
-                Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-                await File.AppendAllTextAsync(log, line + Environment.NewLine,
-                    Encoding.UTF8).ConfigureAwait(false);
+                RollingLog.Append(log, line + Environment.NewLine);
             }
         }
         catch
@@ -293,12 +291,20 @@ public sealed class PythonSpiderRuntime : IDisposable
         return path;
     }
 
+    /// <summary>随程序内置的 CPython 3.12 embeddable 路径（PythonBridge/python）。</summary>
+    public static string BundledPythonPath =>
+        Path.Combine(AppContext.BaseDirectory, "PythonBridge", "python", "python.exe");
+
+    public static bool IsBundledPythonAvailable => File.Exists(BundledPythonPath);
+
     private static string? FindPython()
     {
         var candidates = new List<string?>
         {
             Environment.GetEnvironmentVariable("CATCLAW_PYTHON"),
-            Path.Combine(AppContext.BaseDirectory, "PythonBridge", "python", "python.exe"),
+            BundledPythonPath,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CatClawVideo", "runtime", "python", "python.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs", "Python", "Python311", "python.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

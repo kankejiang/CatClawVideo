@@ -397,10 +397,21 @@ internal fun DetailContentScreen(
             val title = item.title
             val year = item.year
             scope.launch {
-                val credits = DoubanApi.credits(title, year) ?: return@launch
-                if (credits.actors.isNotEmpty()) cast = credits.actors
-                if (director.isNullOrBlank()) director = credits.director
-                if (writers.isNullOrBlank()) writers = credits.writers
+                val credits = DoubanApi.credits(title, year)
+                if (credits != null) {
+                    if (credits.actors.isNotEmpty()) cast = credits.actors
+                    if (director.isNullOrBlank()) director = credits.director
+                    if (writers.isNullOrBlank()) writers = credits.writers
+                }
+                if ((cast.none { it.avatarUrl != null } || director.isNullOrBlank()) &&
+                    com.catclaw.video.data.prefs.Prefs.tmdbApiKey(context).isNotEmpty()
+                ) {
+                    val tmdb = com.catclaw.video.data.douban.TmdbApi.credits(title, year)
+                    if (tmdb != null) {
+                        if (cast.none { it.avatarUrl != null } && tmdb.actors.isNotEmpty()) cast = tmdb.actors
+                        if (director.isNullOrBlank()) director = tmdb.director
+                    }
+                }
             }
         }
         message?.let { onDetailFailed?.invoke(item, it) }

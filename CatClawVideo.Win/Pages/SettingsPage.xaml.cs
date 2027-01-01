@@ -2,6 +2,10 @@ using System.Diagnostics;
 using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
+using QRCoder;
 
 namespace CatClawVideo.Win.Pages;
 
@@ -44,6 +48,7 @@ public sealed partial class SettingsPage : Page
         RefreshLiveText();
         RefreshSourceText();
         RefreshCacheSize();
+        RefreshRemoteUi();
 
         // 运行方案：订阅下载/解压进度，页面离开时在 Unloaded 里取消。
         TinydroidRuntimeService.Changed -= OnRuntimeChanged;
@@ -171,6 +176,10 @@ public sealed partial class SettingsPage : Page
         SearchAllToggle.IsOn = prefs.SearchAllByDefault;
         DanmakuToggle.IsOn = prefs.DanmakuEnabled;
         DanmakuApiBox.Text = prefs.DanmakuApi;
+        TmdbKeyBox.Text = prefs.TmdbApiKey;
+        WebDavUrlBox.Text = prefs.WebDavUrl;
+        WebDavUserBox.Text = prefs.WebDavUser;
+        WebDavPassBox.Password = prefs.WebDavPassword;
         DanmakuBlockBox.Text = prefs.DanmakuBlockWords;
         DanmakuOpacitySlider.Value = prefs.DanmakuOpacity;
         ApplyThemeVisual(prefs.Theme);
@@ -297,6 +306,113 @@ public sealed partial class SettingsPage : Page
     {
         AppPrefs.Current.DanmakuEnabled = DanmakuToggle.IsOn;
         Persist("弹幕开关");
+    }
+
+    private async void DataExport_Click(object sender, RoutedEventArgs e)
+    {
+        DataMigrationText.Text = "正在打包数据包…";
+        try
+        {
+            var path = await ConfigBackupService.ExportAsync();
+            DataMigrationText.Text = "已导出：" + path;
+            SavedLabel.Text = "数据包已导出 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch (Exception ex)
+        {
+            DataMigrationText.Text = "导出失败：" + ex.Message;
+        }
+    }
+
+    private async void DataImport_Click(object sender, RoutedEventArgs e)
+    {
+        DataMigrationText.Text = "正在选择数据包…";
+        try
+        {
+            var result = await ConfigBackupService.ImportAsync();
+            if (result is null)
+            {
+                DataMigrationText.Text = "";
+                return;
+            }
+            DataMigrationText.Text = result;
+            LoadValues();
+            SavedLabel.Text = "数据包已恢复 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch (Exception ex)
+        {
+            DataMigrationText.Text = "恢复失败：" + ex.Message;
+        }
+    }
+
+    private void WebDavField_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppPrefs.Current.WebDavUrl = WebDavUrlBox.Text.Trim();
+        AppPrefs.Current.WebDavUser = WebDavUserBox.Text.Trim();
+        AppPrefs.Current.WebDavPassword = WebDavPassBox.Password ?? "";
+        AppPrefs.Save();
+        SavedLabel.Text = $"已保存 · WebDAV 配置 · {DateTime.Now:HH:mm:ss}";
+    }
+
+    private void SaveWebDavFields()
+    {
+        AppPrefs.Current.WebDavUrl = WebDavUrlBox.Text.Trim();
+        AppPrefs.Current.WebDavUser = WebDavUserBox.Text.Trim();
+        AppPrefs.Current.WebDavPassword = WebDavPassBox.Password ?? "";
+        AppPrefs.Save();
+    }
+
+    private async void WebDavTest_Click(object sender, RoutedEventArgs e)
+    {
+        SaveWebDavFields();
+        WebDavStateText.Text = "正在测试 WebDAV 连接…";
+        try
+        {
+            WebDavStateText.Text = await WebDavBackupService.TestAsync();
+        }
+        catch (Exception ex)
+        {
+            WebDavStateText.Text = "连接失败：" + ex.Message;
+        }
+    }
+
+    private async void WebDavUpload_Click(object sender, RoutedEventArgs e)
+    {
+        SaveWebDavFields();
+        WebDavStateText.Text = "正在打包并上传备份…";
+        try
+        {
+            WebDavStateText.Text = await WebDavBackupService.UploadAsync();
+            SavedLabel.Text = "WebDAV 备份已上传 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch (Exception ex)
+        {
+            WebDavStateText.Text = "上传失败：" + ex.Message;
+        }
+    }
+
+    private async void WebDavRestore_Click(object sender, RoutedEventArgs e)
+    {
+        SaveWebDavFields();
+        WebDavStateText.Text = "正在从 WebDAV 下载并恢复…";
+        try
+        {
+            WebDavStateText.Text = await WebDavBackupService.DownloadAndRestoreAsync();
+            LoadValues();
+            SavedLabel.Text = "已从 WebDAV 恢复配置 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch (Exception ex)
+        {
+            WebDavStateText.Text = "恢复失败：" + ex.Message;
+        }
+    }
+
+    private void TmdbKey_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppPrefs.Current.TmdbApiKey = TmdbKeyBox.Text.Trim();
+        AppPrefs.Save();
+        SavedLabel.Text = $"已保存 · TMDB Key {(AppPrefs.Current.TmdbApiKey.Length > 0 ? "已启用" : "已清空")} · {DateTime.Now:HH:mm:ss}";
     }
 
     private void DanmakuApi_LostFocus(object sender, RoutedEventArgs e)
@@ -717,13 +833,84 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private void RefreshRemoteUi()
+    {
+        var address = RemotePushServer.Address;
+        if (string.IsNullOrEmpty(address))
+        {
+            RemoteAddressText.Text = "未能启动局域网服务（端口 19978–19999 被占用）";
+            RemoteOpenButton.IsEnabled = false;
+            RemoteCopyButton.IsEnabled = false;
+            RemoteQrImage.Visibility = Visibility.Collapsed;
+            return;
+        }
+        RemoteAddressText.Text = address;
+        RemoteOpenButton.IsEnabled = true;
+        RemoteCopyButton.IsEnabled = true;
+        try
+        {
+            using var generator = new QRCodeGenerator();
+            var data = generator.CreateQrCode(address, QRCodeGenerator.ECCLevel.Q);
+            var png = new PngByteQRCode(data).GetGraphic(8);
+            var path = Path.Combine(Path.GetTempPath(), $"catclaw-remote-qr-{Environment.ProcessId}.png");
+            File.WriteAllBytes(path, png);
+            RemoteQrImage.Source = new BitmapImage(new Uri(path, UriKind.Absolute));
+            RemoteQrImage.Visibility = Visibility.Visible;
+        }
+        catch
+        {
+            RemoteQrImage.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RemoteOpen_Click(object sender, RoutedEventArgs e)
+    {
+        var address = RemotePushServer.Address;
+        if (string.IsNullOrEmpty(address))
+        {
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            SavedLabel.Text = "打开失败：" + ex.Message;
+        }
+    }
+
+    private void RemoteCopy_Click(object sender, RoutedEventArgs e)
+    {
+        var address = RemotePushServer.Address;
+        if (string.IsNullOrEmpty(address))
+        {
+            return;
+        }
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(address);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            SavedLabel.Text = "已复制遥控地址 · " + DateTime.Now.ToString("HH:mm:ss");
+        }
+        catch
+        {
+        }
+    }
+
     private void About_Click(object sender, RoutedEventArgs e)
     {
-        Frame.Navigate(typeof(AboutPage));
+        Frame.Navigate(typeof(AboutPage), null, SlideInFromRight());
     }
 
     private void OpenSources_Click(object sender, RoutedEventArgs e)
     {
-        Frame.Navigate(typeof(SourceConfigPage));
+        Frame.Navigate(typeof(SourceConfigPage), null, SlideInFromRight());
     }
+
+    private static SlideNavigationTransitionInfo SlideInFromRight() => new()
+    {
+        Effect = SlideNavigationTransitionEffect.FromRight,
+    };
 }

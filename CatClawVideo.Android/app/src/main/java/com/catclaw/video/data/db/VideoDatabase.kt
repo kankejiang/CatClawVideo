@@ -183,7 +183,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
      * 按「影片」维度的 upsert：`source_key + item_id` 命中就覆盖进度，否则插入。
      * 与原版语义一致（同一部片只留最近一条进度）。
      *
-     * <p>TODO TVBox `HISTORY_MERGE`：开启后插入前先删掉其它站点上同名的记录；
+     * <p>TVBox `HISTORY_MERGE`：开启后插入前先删掉其它站点上同名的记录；
      * `keepMax` 为 TVBox `HISTORY_NUM` 对应的保留条数（30/50/100）。</p>
      */
     fun upsertHistory(

@@ -87,6 +87,14 @@ impl HistoryStore {
         self.items.iter().take(limit).cloned().collect()
     }
 
+    /// 精确取单条历史（播放续播用），避免每次拉全量列表。
+    pub fn get(&self, source_id: &str, item_id: &str) -> Option<HistoryEntry> {
+        self.items
+            .iter()
+            .find(|x| x.source_id == source_id && x.item_id == item_id)
+            .cloned()
+    }
+
     /// 删一条（「我的」页单条删除）。
     pub fn remove(&mut self, source_id: &str, item_id: &str) -> Result<bool, String> {
         let before = self.items.len();

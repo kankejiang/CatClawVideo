@@ -545,7 +545,7 @@
                                     <TextBlock Text="PROGRAM GUIDE" FontFamily="{StaticResource MonoFont}"
                                                FontSize="8.5" FontWeight="SemiBold" CharacterSpacing="140"
                                                Foreground="{StaticResource MediaAccentBrush}" />
-                                    <TextBlock Text="今日节目单" FontSize="14.5" FontWeight="Bold"
+                                    <TextBlock Text="节目单" FontSize="14.5" FontWeight="Bold"
                                                Foreground="{StaticResource MediaPaperBrush}" Margin="0,3,0,0" />
                                 </StackPanel>
                                 <Button x:Name="GuideAllButton" Grid.Column="1" Style="{StaticResource MediaTextButtonStyle}"
@@ -557,8 +557,27 @@
                                 </Button>
                             </Grid>
 
-                            <TextBlock x:Name="GuideDate" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
-                                       FontSize="9.5" Margin="0,4,0,6" />
+                            <Grid Grid.Row="1" Margin="0,4,0,6" ColumnSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Style="{StaticResource MediaTextButtonStyle}"
+                                        Height="22" Padding="6,0" Click="GuidePrevDay_Click"
+                                        AutomationProperties.Name="前一天节目单" ToolTipService.ToolTip="前一天">
+                                    <TextBlock Text="‹" FontSize="13" Foreground="{StaticResource MediaAccentBrush}" />
+                                </Button>
+                                <TextBlock x:Name="GuideDate" Grid.Column="1" Text=""
+                                           Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Button Grid.Column="2" Style="{StaticResource MediaTextButtonStyle}"
+                                        Height="22" Padding="6,0" Click="GuideNextDay_Click"
+                                        AutomationProperties.Name="后一天节目单" ToolTipService.ToolTip="后一天">
+                                    <TextBlock Text="›" FontSize="13" Foreground="{StaticResource MediaAccentBrush}" />
+                                </Button>
+                            </Grid>
 
                             <Grid Grid.Row="2">
                                 <ScrollViewer x:Name="GuideScroll" VerticalScrollBarVisibility="Auto"
@@ -662,7 +681,7 @@
                             <TextBlock Text="PROGRAM GUIDE" FontFamily="{StaticResource MonoFont}" FontSize="8.5"
                                        FontWeight="SemiBold" CharacterSpacing="140"
                                        Foreground="{StaticResource MediaAccentBrush}" />
-                            <TextBlock Text="今日节目单" FontFamily="{StaticResource SerifFont}" FontSize="24"
+                            <TextBlock Text="节目单" FontFamily="{StaticResource SerifFont}" FontSize="24"
                                        FontWeight="SemiBold" Foreground="{StaticResource MediaPaperBrush}"
                                        Margin="0,4,0,0" />
                         </StackPanel>
@@ -675,8 +694,27 @@
                         </Button>
                     </Grid>
 
-                    <TextBlock x:Name="AllGuideMeta" Grid.Row="1" Text="" Style="{StaticResource MonoFaintText}"
-                               FontSize="9.5" Margin="0,5,0,10" TextTrimming="CharacterEllipsis" />
+                    <Grid Grid.Row="1" Margin="0,5,0,10" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Style="{StaticResource MediaTextButtonStyle}"
+                                Height="24" Padding="8,0" Click="GuidePrevDay_Click"
+                                AutomationProperties.Name="前一天节目单">
+                            <TextBlock Text="‹ 前一天" FontSize="10.5" Foreground="{StaticResource MediaAccentBrush}" />
+                        </Button>
+                        <TextBlock x:Name="AllGuideMeta" Grid.Column="1" Text=""
+                                   Style="{StaticResource MonoFaintText}" FontSize="9.5"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="2" Style="{StaticResource MediaTextButtonStyle}"
+                                Height="24" Padding="8,0" Click="GuideNextDay_Click"
+                                AutomationProperties.Name="后一天节目单">
+                            <TextBlock Text="后一天 ›" FontSize="10.5" Foreground="{StaticResource MediaAccentBrush}" />
+                        </Button>
+                    </Grid>
 
                     <Grid Grid.Row="2">
                         <ScrollViewer x:Name="AllGuideScroll" VerticalScrollBarVisibility="Auto"

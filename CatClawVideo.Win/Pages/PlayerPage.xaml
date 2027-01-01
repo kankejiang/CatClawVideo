@@ -214,6 +214,14 @@
                                        Foreground="{StaticResource MediaMutedBrush}" />
                         </StackPanel>
                     </Button>
+                    <Button x:Name="CastButton" Style="{StaticResource PlayerChipButtonStyle}"
+                            Click="Cast_Click" AutomationProperties.Name="DLNA 投屏" ToolTipService.ToolTip="DLNA 投屏到电视">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE7F4;" FontSize="13"
+                                      Foreground="{StaticResource MediaPaperBrush}" />
+                            <TextBlock Text="投屏" FontSize="11" Foreground="{StaticResource MediaPaperBrush}" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">

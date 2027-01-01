@@ -164,6 +164,10 @@ public static class AppPrefs
         d.DanmakuBlockWords = NormalizeBlockWords(d.DanmakuBlockWords);
         d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
         d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
+        d.TmdbApiKey = (d.TmdbApiKey ?? "").Trim();
+        d.WebDavUrl = (d.WebDavUrl ?? "").Trim();
+        d.WebDavUser = (d.WebDavUser ?? "").Trim();
+        d.WebDavPassword ??= "";
         // 老版本只有单条 LiveApiUrl → 迁移成列表；列表与活动源保持同步
         d.LiveApiUrls = (d.LiveApiUrls ?? new List<string>())
             .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -353,6 +357,14 @@ public sealed class PrefsData
 
     /// <summary>自定义弹幕接口，空 = 用内置 danmaku 接口</summary>
     public string DanmakuApi { get; set; } = "";
+
+    /// <summary>可选 TMDB v3 API Key：填写后详情缺演职员/简介时回退 TMDB，留空继续只用豆瓣。</summary>
+    public string TmdbApiKey { get; set; } = "";
+
+    /// <summary>WebDAV 配置备份/恢复地址（如坚果云 / Nextcloud 的 WebDAV 根目录或完整文件地址）。</summary>
+    public string WebDavUrl { get; set; } = "";
+    public string WebDavUser { get; set; } = "";
+    public string WebDavPassword { get; set; } = "";
 
     /// <summary>弹幕屏蔽词：每行一条，命中的弹幕不显示；/正则/ 写法按正则匹配。</summary>
     public string DanmakuBlockWords { get; set; } = "";

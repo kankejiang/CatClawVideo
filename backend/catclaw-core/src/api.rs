@@ -169,6 +169,13 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
             Ok(json!(history.list(limit)))
         }
 
+        "history.get" => {
+            let source_id = s(args, "sourceId");
+            let item_id = s(args, "itemId");
+            let history = state.history.lock().map_err(|_| "历史库忙".to_string())?;
+            Ok(json!(history.get(&source_id, &item_id)))
+        }
+
         "history.remove" => {
             let source_id = s(args, "sourceId");
             let item_id = s(args, "itemId");
@@ -480,11 +487,7 @@ fn add_source(state: &AppState, args: &Value) -> Result<Value, String> {
                     site.name.clone()
                 };
                 if site.site_type == 3 {
-                    skipped.push(json!({ "name": name, "reason": "爬虫站点（type=3），当前版本未接入 spider 运行时" }));
-                    continue;
-                }
-                if site.site_type == 0 {
-                    skipped.push(json!({ "name": name, "reason": "XML 接口站点（type=0），当前版本暂未支持" }));
+                    skipped.push(json!({ "name": name, "reason": "爬虫站点（type=3），由宿主运行时处理" }));
                     continue;
                 }
                 if !site.api.starts_with("http") {

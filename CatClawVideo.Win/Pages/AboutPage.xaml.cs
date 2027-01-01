@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Pickers;
 
@@ -38,8 +39,9 @@ public sealed partial class AboutPage : Page
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
-        if (Frame.CanGoBack) Frame.GoBack();
-        else Frame.Navigate(typeof(SettingsPage));
+        var backSlide = new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft };
+        if (Frame.CanGoBack) Frame.GoBack(backSlide);
+        else Frame.Navigate(typeof(SettingsPage), null, backSlide);
     }
 
     private static async Task OpenUrlAsync(string url)

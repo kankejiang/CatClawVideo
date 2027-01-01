@@ -354,7 +354,7 @@ public static class TvBoxConfigService
             var inner = ex.InnerException is null
                 ? ""
                 : $" | inner={ex.InnerException.GetType().Name}: {ex.InnerException.Message}";
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(dir, "load-errors.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} IMPORT-FAIL url={url} {ex.GetType().Name}: {ex.Message}{inner}{Environment.NewLine}");
         }
@@ -1834,6 +1834,9 @@ public sealed class TvBoxRuntime : IDisposable
     private AdbForwarder? _tinydroidBridgeForwarder;
     private AdbForwarder? _tinydroidProxyForwarder;
     private AdbForwarder? _tinydroidGoProxyForwarder;
+    /// <summary>迅雷 SDK 本地流地址（设备侧 127.0.0.1:port）→ 宿主的动态 adb 端口转发。</summary>
+    private readonly Dictionary<int, AdbForwarder> _thunderForwarders = new();
+    private readonly object _thunderForwarderLock = new();
     private StreamWriter? _artOut;
     private volatile bool _artReady;
     private TcpClient? _artClient;
@@ -3037,6 +3040,14 @@ public sealed class TvBoxRuntime : IDisposable
         try { _tinydroidBridgeForwarder?.Dispose(); } catch { }
         try { _tinydroidProxyForwarder?.Dispose(); } catch { }
         try { _tinydroidGoProxyForwarder?.Dispose(); } catch { }
+        lock (_thunderForwarderLock)
+        {
+            foreach (var forwarder in _thunderForwarders.Values)
+            {
+                try { forwarder.Dispose(); } catch { }
+            }
+            _thunderForwarders.Clear();
+        }
         _tinydroidBridgeForwarder = null;
         _tinydroidProxyForwarder = null;
         _tinydroidGoProxyForwarder = null;
@@ -3396,7 +3407,7 @@ public sealed class TvBoxRuntime : IDisposable
         try
         {
             var path = Path.Combine(DataDir(), "load-errors.log");
-            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
+            RollingLog.Append(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
         catch
         {
@@ -3406,6 +3417,65 @@ public sealed class TvBoxRuntime : IDisposable
 
     public Task<string> CallAsync(string siteKey, string method, params object?[] args)
         => CallWithTimeoutAsync(siteKey, method, null, args);
+
+    /// <summary>
+    /// 调用 Tinydroid 桥里的迅雷磁力引擎（复刻 TVBox 的 ThunderBridge）：
+    /// init / list / play / stop / progress。返回桥的原始结果字符串（如 "OK:..."）。
+    /// </summary>
+    public async Task<string> ThunderCallAsync(string method, Action<JsonObject>? fill, TimeSpan timeout)
+    {
+        var payload = new JsonObject
+        {
+            ["op"] = "thunder",
+            ["method"] = method,
+        };
+        fill?.Invoke(payload);
+        LoadLog($"THUNDER {method} timeout={timeout.TotalSeconds:0}s");
+        var response = await RequestAsync(payload, timeout, useArt: true).ConfigureAwait(false);
+        if (response.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
+        {
+            if (!response.TryGetProperty("result", out var result))
+            {
+                return "";
+            }
+            return result.ValueKind == JsonValueKind.String ? (result.GetString() ?? "") : result.ToString();
+        }
+        var error = response.TryGetProperty("error", out var err) ? err.ToString() : "未知错误";
+        throw new InvalidOperationException($"迅雷桥 {method} 失败：{error}");
+    }
+
+    /// <summary>
+    /// 迅雷 SDK 的本地流地址（http://127.0.0.1:&lt;devicePort&gt;/...）在 Tinydroid 里监听的是
+    /// 设备侧回环端口，不能直接被 Windows 上的 mpv 访问；按设备端口建立/复用 adb 转发并改写为宿主地址。
+    /// </summary>
+    public async Task<string> ForwardThunderUrlAsync(string deviceUrl)
+    {
+        if (!Uri.TryCreate(deviceUrl, UriKind.Absolute, out var uri) ||
+            !(uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+              uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)))
+        {
+            return deviceUrl;
+        }
+        if (_tinydroidAdb is null || !_artReady)
+        {
+            _artReady = false;
+            await EnsureArtAsync().ConfigureAwait(false);
+        }
+        AdbForwarder forwarder;
+        lock (_thunderForwarderLock)
+        {
+            var adb = _tinydroidAdb
+                ?? throw new InvalidOperationException("迅雷流端口转发失败：Tinydroid adb 连接不可用");
+            if (!_thunderForwarders.TryGetValue(uri.Port, out forwarder!))
+            {
+                forwarder = new AdbForwarder(adb, uri.Port);
+                _thunderForwarders[uri.Port] = forwarder;
+                LoadLog($"THUNDER 转发 127.0.0.1:{forwarder.LocalPort} → 设备 {uri.Port}");
+            }
+        }
+        var path = string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery;
+        return $"http://127.0.0.1:{forwarder.LocalPort}{path}";
+    }
 
     /// <summary>
     /// 带自定义超时的 call（聚合搜索用更短的超时：一个卡死的源不能把整轮搜索拖到 28s+）。
@@ -3702,7 +3772,7 @@ public sealed class TvBoxRuntime : IDisposable
     {
         try
         {
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(DataDir(), "ui-host.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
@@ -4644,6 +4714,7 @@ public sealed class TvBoxRuntime : IDisposable
         {
             var log = Path.Combine(DataDir(), "bridge.log");
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            RollingLog.EnforceLimit(log);
             await using var writer = new StreamWriter(log, append: true, Encoding.UTF8)
             {
                 AutoFlush = true,

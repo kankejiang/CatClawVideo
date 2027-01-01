@@ -5,14 +5,17 @@ import android.content.SharedPreferences;
 import android.text.TextUtils;
 import android.util.Log;
 
+import com.xunlei.downloadlib.XLDownloadManager;
 import com.xunlei.downloadlib.XLTaskHelper;
 import com.xunlei.downloadlib.android.XLUtil;
 import com.xunlei.downloadlib.parameter.BtSubTaskDetail;
 import com.xunlei.downloadlib.parameter.TorrentFileInfo;
 import com.xunlei.downloadlib.parameter.TorrentInfo;
 import com.xunlei.downloadlib.parameter.XLTaskInfo;
+import com.xunlei.downloadlib.parameter.XLTaskLocalUrl;
 
 import java.io.File;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -80,10 +83,13 @@ public final class ThunderBridge {
             return "OK:already";
         }
         try {
-            sCacheRoot = cacheRoot;
-            File root = new File(cacheRoot);
+            // 对齐 TVBox：迅雷缓存放应用 cacheDir/thunder，进程重启时清理旧缓存，
+            // 避免上次中断留下的半成品/任务文件导致 createBtTask 报 111130 或占满空间。
+            sCacheRoot = new File(ctx.getCacheDir(), "thunder").getAbsolutePath();
+            File root = new File(sCacheRoot);
+            deleteRecursive(root);
             if (!root.exists() && !root.mkdirs()) {
-                return "ERR:无法创建缓存目录 " + cacheRoot;
+                return "ERR:无法创建缓存目录 " + sCacheRoot;
             }
 
             // 伪造 IMEI/MAC（对齐 TVBox：不读真实设备标识），并持久化保持同机稳定
@@ -155,7 +161,25 @@ public final class ThunderBridge {
             if (TextUtils.isEmpty(fileName)) return "ERR:无法推导种子文件名";
 
             File torrentFile = new File(sCacheRoot, fileName);
+            String oldTorrentPath = sTorrentFilePath;
             stopCurrent();
+            if (!sInited) {
+                return "ERR:迅雷引擎未初始化";
+            }
+            // 清掉上一次遗留的种子与半成品，避免 createBtTask 报 111130（任务/文件已存在）
+            // 以及缓存无限增长。
+            if (!TextUtils.isEmpty(oldTorrentPath)) {
+                File oldTorrent = new File(oldTorrentPath);
+                String oldName = oldTorrent.getName();
+                String oldBase = oldName.endsWith(".torrent")
+                        ? oldName.substring(0, oldName.length() - ".torrent".length()) : oldName;
+                deleteRecursive(new File(sCacheRoot, oldBase));
+                deleteRecursive(oldTorrent);
+            }
+            deleteRecursive(torrentFile);
+            String torrentBase = fileName.endsWith(".torrent")
+                    ? fileName.substring(0, fileName.length() - ".torrent".length()) : fileName;
+            deleteRecursive(new File(sCacheRoot, torrentBase));
 
             long t0 = System.currentTimeMillis();
             sTaskId = helper.addMagentTask(magnet, sCacheRoot, fileName);
@@ -235,6 +259,9 @@ public final class ThunderBridge {
             String torrentName = new File(sTorrentFilePath).getName();
             int dot = torrentName.lastIndexOf('.');
             String dir = sCacheRoot + File.separator + (dot > 0 ? torrentName.substring(0, dot) : torrentName);
+            if (sLastPlayKey != null && !playKey.equals(sLastPlayKey)) {
+                deleteRecursive(new File(dir));
+            }
 
             long tid = helper.addTorrentTask(sTorrentFilePath, dir, index);
             if (tid < 0) return "ERR:创建下载任务失败";
@@ -243,16 +270,41 @@ public final class ThunderBridge {
             for (int i = 0; i < 60; i++) {
                 BtSubTaskDetail d = helper.getBtSubTaskInfo(tid, index);
                 XLTaskInfo xi = d == null ? null : d.mTaskInfo;
+                XLTaskLocalUrl localUrl = new XLTaskLocalUrl();
+                int rc = -1;
                 if (xi == null) {
+                    if (i % 10 == 0) Log.i(TAG, "playFile index=" + index + " wait: subtask info null i=" + i);
                     Thread.sleep(1000);
                     continue;
                 }
                 if (xi.mTaskStatus == 3) {
                     return "ERR:下载失败 mErrorCode=" + xi.mErrorCode;
                 }
-                // 1=等待 2=完成 4=下载中 —— 都能起播
-                if (xi.mTaskStatus == 1 || xi.mTaskStatus == 2 || xi.mTaskStatus == 4) {
-                    String url = helper.getLoclUrl(dir + File.separator + target.mFileName);
+                // 对齐 FongMi/TVBox：子任务状态非 0 即可起播（不同 SDK 版本对“等待/下载中”
+                // 可能报 1/2/4/5，原先只认 1/2/4 会一直等到超时）；3 已在上面当作失败处理。
+                if (xi.mTaskStatus != 0) {
+                    String rel = TextUtils.isEmpty(target.mSubPath)
+                            ? target.mFileName : target.mSubPath + File.separator + target.mFileName;
+                    File mediaFile = new File(dir, rel);
+                    rc = XLDownloadManager.getInstance()
+                            .getLocalUrl(mediaFile.getAbsolutePath(), localUrl);
+                    // 9402 = TASK_FILE_NOT_VEDIO：迅雷本地流只支持视频文件（.iso/.srt 等返回该码），
+                    // 立即失败交给上层换文件/回落 MonoTorrent，不要白等 60 秒超时。
+                    if (rc == 9402) {
+                        return "ERR:所选文件不是视频，迅雷引擎无法起播";
+                    }
+                    String url = rc == 0 ? localUrl.mStrUrl : null;
+                    if (TextUtils.isEmpty(url)) {
+                        // 部分 Tinydroid/跨 ClassLoader 重载场景下 JNI 不回填 mStrUrl（但 rc 可能仍为 0），
+                        // 迅雷本地 HTTP 服务固定监听 32768，路径 = 文件绝对路径做两次 URL 编码，
+                        // 与 getLocalUrl 正常返回值格式完全一致，直接拼出来交给播放器即可。
+                        try {
+                            String enc = URLEncoder.encode(URLEncoder.encode(
+                                    mediaFile.getAbsolutePath(), "UTF-8"), "UTF-8");
+                            url = "http://127.0.0.1:32768/" + enc;
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     if (!TextUtils.isEmpty(url)) {
                         Log.i(TAG, "迅雷起播：index=" + index + " status=" + xi.mTaskStatus
                                 + " speed=" + xi.mDownloadSpeed + " url=" + url);
@@ -261,10 +313,15 @@ public final class ThunderBridge {
                         return "OK:" + url;
                     }
                 }
+                if (i % 5 == 0) {
+                    Log.i(TAG, "playFile index=" + index + " status=" + xi.mTaskStatus
+                            + " err=" + xi.mErrorCode + " speed=" + xi.mDownloadSpeed + " i=" + i);
+                }
                 Thread.sleep(1000);
             }
             return "ERR:解析下载超时";
         } catch (Throwable t) {
+            Log.e(TAG, "playFile error index=" + index, t);
             return "ERR:" + rootCause(t);
         }
     }
@@ -301,6 +358,20 @@ public final class ThunderBridge {
     }
 
     // ─────────────────────── 工具 ───────────────────────
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        try {
+            if (f.isDirectory()) {
+                File[] children = f.listFiles();
+                if (children != null) {
+                    for (File c : children) deleteRecursive(c);
+                }
+            }
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+    }
 
     private static String randomString(String base, int length) {
         Random r = new Random();

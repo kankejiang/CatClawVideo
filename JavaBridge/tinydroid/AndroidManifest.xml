@@ -3,10 +3,13 @@
     package="id.catclaw.bridge">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:label="CatClawBridge"
         android:debuggable="true"
+        android:extractNativeLibs="true"
         android:hasCode="true">
         <activity
             android:name="bridge.MainActivity"

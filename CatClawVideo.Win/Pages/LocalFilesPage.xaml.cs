@@ -2,6 +2,7 @@ using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace CatClawVideo.Win.Pages;
 
@@ -215,7 +216,7 @@ public sealed partial class LocalFilesPage : Page
     {
         if (Frame.CanGoBack)
         {
-            Frame.GoBack();
+            Frame.GoBack(new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft });
         }
         else
         {

@@ -31,7 +31,7 @@ public partial class App : Application
         {
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo");
             Directory.CreateDirectory(dir);
-            File.AppendAllText(Path.Combine(dir, "lifecycle.log"),
+            RollingLog.Append(Path.Combine(dir, "lifecycle.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {message}{Environment.NewLine}");
         }
         catch
@@ -44,6 +44,81 @@ public partial class App : Application
         // CatClawVideo.exe --selftest：只跑纯逻辑自检，不开窗口，用退出码表示成败。
         // 给「改了解析器/ASS/备份之后要一条命令回归」用，不进发布流程。
         var commandLine = Environment.GetCommandLineArgs();
+        // CatClawVideo.exe --magnet <magnetUrl> [preferName]
+        // 无窗口验证磁力链路（迅雷桥优先 → MonoTorrent 兜底），结果写入 magnet-test.txt。
+        var magnetIndex = Array.FindIndex(commandLine,
+            a => string.Equals(a, "--magnet", StringComparison.OrdinalIgnoreCase));
+        if (magnetIndex >= 0 && commandLine.Length > magnetIndex + 1)
+        {
+            IsProbeMode = true;
+            SpiderUiHost.EnableHeadless();
+            SpiderUiHost.Initialize();
+            var magnetUrl = commandLine[magnetIndex + 1];
+            var preferName = commandLine.Length > magnetIndex + 2 ? commandLine[magnetIndex + 2] : null;
+            var report = new System.Text.StringBuilder();
+            var exitCode = Task.Run(async () =>
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    var result = await MagnetEngine.OpenAsync(magnetUrl, preferName).ConfigureAwait(false);
+                    report.AppendLine($"OK engine={result.Engine} file={result.FileName} note={result.Note}");
+                    report.AppendLine($"url={result.Url}");
+                    report.AppendLine($"elapsedMs={sw.ElapsedMilliseconds}");
+                    if (Environment.GetEnvironmentVariable("CATCLAW_MAGNET_PROBE_FETCH") == "1")
+                    {
+                        try
+                        {
+                            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, result.Url);
+                            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+                            using var resp = await http.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                            var buf = new byte[1024];
+                            using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                            var read = await stream.ReadAsync(buf.AsMemory(0, buf.Length)).ConfigureAwait(false);
+                            report.AppendLine($"fetch status={(int)resp.StatusCode} contentType={resp.Content.Headers.ContentType} read={read}");
+                        }
+                        catch (Exception fex)
+                        {
+                            report.AppendLine($"fetch ERR {fex.GetType().Name}: {fex.Message}");
+                        }
+                    }
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    report.AppendLine($"ERR {ex.GetType().Name}: {ex.Message}");
+                    report.AppendLine($"elapsedMs={sw.ElapsedMilliseconds}");
+                    return 1;
+                }
+                finally
+                {
+                    try
+                    {
+                        var path = Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "CatClawVideo", "magnet-test.txt");
+                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                        File.WriteAllText(path, report.ToString());
+                    }
+                    catch
+                    {
+                    }
+                }
+            }).GetAwaiter().GetResult();
+            try
+            {
+                var path = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CatClawVideo", "magnet-test.txt");
+                Console.Out.Write(File.ReadAllText(path));
+            }
+            catch
+            {
+            }
+            Environment.Exit(exitCode);
+            return;
+        }
         // CatClawVideo.exe --probe <siteKey> <vodId>
         // 直接对指定站点请求一次 detailContent 并把原始响应写进 probe.txt。
         // 用于「同源同片对比」：真机 TVBox 能拿到播放地址的片，我们在同一站点上
@@ -230,12 +305,23 @@ public partial class App : Application
         }
 
         MainWindow = new MainWindow();
+        _ = Task.Run(CacheManager.PruneOnStartup);
         MainWindow.Closed += (_, _) =>
         {
+            try { RemotePushServer.Stop(); } catch { }
             try { CatClawVideo.Win.Services.TvBoxRuntime.Instance.Dispose(); } catch { }
         };
         // 原生设置项（FishConfig / FishDrive / Bili / 系统设置）的对话框事件从这里接管。
         CatClawVideo.Win.Services.SpiderUiHost.Initialize();
         MainWindow.Activate();
+        try
+        {
+            var remote = RemotePushServer.Start(new WindowsRemotePushEvents());
+            LogLifecycle("RemotePushServer: " + (string.IsNullOrEmpty(remote) ? "failed" : remote));
+        }
+        catch (Exception ex)
+        {
+            LogLifecycle("RemotePushServer start failed: " + ex.Message);
+        }
     }
 }

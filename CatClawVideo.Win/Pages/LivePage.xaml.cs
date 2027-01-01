@@ -40,6 +40,8 @@ public sealed partial class LivePage : Page
     private bool _epgLoading;
     private int _epgRequestId;
     private bool _guideScrollToTop;
+    /// <summary>节目单查看日期相对今天的偏移（-7..+7），切频道/重载时归零。</summary>
+    private int _epgDayOffset;
 
     private bool _loading;
     private bool _syncingUi;
@@ -100,6 +102,7 @@ public sealed partial class LivePage : Page
             _epgTimer?.Stop();
             _epgLoading = false;
             _epgForChannel = "";
+            _epgDayOffset = 0;
             _programs = new List<LiveProgram>();
 
             if (!result.Ok || result.ChannelCount == 0)
@@ -546,6 +549,7 @@ public sealed partial class LivePage : Page
         {
             _programs = new List<LiveProgram>();
             _epgForChannel = channel.Key;
+            _epgDayOffset = 0;
             _epgTimer?.Stop();
             _guideScrollToTop = true;
             if (_epgCache.TryGetValue(channel.Key, out var cached))
@@ -809,7 +813,8 @@ public sealed partial class LivePage : Page
     private void RenderEpg()
     {
         var now = DateTimeOffset.Now;
-        GuideDate.Text = FormatGuideDate(now);
+        var viewDay = now.Date.AddDays(_epgDayOffset);
+        GuideDate.Text = FormatGuideDay(viewDay, _epgDayOffset);
         var ordered = _programs.OrderBy(p => p.Start).ToList();
         var hasUrl = !string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl);
 
@@ -872,7 +877,7 @@ public sealed partial class LivePage : Page
         }
         else
         {
-            var window = BuildGuideWindow(ordered, now);
+            var window = BuildGuideForDay(ordered, now, viewDay, _epgDayOffset);
             if (window.Count == 0)
             {
                 GuideList.ItemsSource = null;
@@ -924,28 +929,38 @@ public sealed partial class LivePage : Page
         else
         {
             GuideEmptyTitle.Text = "暂无节目单";
-            GuideEmptyHint.Text = "这个频道暂时没有节目单数据\n可以稍后重新加载，或换一个频道。";
+            GuideEmptyHint.Text = _epgDayOffset == 0
+                ? "这个频道暂时没有节目单数据\n可以稍后重新加载，或换一个频道。"
+                : "这一天没有节目单数据\n可以切换其它日期，或换一个频道。";
         }
     }
 
-    /// <summary>今日节目单窗口：最近 2 档已播 + 正在播 + 后续 4 档。</summary>
-    private static List<LiveProgram> BuildGuideWindow(List<LiveProgram> ordered, DateTimeOffset now)
+    /// <summary>今天窗口：最近 2 档已播 + 正在播 + 后续 4 档；其它日期返回当天全部节目。</summary>
+    private static List<LiveProgram> BuildGuideForDay(
+        List<LiveProgram> ordered, DateTimeOffset now, DateTimeOffset day, int dayOffset)
     {
-        // 只取「今天」的节目（与今天 0–24 点有交集）。EPG 源跨零点还没更新时，
-        // 别把昨天深夜那两档「已播」当今日节目单挂在「今日节目单」里。
-        var dayStart = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, now.Offset);
+        var dayStart = new DateTimeOffset(day.Year, day.Month, day.Day, 0, 0, 0, now.Offset);
         var dayEnd = dayStart.AddDays(1);
-        var today = ordered.Where(p => p.End > dayStart && p.Start < dayEnd).ToList();
+        var list = ordered.Where(p => p.End > dayStart && p.Start < dayEnd).ToList();
+        if (dayOffset != 0)
+        {
+            return list;
+        }
         var window = new List<LiveProgram>();
-        window.AddRange(today.Where(p => p.End <= now).TakeLast(2));
-        window.AddRange(today.Where(p => p.IsNow(now)).Take(1));
-        window.AddRange(today.Where(p => p.Start > now).Take(4));
+        window.AddRange(list.Where(p => p.End <= now).TakeLast(2));
+        window.AddRange(list.Where(p => p.IsNow(now)).Take(1));
+        window.AddRange(list.Where(p => p.Start > now).Take(4));
         return window;
     }
 
-    private static List<EpgRowVm> BuildEpgRows(IEnumerable<LiveProgram> programs, DateTimeOffset now)
+    private LiveCatchup.Config? CurrentCatchup(LiveChannel channel)
+        => LiveCatchup.Current(channel.CatchupConfig, _result?.Catchup);
+
+    private List<EpgRowVm> BuildEpgRows(IEnumerable<LiveProgram> programs, DateTimeOffset now)
     {
         var rows = new List<EpgRowVm>();
+        var channel = _selected;
+        var catchup = channel is null ? null : CurrentCatchup(channel);
         foreach (var program in programs)
         {
             var live = program.IsNow(now);
@@ -957,34 +972,43 @@ public sealed partial class LivePage : Page
                 var total = (program.End - program.Start).TotalSeconds;
                 progress = total <= 0 ? 0 : Math.Clamp((now - program.Start).TotalSeconds / total, 0, 1);
             }
-            var state = live ? "，直播中" : past ? "，已播" : "";
+            var canCatchup = false;
+            if (channel is not null && past)
+            {
+                var replay = LiveCatchup.Build(channel.PlayUrl, catchup, program.Start, program.End);
+                canCatchup = replay.Length > 0;
+            }
+            var badge = live ? "直播中" : past ? (canCatchup ? "回看" : "已播") : "";
+            var state = live ? "，直播中" : past ? (canCatchup ? "，可回看" : "，已播") : "";
             rows.Add(new EpgRowVm
             {
                 StartText = program.Start.ToString("HH:mm", CultureInfo.InvariantCulture),
                 EndText = program.End.ToString("HH:mm", CultureInfo.InvariantCulture),
                 Title = title,
-                AutomationName = $"查看节目单：{title}，{program.Start:HH:mm} 至 {program.End:HH:mm}{state}",
+                AutomationName = $"{(canCatchup ? "回看节目" : "查看节目单")}：{title}，{program.Start:HH:mm} 至 {program.End:HH:mm}{state}",
                 RowBackground = live ? LivePagePalette.AccentSoft : LivePagePalette.Clear,
                 RowBorderBrush = live ? LivePagePalette.AccentBorder : LivePagePalette.Clear,
                 StartBrush = live ? LivePagePalette.Accent : LivePagePalette.Muted,
                 EndBrush = LivePagePalette.Faint,
                 TitleBrush = live ? LivePagePalette.Paper : (past ? LivePagePalette.Muted : LivePagePalette.Paper2),
                 TitleWeight = live ? FontWeights.SemiBold : FontWeights.Normal,
-                BadgeText = live ? "直播中" : past ? "已播" : "",
+                BadgeText = badge,
                 BadgeVisibility = live || past ? Visibility.Visible : Visibility.Collapsed,
                 BadgeBackground = live ? LivePagePalette.AccentSoft : LivePagePalette.Clear,
                 BadgeBorderBrush = live ? LivePagePalette.AccentBorderSoft : LivePagePalette.Clear,
-                BadgeForeground = live ? LivePagePalette.Accent : LivePagePalette.Faint,
+                BadgeForeground = live ? LivePagePalette.Accent : (canCatchup ? LivePagePalette.Accent : LivePagePalette.Faint),
                 ProgressVisibility = live ? Visibility.Visible : Visibility.Collapsed,
                 ProgressValue = progress,
+                Program = program,
+                CanCatchup = canCatchup,
             });
         }
         return rows;
     }
 
-    private static string FormatGuideDate(DateTimeOffset now)
+    private static string FormatGuideDay(DateTimeOffset day, int offset)
     {
-        var week = now.DayOfWeek switch
+        var week = day.DayOfWeek switch
         {
             DayOfWeek.Monday => "周一",
             DayOfWeek.Tuesday => "周二",
@@ -994,7 +1018,31 @@ public sealed partial class LivePage : Page
             DayOfWeek.Saturday => "周六",
             _ => "周日",
         };
-        return $"{now.Month}月{now.Day}日 · {week}";
+        var label = offset switch
+        {
+            0 => "今天 · ",
+            -1 => "昨天 · ",
+            1 => "明天 · ",
+            _ => "",
+        };
+        return $"{label}{day.Month}月{day.Day}日 · {week}";
+    }
+
+    private static string FormatGuideDate(DateTimeOffset now) => FormatGuideDay(now, 0);
+
+    private void GuidePrevDay_Click(object sender, RoutedEventArgs e) => ShiftGuideDay(-1);
+    private void GuideNextDay_Click(object sender, RoutedEventArgs e) => ShiftGuideDay(1);
+
+    private void ShiftGuideDay(int delta)
+    {
+        var next = Math.Clamp(_epgDayOffset + delta, -7, 7);
+        if (next == _epgDayOffset)
+        {
+            return;
+        }
+        _epgDayOffset = next;
+        _guideScrollToTop = true;
+        RenderEpg();
     }
 
     // ── 全部节目单弹层 ────────────────────────────────────────────
@@ -1014,6 +1062,12 @@ public sealed partial class LivePage : Page
 
     private void GuideRow_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is FrameworkElement { DataContext: EpgRowVm row } &&
+            row.CanCatchup && row.Program is not null)
+        {
+            PlayCatchup(row.Program);
+            return;
+        }
         if (GuideOverlay.Visibility != Visibility.Visible)
         {
             OpenGuide();
@@ -1033,9 +1087,10 @@ public sealed partial class LivePage : Page
             return;
         }
         var now = DateTimeOffset.Now;
+        var viewDay = now.Date.AddDays(_epgDayOffset);
         var ordered = _programs.OrderBy(p => p.Start).ToList();
         var hasUrl = !string.IsNullOrWhiteSpace(AppPrefs.Current.LiveEpgUrl);
-        AllGuideMeta.Text = $"{FormatGuideDate(now)} · {_selected.Name}";
+        AllGuideMeta.Text = $"{FormatGuideDay(viewDay, _epgDayOffset)} · {_selected.Name}";
 
         if (_epgLoading)
         {
@@ -1050,13 +1105,15 @@ public sealed partial class LivePage : Page
             return;
         }
 
-        // 「当天」= 与今天有交集的节目（含跨零点的）。
-        var todayStart = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, now.Offset);
-        var todayEnd = todayStart.AddDays(1);
-        var today = ordered.Where(p => p.End > todayStart && p.Start < todayEnd).ToList();
+        // 「当天」= 与选中日期 0–24 点有交集的节目（含跨零点的）。
+        var dayStart = new DateTimeOffset(viewDay.Year, viewDay.Month, viewDay.Day, 0, 0, 0, now.Offset);
+        var dayEnd = dayStart.AddDays(1);
+        var today = ordered.Where(p => p.End > dayStart && p.Start < dayEnd).ToList();
         if (today.Count == 0)
         {
-            ShowAllGuideEmpty("暂无节目单", "这个频道今天没有节目单数据。", showConfig: false);
+            ShowAllGuideEmpty("暂无节目单",
+                _epgDayOffset == 0 ? "这个频道今天没有节目单数据。" : "这一天没有节目单数据，可以切换其它日期。",
+                showConfig: false);
             return;
         }
 
@@ -1137,6 +1194,29 @@ public sealed partial class LivePage : Page
             App.MainWindow?.ShowStatus("这个频道没有可用地址");
             return;
         }
+        OpenLivePlayer(channel, channel.PlayUrl, "直播", channel.Name);
+    }
+
+    private void PlayCatchup(LiveProgram program)
+    {
+        var channel = _selected;
+        if (channel is null)
+        {
+            return;
+        }
+        var url = LiveCatchup.Build(channel.PlayUrl, CurrentCatchup(channel), program.Start, program.End);
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            App.MainWindow?.ShowStatus("这个频道不支持回看");
+            return;
+        }
+        GuideOverlay.Visibility = Visibility.Collapsed;
+        var title = LiveService.DisplayTitle(program);
+        OpenLivePlayer(channel, url, $"回看 · {title}", $"{channel.Name} · {title}");
+    }
+
+    private void OpenLivePlayer(LiveChannel channel, string url, string episodeName, string title)
+    {
         var prefs = AppPrefs.Current;
         prefs.LiveLastChannel = channel.Key;
         AppPrefs.Save();
@@ -1152,8 +1232,8 @@ public sealed partial class LivePage : Page
 
         var info = new PlayInfoDto
         {
-            Title = channel.Name,
-            Url = channel.PlayUrl,
+            Title = title,
+            Url = url,
             Headers = channel.Headers(),
             Note = channel.Group,
         };
@@ -1162,7 +1242,7 @@ public sealed partial class LivePage : Page
             Film = new Film
             {
                 Id = "live-" + channel.Key,
-                Title = channel.Name,
+                Title = title,
                 En = "LIVE",
                 Kind = "直播",
                 KindEn = "LIVE",
@@ -1170,7 +1250,7 @@ public sealed partial class LivePage : Page
                 Duration = "LIVE",
             },
             Episode = 1,
-            EpisodeName = "直播",
+            EpisodeName = episodeName,
             SourceName = channel.Group,
             Info = info,
             IsLive = true,

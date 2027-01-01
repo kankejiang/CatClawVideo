@@ -113,6 +113,14 @@ data class LiveApiRequest(
     val id: Long = System.nanoTime(),
 )
 
+/** 首页某个「站点 + 分类 + 筛选」已加载的列表快照（内存 LRU 缓存，切回时秒开）。 */
+data class HomeListSnapshot(
+    val items: List<VodItem>,
+    val page: Int,
+    val hasMore: Boolean,
+    val savedAtMs: Long = SystemClock.elapsedRealtime(),
+)
+
 /**
  * 详情页内嵌预览 ↔ 全屏播放页的双向「播放器交接」。
  *
@@ -833,6 +841,36 @@ class AppContainer(context: Context) {
     var homeFeed by homeFeedState
     var homeFeedSiteKey: String? = null
 
+    /**
+     * 分类列表内存缓存（LRU，最多 12 个指纹，10 分钟有效）。
+     *
+     * <p>以前只有单个 [homeCacheKey]：切到别的分类再切回来就得重新打站点接口。
+     * 现在按「站点 + 分类 + 筛选」缓存已加载的整页列表，切回看过的分类直接命中本地缓存，
+     * 真正做到按需加载 + 回头秒开；切站 / 换订阅时统一清空。</p>
+     */
+    private val homeListCache = object : LinkedHashMap<String, HomeListSnapshot>(0, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HomeListSnapshot>?): Boolean =
+            size > 12
+    }
+    private val homeListCacheLock = Any()
+    private val homeListCacheTtlMs = 10 * 60 * 1000L
+
+    fun cachedHomeList(key: String): HomeListSnapshot? = synchronized(homeListCacheLock) {
+        val entry = homeListCache[key] ?: return@synchronized null
+        if (SystemClock.elapsedRealtime() - entry.savedAtMs > homeListCacheTtlMs) {
+            homeListCache.remove(key)
+            null
+        } else {
+            entry
+        }
+    }
+
+    fun cacheHomeList(key: String, items: List<VodItem>, page: Int, hasMore: Boolean) {
+        synchronized(homeListCacheLock) {
+            homeListCache[key] = HomeListSnapshot(items, page, hasMore)
+        }
+    }
+
     /** 切站/换订阅时清空首页缓存。 */
     fun resetHomeState() {
         homeSiteKey = null
@@ -845,6 +883,7 @@ class AppContainer(context: Context) {
         homeCacheKey = null
         homeFeed = emptyList()
         homeFeedSiteKey = null
+        synchronized(homeListCacheLock) { homeListCache.clear() }
     }
 
     fun findItem(sourceKey: String, itemId: String): VodItem? = itemIndex["$sourceKey#$itemId"]

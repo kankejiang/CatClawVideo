@@ -44,10 +44,13 @@ public static class SelfTest
             TestDanmakuBlockWords();
             TestBackupPackaging();
             TestPrefsClamp();
+            TestTtlLruCache();
+            TestRollingLog();
             TestPlaybackStoreRoundTrip();
             TestChannelAssignment();
             TestRuntimePrefs();
             TestTinydroidRuntimeInstall();
+            TestNewFeatures();
         }
         catch (Exception ex)
         {
@@ -309,6 +312,46 @@ public static class SelfTest
         var port = ((IPEndPoint)probe.LocalEndpoint).Port;
         probe.Stop();
         return port;
+    }
+
+    // ── 缓存 / 日志基础设施 ───────────────────────────────────────
+
+    private static void TestTtlLruCache()
+    {
+        var cache = new TtlLruCache<string, int>(2, TimeSpan.FromSeconds(10));
+        cache.Set("a", 1);
+        cache.Set("b", 2);
+        Check("缓存: 命中并刷新 LRU", cache.TryGet("a", out var a) && a == 1);
+        cache.Set("c", 3);
+        Check("缓存: 超容量淘汰最久未用", !cache.TryGet("b", out _) && cache.TryGet("a", out _) && cache.TryGet("c", out _));
+
+        var expiring = new TtlLruCache<string, int>(4, TimeSpan.FromMilliseconds(30));
+        expiring.Set("k", 9);
+        Thread.Sleep(70);
+        Check("缓存: TTL 过期后读取失败", !expiring.TryGet("k", out _) && expiring.Count == 0);
+    }
+
+    private static void TestRollingLog()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "catclaw-selftest-log-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "test.log");
+            var line = new string('x', 120) + Environment.NewLine;
+            for (var i = 0; i < 5; i++)
+            {
+                RollingLog.Append(path, line, maxBytes: 200, backups: 2);
+            }
+            var backups = Directory.GetFiles(dir, "test.log.*")
+                .Count(f => !string.Equals(Path.GetFileName(f), "test.log", StringComparison.OrdinalIgnoreCase));
+            Check("日志: 超限后轮转备份", File.Exists(path) && backups >= 1 && backups <= 2,
+                $"backups={backups}");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     // ── 历史 / 收藏 读写（写完自己清理，不污染用户数据）────────────
@@ -914,6 +957,37 @@ public static class SelfTest
         Check("运行方案: 当前方案固定为 tinydroid",
             SpiderRuntimeMode.Current == SpiderRuntimeMode.Tinydroid &&
             SpiderRuntimeMode.UsesTinydroid && SpiderRuntimeMode.UsesArtBridge);
+    }
+
+    private static void TestNewFeatures()
+    {
+        // 直播回看模板
+        var start = new DateTimeOffset(2026, 12, 31, 20, 0, 0, TimeSpan.FromHours(8));
+        var end = start.AddHours(1);
+        var cfg = new LiveCatchup.Config
+        {
+            Type = "default",
+            Source = "http://replay.example/{(b)yyyyMMddHHmmss}/{(e)yyyyMMddHHmmss}.m3u8",
+        };
+        var replay = LiveCatchup.Build("http://live.example/ch1.m3u8", cfg, start, end);
+        Check("直播回看: 模板时间格式化",
+            replay == "http://replay.example/20261231200000/20261231210000.m3u8", replay);
+
+        var pltv = LiveCatchup.Build("http://ip.example/PLTV/888/1/index.m3u8", null, start, end);
+        Check("直播回看: PLTV playseek 兜底",
+            pltv.Contains("playseek=20261231200000-20261231210000", StringComparison.Ordinal), pltv);
+        Check("直播回看: 普通地址不可回看",
+            !LiveCatchup.CanCatchup("http://live.example/ch1.m3u8", null));
+
+        // 内置 Python 运行时
+        Check("Python 运行时: 随包内置 python.exe",
+            PythonSpiderRuntime.IsBundledPythonAvailable, PythonSpiderRuntime.BundledPythonPath);
+
+        // 手机遥控地址 & 离线下载参数校验
+        Check("手机遥控: 本机 IPv4 可用", RemotePushServer.LocalIpv4().Length > 0);
+        Check("离线下载: 非 http(s) 地址拒绝入队", !OfflineDownloadService.Enqueue("test", "ftp://example.com/a.mp4"));
+        Check("离线下载: worker 启动前快照可读", OfflineDownloadService.Snapshot() is not null);
+        Check("磁力 / BT: MonoTorrent 引擎已接入并可报告可用", MagnetEngine.IsAvailable);
     }
 
     private static void TestTinydroidRuntimeInstall()

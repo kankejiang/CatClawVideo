@@ -163,6 +163,13 @@ fun SettingsScreen(
     var showDanmakuApiDialog by remember { mutableStateOf(false) }
     var danmakuApiInput by remember { mutableStateOf(Prefs.danmakuApi(context)) }
     var danmakuUseDefault by remember { mutableStateOf(Prefs.danmakuUseDefault(context)) }
+    var showTmdbDialog by remember { mutableStateOf(false) }
+    var tmdbKeyInput by remember { mutableStateOf(Prefs.tmdbApiKey(context)) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    var showOfflineDialog by remember { mutableStateOf(false) }
+    var webDavUrlInput by remember { mutableStateOf(Prefs.webDavUrl(context)) }
+    var webDavUserInput by remember { mutableStateOf(Prefs.webDavUser(context)) }
+    var webDavPassInput by remember { mutableStateOf(Prefs.webDavPassword(context)) }
     var showEpgDialog by remember { mutableStateOf(false) }
     var epgInput by remember { mutableStateOf(Prefs.epgUrl(context)) }
     var showPushDialog by remember { mutableStateOf(false) }
@@ -489,6 +496,40 @@ fun SettingsScreen(
                                 danmakuApiInput = Prefs.danmakuApi(context)
                                 danmakuUseDefault = Prefs.danmakuUseDefault(context)
                                 showDanmakuApiDialog = true
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.Info,
+                            title = "TMDB 资料补全",
+                            desc = if (Prefs.tmdbApiKey(context).isBlank()) "未启用（可选 API Key）；默认使用豆瓣公开接口"
+                                   else "已启用：豆瓣缺失时回退 TMDB",
+                            right = { SettingValue("修改") },
+                            onClick = {
+                                tmdbKeyInput = Prefs.tmdbApiKey(context)
+                                showTmdbDialog = true
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.FolderOpen,
+                            title = "离线下载",
+                            desc = "查看离线任务进度、重试或播放已完成视频",
+                            right = { SettingValue("管理") },
+                            onClick = {
+                                com.catclaw.video.data.offline.OfflineDownloadManager.load(context)
+                                showOfflineDialog = true
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.Backup,
+                            title = "WebDAV 配置云备份",
+                            desc = if (Prefs.webDavUrl(context).isBlank()) "未配置；可上传 / 恢复订阅、历史与设置"
+                                   else Prefs.webDavUrl(context),
+                            right = { SettingValue("管理") },
+                            onClick = {
+                                webDavUrlInput = Prefs.webDavUrl(context)
+                                webDavUserInput = Prefs.webDavUser(context)
+                                webDavPassInput = Prefs.webDavPassword(context)
+                                showWebDavDialog = true
                             },
                         )
                         SettingRow(
@@ -1560,6 +1601,156 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSubtitleStyle = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showOfflineDialog) {
+        com.catclaw.video.ui.components.OfflineDownloadsDialog {
+            showOfflineDialog = false
+        }
+    }
+
+    if (showWebDavDialog) {
+        AlertDialog(
+            onDismissRequest = { showWebDavDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("WebDAV 配置云备份") },
+            text = {
+                Column {
+                    Text(
+                        "把订阅、历史、收藏与设置打包上传到 WebDAV；换机后一键恢复。支持坚果云 / Nextcloud / Alist 等标准 WebDAV。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    OutlinedTextField(
+                        value = webDavUrlInput,
+                        onValueChange = { webDavUrlInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("WebDAV 地址（https://…）", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    OutlinedTextField(
+                        value = webDavUserInput,
+                        onValueChange = { webDavUserInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("账号", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    OutlinedTextField(
+                        value = webDavPassInput,
+                        onValueChange = { webDavPassInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("密码 / 应用专用密码", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.test(
+                                        webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "连接失败：${it.message}" })
+                            }
+                        }) { Text("测试", color = CatClaw.colors.brand) }
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.upload(
+                                        context, webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "上传失败：${it.message}" })
+                            }
+                        }) { Text("上传备份", color = CatClaw.colors.brand) }
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.downloadAndRestore(
+                                        context, webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "恢复失败：${it.message}" })
+                            }
+                        }) { Text("下载恢复", color = CatClaw.colors.brand) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Prefs.setWebDavUrl(context, webDavUrlInput)
+                    Prefs.setWebDavUser(context, webDavUserInput)
+                    Prefs.setWebDavPassword(context, webDavPassInput)
+                    showWebDavDialog = false
+                    snackbar.show("WebDAV 配置已保存")
+                }) { Text("保存", color = CatClaw.colors.brand) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWebDavDialog = false }) {
+                    Text("关闭", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showTmdbDialog) {
+        AlertDialog(
+            onDismissRequest = { showTmdbDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("TMDB 资料补全") },
+            text = {
+                Column {
+                    Text(
+                        "默认用豆瓣公开接口补全演职员；填写 TMDB v3 API Key 后，豆瓣缺少演职员或导演时自动回退 TMDB。留空即关闭。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    OutlinedTextField(
+                        value = tmdbKeyInput,
+                        onValueChange = { tmdbKeyInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("TMDB API Key（v3 auth）", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Prefs.setTmdbApiKey(context, tmdbKeyInput)
+                    showTmdbDialog = false
+                    snackbar.show(if (tmdbKeyInput.isBlank()) "已关闭 TMDB 资料补全" else "TMDB Key 已保存")
+                }) {
+                    Text("保存", color = CatClaw.colors.brand)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTmdbDialog = false }) {
                     Text("取消", color = CatClaw.colors.textSecondary)
                 }
             },

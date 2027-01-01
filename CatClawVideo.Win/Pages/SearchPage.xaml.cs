@@ -87,6 +87,27 @@ public sealed partial class SearchPage : Page
         }
     }
 
+    /// <summary>手机遥控推送关键词：已打开的检索页也要立即搜。</summary>
+    public void ApplyExternalQuery(string query)
+    {
+        query = (query ?? "").Trim();
+        if (query.Length == 0)
+        {
+            return;
+        }
+        _pendingQuery = query;
+        _keyword = query;
+        if (SearchBox is not null)
+        {
+            SearchBox.Text = query;
+        }
+        if (IsLoaded)
+        {
+            _pendingQuery = null;
+            DoSearch(query);
+        }
+    }
+
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         _searchCts?.Cancel();

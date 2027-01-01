@@ -21,6 +21,21 @@ public sealed class LiveChannel
 
     public string Referer { get; set; } = "";
 
+    /// <summary>频道级回看配置（M3U catchup/catchup-source/catchup-replace）。</summary>
+    public string CatchupType { get; set; } = "";
+    public string CatchupSource { get; set; } = "";
+    public string CatchupReplace { get; set; } = "";
+
+    public LiveCatchup.Config? CatchupConfig =>
+        string.IsNullOrWhiteSpace(CatchupSource)
+            ? null
+            : new LiveCatchup.Config
+            {
+                Type = CatchupType,
+                Source = CatchupSource,
+                Replace = CatchupReplace,
+            };
+
     public int CurrentUrl { get; set; }
 
     public string PlayUrl => Urls.Count == 0 ? "" : Urls[Math.Clamp(CurrentUrl, 0, Urls.Count - 1)];
@@ -78,6 +93,8 @@ public sealed class LiveLoadResult
     public string Error { get; set; } = "";
     /// <summary>M3U 头里带的 x-tvg-url（EPG 地址，可能为空）；用户没填 liveEpgUrl 时拿它兜底。</summary>
     public string EpgUrl { get; set; } = "";
+    /// <summary>订阅 lives[] 条目上的订阅级回看配置（频道没有自己的 catchup 时回退到它）。</summary>
+    public LiveCatchup.Config? Catchup { get; set; }
 
     public bool Ok => string.IsNullOrEmpty(Error) && Groups.Count > 0;
 

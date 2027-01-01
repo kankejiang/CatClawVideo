@@ -22,6 +22,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <PackageReference Include="MonoTorrent" Version="3.0.2" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
   </ItemGroup>
 
@@ -54,6 +55,14 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <!-- Tinydroid 运行时压缩包（约 50 MB）：随程序内置，首次启动自动解压到用户数据目录。
+         以前只有 build-win-release.ps1 会手动拷进 publish，导致 Debug / 直接 dotnet build 的输出
+         里没有它，界面就显示「未下载 · 约 50 MB」还要联网下载。这里统一带上，Debug 与 Release 一致。 -->
+    <Content Include="..\native\tinydroid-v0.11.5.zip" Condition="Exists('..\native\tinydroid-v0.11.5.zip')">
+      <Link>tinydroid\tinydroid-v0.11.5.zip</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="..\assets\ic_brand.png">
       <Link>Assets\ic_brand.png</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -66,26 +75,16 @@
 
   <!-- Rust cdylib：先由 build-win.ps1 或 cargo build（release）产出，再拷到输出目录。 -->
   <Target Name="CopyRustCore" AfterTargets="Build">
-    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll"
-          DestinationFolder="$(OutDir)"
-          SkipUnchangedFiles="true"
-          Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
-    <Warning Text="缺少 catclaw_core.dll：请先运行 cargo build --release（或 build-win.ps1）"
-             Condition="!Exists('..\backend\target\release\catclaw_core.dll')" />
+    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
+    <Warning Text="缺少 catclaw_core.dll：请先运行 cargo build --release（或 build-win.ps1）" Condition="!Exists('..\backend\target\release\catclaw_core.dll')" />
   </Target>
 
   <!-- dotnet publish 时 $(OutDir) 不是 publish 目录，需要单独再拷一份。 -->
   <Target Name="CopyRustCoreToPublish" AfterTargets="Publish">
-    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll"
-          DestinationFolder="$(PublishDir)"
-          SkipUnchangedFiles="true"
-          Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
+    <Copy SourceFiles="..\backend\target\release\catclaw_core.dll" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" Condition="Exists('..\backend\target\release\catclaw_core.dll')" />
     <!-- WinUI 的 MakePri 只把应用 PRI 写进 $(OutDir)，publish 目录不会自动带；
          缺了它解包版启动会 0xC000027B 闪退。 -->
-    <Copy SourceFiles="$(OutDir)CatClawVideo.pri"
-          DestinationFolder="$(PublishDir)"
-          SkipUnchangedFiles="true"
-          Condition="Exists('$(OutDir)CatClawVideo.pri')" />
+    <Copy SourceFiles="$(OutDir)CatClawVideo.pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" Condition="Exists('$(OutDir)CatClawVideo.pri')" />
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════
@@ -103,13 +102,11 @@
        如果将来真要接 Windows AI APIs，删掉下面两个 Target 即可恢复。
        ═══════════════════════════════════════════════════════════════════ -->
   <Target Name="TrimUnusedAiComponentsFromBuild" AfterTargets="Build">
-    <Delete Files="$(OutDir)onnxruntime.dll;$(OutDir)DirectML.dll;$(OutDir)Microsoft.ML.OnnxRuntime.dll"
-            ContinueOnError="true" />
+    <Delete Files="$(OutDir)onnxruntime.dll;$(OutDir)DirectML.dll;$(OutDir)Microsoft.ML.OnnxRuntime.dll" ContinueOnError="true" />
   </Target>
 
   <Target Name="TrimUnusedAiComponentsFromPublish" AfterTargets="Publish">
-    <Delete Files="$(PublishDir)onnxruntime.dll;$(PublishDir)DirectML.dll;$(PublishDir)Microsoft.ML.OnnxRuntime.dll"
-            ContinueOnError="true" />
+    <Delete Files="$(PublishDir)onnxruntime.dll;$(PublishDir)DirectML.dll;$(PublishDir)Microsoft.ML.OnnxRuntime.dll" ContinueOnError="true" />
   </Target>
 
 </Project>

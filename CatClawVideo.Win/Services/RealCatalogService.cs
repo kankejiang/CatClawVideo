@@ -67,6 +67,26 @@ public static class RealCatalogService
         Timeout = TimeSpan.FromSeconds(10),
     };
 
+    /// <summary>
+    /// 站点级 homeContent 冷缓存（5 分钟）：分类 / 筛选 / 翻页只需要其中的分类表 + 筛选器，
+    /// 不必每次切分类都重新向爬虫要一遍 homeContent（少一次桥调用 + 站点网络请求）。
+    /// </summary>
+    private static readonly TtlLruCache<string, string> HomeMetaCache =
+        new(capacity: 32, ttl: TimeSpan.FromMinutes(5), StringComparer.Ordinal);
+
+    private static string HomeMetaKey(TvBoxSiteConfig site) => $"{site.Key}|{site.Api}|{site.ExtJson}";
+
+    private static bool TryGetCachedHome(TvBoxSiteConfig site, out string json)
+        => HomeMetaCache.TryGet(HomeMetaKey(site), out json);
+
+    private static void RememberHome(TvBoxSiteConfig site, string json)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            HomeMetaCache.Set(HomeMetaKey(site), json);
+        }
+    }
+
     private static string PosterDir()
     {
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -93,7 +113,7 @@ public static class RealCatalogService
 
     public static async Task<RealHomeResult> LoadHomeAsync(string? siteKey = null, string? categoryId = null,
         Dictionary<string, string>? filters = null, int page = 1, Action<HomeLoadStage>? onStage = null,
-        Action<string>? onDetail = null)
+        Action<string>? onDetail = null, bool lazyPosters = false)
     {
         // 新页面加载是用户的新任务：旧站点的挂起 load/call 立即作废。
         TvBoxRuntime.Instance.CancelActiveJvmWork("加载首页");
@@ -123,11 +143,24 @@ public static class RealCatalogService
             {
                 onStage?.Invoke(HomeLoadStage.Engine);
                 await runtime.LoadSiteAsync(candidate);
-                onStage?.Invoke(HomeLoadStage.Connect);
-                onDetail?.Invoke($"正在连接订阅源「{siteLabel}」");
-                var home = await runtime.CallAsync(candidate.Key, "homeContent", true);
-                onStage?.Invoke(HomeLoadStage.Fetch);
-                onDetail?.Invoke($"正在拉取「{siteLabel}」片库列表");
+                string home;
+                if (!string.IsNullOrWhiteSpace(categoryId) && TryGetCachedHome(candidate, out var cachedHome))
+                {
+                    // 切分类 / 切筛选：复用本站刚拿到的 homeContent（分类表 + 筛选器），
+                    // 直接发 categoryContent，省掉一次来回。
+                    home = cachedHome;
+                    onStage?.Invoke(HomeLoadStage.Fetch);
+                    onDetail?.Invoke($"正在加载「{siteLabel}」分类列表");
+                }
+                else
+                {
+                    onStage?.Invoke(HomeLoadStage.Connect);
+                    onDetail?.Invoke($"正在连接订阅源「{siteLabel}」");
+                    home = await runtime.CallAsync(candidate.Key, "homeContent", true);
+                    RememberHome(candidate, home);
+                    onStage?.Invoke(HomeLoadStage.Fetch);
+                    onDetail?.Invoke($"正在拉取「{siteLabel}」片库列表");
+                }
                 var homeDoc = ParseObject(home);
                 var categories = ReadCategories(homeDoc);
                 CategoryRow? chosen = null;
@@ -162,7 +195,13 @@ public static class RealCatalogService
                 var filterGroups = ReadFilters(homeDoc, chosen?.Id ?? "");
                 if (films.Count > 0)
                 {
-                    await DownloadPostersAsync(films);
+                    // 先把已在本地缓存的海报挂上（纯本地文件探测，零等待）；
+                    // 首页传 lazyPosters=true：网络下载交给卡片可见时按需触发，列表先出。
+                    AttachCachedPosters(films);
+                    if (!lazyPosters)
+                    {
+                        await DownloadPostersAsync(films);
+                    }
                     TvBoxConfigService.SelectedKey = candidate.Key;
                     return new RealHomeResult
                     {
@@ -207,8 +246,8 @@ public static class RealCatalogService
     }
 
     public static Task<RealHomeResult> LoadCategoryAsync(string siteKey, string categoryId,
-        Dictionary<string, string>? filters = null, int page = 1)
-        => LoadHomeAsync(siteKey, categoryId: categoryId, filters: filters, page: page);
+        Dictionary<string, string>? filters = null, int page = 1, bool lazyPosters = false)
+        => LoadHomeAsync(siteKey, categoryId: categoryId, filters: filters, page: page, lazyPosters: lazyPosters);
 
     /// <summary>
     /// 取一个分类（可带筛选）的一页。
@@ -254,10 +293,9 @@ public static class RealCatalogService
         // 详情缓存：同一部片 10 分钟内重复打开（从播放页返回、相关推荐来回切、重进详情页）直接复用，
         // 不再每次等壳的 detailContent（Tinydroid 上首次/冷调用可达数秒）。
         var detailKey = $"{film.RealSiteKey}|{film.RealItemId}";
-        if (DetailCache.TryGetValue(detailKey, out var cached) &&
-            DateTime.UtcNow - cached.At < DetailCacheTtl)
+        if (DetailCache.TryGet(detailKey, out var cached))
         {
-            ApplyDetail(film, cached.Raw);
+            ApplyDetail(film, cached);
             return;
         }
         var config = await TvBoxConfigService.LoadAsync();
@@ -268,19 +306,12 @@ public static class RealCatalogService
         var raw = await runtime.CallAsync(site.Key, "detailContent", new object?[] { film.RealItemId });
         if (ApplyDetail(film, raw))
         {
-            lock (DetailCache)
-            {
-                if (DetailCache.Count > 64)
-                {
-                    DetailCache.Clear();
-                }
-                DetailCache[detailKey] = (raw, DateTime.UtcNow);
-            }
+            DetailCache.Set(detailKey, raw);
         }
     }
 
-    private static readonly Dictionary<string, (string Raw, DateTime At)> DetailCache = new();
-    private static readonly TimeSpan DetailCacheTtl = TimeSpan.FromMinutes(10);
+    private static readonly TtlLruCache<string, string> DetailCache =
+        new(capacity: 64, ttl: TimeSpan.FromMinutes(10), StringComparer.Ordinal);
 
     /// <summary>详情接口返回的集数摘要（更新提醒后台扫描用，不打断用户正在进行的加载）。</summary>
     public sealed class DetailSummary
@@ -413,11 +444,28 @@ public static class RealCatalogService
         }
         var episode = line.Episodes[Math.Clamp(episodeIndex, 0, line.Episodes.Count - 1)];
         // 解析缓存：同片源+同线路+同选集在 TTL 内只打一次 jar。切线路/来回切集时不再等壳。
-        var cacheKey = $"{film.RealSiteKey}|{film.RealItemId}|{line.Name}|{episode.Url}";
-        if (PlayCache.TryGetValue(cacheKey, out var cached) &&
-            DateTime.UtcNow - cached.At < PlayCacheTtl)
+        // 必须带选集序号：部分短视源（如「爱刷」）所有集共用一个随机视频接口 URL，只按 URL 缓存会让每一集都复用第一次解析的结果。
+        var cacheKey = $"{film.RealSiteKey}|{film.RealItemId}|{line.Name}|{episodeIndex}|{episode.Url}";
+        if (PlayCache.TryGet(cacheKey, out var cachedInfo))
         {
-            return cached.Info;
+            return cachedInfo;
+        }
+
+        // 磁力 / BT 线路：优先迅雷 P2SP（TVBox 方案），失败回落 MonoTorrent 边下边播。
+        var episodeMagnet = episode.Url.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase)
+            ? episode.Url.Trim()
+            : null;
+        if (episodeMagnet is null)
+        {
+            var decoded = TryDecodeThunderUrl(episode.Url);
+            if (decoded is not null && decoded.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+            {
+                episodeMagnet = decoded;
+            }
+        }
+        if (episodeMagnet is not null)
+        {
+            return await ResolveMagnetPlayAsync(film, episodeMagnet, episode.Name).ConfigureAwait(false);
         }
 
         var config = await TvBoxConfigService.LoadAsync();
@@ -473,6 +521,25 @@ public static class RealCatalogService
                 Title = film.Title,
                 Note = reason,
             };
+        }
+        // TVBox 爬虫站（新6V / 比特 / 磁力专区等）详情里的 episode.Url 只是普通标识，
+        // 真正的磁力链接藏在 playerContent 返回的 url 里 —— 这里必须再拦一次，
+        // 否则会被当作普通 HTTP 地址喂给解析器/mpv（表现就是点播放没反应/黑屏）。
+        if (url.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ResolveMagnetPlayAsync(film, url.Trim(), episode.Name).ConfigureAwait(false);
+        }
+        if (url.StartsWith("thunder://", StringComparison.OrdinalIgnoreCase))
+        {
+            var thunderDecoded = TryDecodeThunderUrl(url);
+            if (thunderDecoded is not null)
+            {
+                if (thunderDecoded.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return await ResolveMagnetPlayAsync(film, thunderDecoded, episode.Name).ConfigureAwait(false);
+                }
+                url = thunderDecoded;
+            }
         }
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (doc.TryGetProperty("header", out var header))
@@ -536,8 +603,7 @@ public static class RealCatalogService
         try
         {
             var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo", "tvbox");
-            Directory.CreateDirectory(logDir);
-            File.AppendAllText(Path.Combine(logDir, "play.log"),
+            RollingLog.Append(Path.Combine(logDir, "play.log"),
                 $"{DateTime.Now:HH:mm:ss} site={site.Key} line={line.Name} ep={episode.Name} parse={parseHint}/{forceParse} url={url} headers={string.Join(";", headers.Select(kv => kv.Key + "=" + kv.Value))}{Environment.NewLine}");
         }
         catch
@@ -563,18 +629,77 @@ public static class RealCatalogService
     }
 
     // —— 播放地址缓存：切线路/切集回来时省掉一次 jar playerContent（网盘源一次 1~3s）——
-    private static readonly Dictionary<string, (PlayInfoDto Info, DateTime At)> PlayCache = new();
-    private static readonly TimeSpan PlayCacheTtl = TimeSpan.FromMinutes(10);
+    private static readonly TtlLruCache<string, PlayInfoDto> PlayCache =
+        new(capacity: 64, ttl: TimeSpan.FromMinutes(10), StringComparer.Ordinal);
 
     private static void Remember(string key, PlayInfoDto info)
     {
-        lock (PlayCache)
+        PlayCache.Set(key, info);
+    }
+
+    /// <summary>磁力播放统一入口（不写入 PlayCache：迅雷本地转发地址随任务/桥重建失效）。</summary>
+    private static async Task<PlayInfoDto> ResolveMagnetPlayAsync(Film film, string magnet, string? preferName)
+    {
+        try
         {
-            if (PlayCache.Count > 64)
+            var result = await MagnetEngine.OpenAsync(magnet, preferName).ConfigureAwait(false);
+            try
             {
-                PlayCache.Clear();
+                var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo", "tvbox");
+                RollingLog.Append(Path.Combine(logDir, "bt.log"),
+                    $"{DateTime.Now:HH:mm:ss} play title={film.Title} engine={result.Engine} file={result.FileName} url={result.Url}{Environment.NewLine}");
             }
-            PlayCache[key] = (info, DateTime.UtcNow);
+            catch
+            {
+            }
+            return new PlayInfoDto
+            {
+                Title = film.Title,
+                Url = result.Url,
+                Note = result.Note,
+            };
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CatClawVideo", "tvbox");
+                RollingLog.Append(Path.Combine(logDir, "bt.log"),
+                    $"{DateTime.Now:HH:mm:ss} fail title={film.Title} err={ex.Message}{Environment.NewLine}");
+            }
+            catch
+            {
+            }
+            return new PlayInfoDto
+            {
+                Title = film.Title,
+                Note = "磁力解析失败：" + ex.Message,
+            };
+        }
+    }
+
+    /// <summary>解码 TVBox 常见的 thunder:// 链接（base64("AA" + 真实地址 + "ZZ")）。</summary>
+    private static string? TryDecodeThunderUrl(string raw)
+    {
+        var s = (raw ?? "").Trim();
+        if (!s.StartsWith("thunder://", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        try
+        {
+            var b64 = s["thunder://".Length..].Trim();
+            var bytes = Convert.FromBase64String(b64);
+            var decoded = System.Text.Encoding.UTF8.GetString(bytes).Trim();
+            if (decoded.StartsWith("AA", StringComparison.Ordinal) && decoded.EndsWith("ZZ", StringComparison.Ordinal) && decoded.Length >= 4)
+            {
+                decoded = decoded[2..^2];
+            }
+            return decoded.Length > 0 ? decoded : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -884,75 +1009,138 @@ public static class RealCatalogService
     /// 现在每张海报自带 20s 全链路取消，且超时 host 直接熔断跳过其余海报。</para>
     private static readonly ConcurrentDictionary<string, byte> BadPosterHosts = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>全进程共享的海报下载并发闸（懒加载后多个卡片会同时触发，不能各开各的 5 并发）。</summary>
+    private static readonly SemaphoreSlim PosterGate = new(5);
+    /// <summary>同一张海报（按落盘路径）只允许一个在途下载，避免列表重排 / 翻页时重复请求。</summary>
+    private static readonly ConcurrentDictionary<string, Task> PosterInflight = new(StringComparer.Ordinal);
+
+    /// <summary>只挂本地已经下好的海报（不发网络）：让缓存命中的卡片立即有图可显示。</summary>
+    public static bool AttachCachedPoster(Film? film)
+    {
+        if (film is null || film.RealItemId is null)
+        {
+            return false;
+        }
+        var url = FindPic(film);
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+        var path = Path.Combine(PosterDir(), Hash(url) + ".jpg");
+        if (File.Exists(path) && new FileInfo(path).Length >= 1200)
+        {
+            film.PosterPath = path;
+            film.BackdropPath = path;
+            return true;
+        }
+        return false;
+    }
+
+    private static void AttachCachedPosters(List<Film> films)
+    {
+        foreach (var film in films)
+        {
+            AttachCachedPoster(film);
+        }
+    }
+
+    /// <summary>
+    /// 按需为单部影片下载海报（懒加载入口）：卡片真正进入可视区时才调用。
+    /// 已有本地文件 / 已熔断 host / 同海报正在下载都会直接复用，不重复发请求。
+    /// </summary>
+    public static Task EnsurePosterAsync(Film? film)
+    {
+        if (film is null || film.RealItemId is null)
+        {
+            return Task.CompletedTask;
+        }
+        var url = FindPic(film);
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return Task.CompletedTask;
+        }
+        if (!string.IsNullOrWhiteSpace(film.PosterPath) && File.Exists(film.PosterPath))
+        {
+            return Task.CompletedTask;
+        }
+        if (Uri.TryCreate(url, UriKind.Absolute, out var probeUri) &&
+            BadPosterHosts.ContainsKey(probeUri.Host))
+        {
+            return Task.CompletedTask;
+        }
+        var path = Path.Combine(PosterDir(), Hash(url) + ".jpg");
+        if (File.Exists(path) && new FileInfo(path).Length >= 1200)
+        {
+            film.PosterPath = path;
+            film.BackdropPath = path;
+            return Task.CompletedTask;
+        }
+        // Task.Run 包一层：确保字典先登记 Task，下载即使同步失败也不会在 TryRemove 之后才 Add。
+        return PosterInflight.GetOrAdd(path, _ => Task.Run(() => DownloadOnePosterAsync(film, url, path)));
+    }
+
+    private static async Task DownloadOnePosterAsync(Film film, string url, string path)
+    {
+        var acquired = false;
+        try
+        {
+            await PosterGate.WaitAsync().ConfigureAwait(false);
+            acquired = true;
+            if (!File.Exists(path) || new FileInfo(path).Length < 1200)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36");
+                // 全链路（连接 + 响应头 + body）20s 上限，body trickle 也能被取消。
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return;
+                }
+                var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
+                if (bytes.Length < 1200)
+                {
+                    return;
+                }
+                await File.WriteAllBytesAsync(path, bytes, cts.Token).ConfigureAwait(false);
+            }
+            film.PosterPath = path;
+            film.BackdropPath = path;
+        }
+        catch (OperationCanceledException)
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var badUri))
+            {
+                BadPosterHosts.TryAdd(badUri.Host, 0);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (acquired)
+            {
+                PosterGate.Release();
+            }
+            PosterInflight.TryRemove(path, out _);
+        }
+    }
+
+    /// <summary>
+    /// 批量预取（搜索预热等非首页场景）：最多等 12 秒预算，预算内下多少算多少，
+    /// 缺的海报走占位图，不影响调用方继续使用列表。
+    /// </summary>
     private static async Task DownloadPostersAsync(List<Film> films)
     {
-        using var gate = new SemaphoreSlim(5);
-        // 海报总预算：慢 host（实测 vvmp4 单连接 ~8KB/s）不能把首页切换吊几分钟。
-        // 预算内下多少算多少，缺的海报 UI 走占位图；已落盘的下次访问直接命中缓存。
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        var tasks = films.Select(async film =>
+        try
         {
-            var url = film.RealItemId is null ? null : FindPic(film);
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                return;
-            }
-            if (Uri.TryCreate(url, UriKind.Absolute, out var posterUri) &&
-                BadPosterHosts.ContainsKey(posterUri.Host))
-            {
-                return;
-            }
-            try
-            {
-                await gate.WaitAsync(budget.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            try
-            {
-                var path = Path.Combine(PosterDir(), Hash(url) + ".jpg");
-                if (!File.Exists(path) || new FileInfo(path).Length < 1200)
-                {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                    request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36");
-                    // 全链路（连接 + 响应头 + body）20s 上限，body trickle 也能被取消。
-                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                    cts.CancelAfter(TimeSpan.FromSeconds(20));
-                    using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        return;
-                    }
-                    var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token);
-                    if (bytes.Length < 1200)
-                    {
-                        return;
-                    }
-                    await File.WriteAllBytesAsync(path, bytes, cts.Token);
-                }
-                film.PosterPath = path;
-                film.BackdropPath = path;
-            }
-            catch (OperationCanceledException)
-            {
-                // 只有单张超时才熔断 host；总预算到期不算 host 的错。
-                if (!budget.IsCancellationRequested &&
-                    Uri.TryCreate(url, UriKind.Absolute, out var badUri))
-                {
-                    BadPosterHosts.TryAdd(badUri.Host, 0);
-                }
-            }
-            catch
-            {
-            }
-            finally
-            {
-                gate.Release();
-            }
-        });
-        await Task.WhenAll(tasks);
+            var all = Task.WhenAll(films.Select(EnsurePosterAsync));
+            await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(12))).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
     }
 
     private static string? FindPic(Film film) => string.IsNullOrWhiteSpace(film.RemotePosterUrl) ? null : film.RemotePosterUrl;

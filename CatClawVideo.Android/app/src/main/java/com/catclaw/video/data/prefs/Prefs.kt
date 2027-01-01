@@ -149,6 +149,32 @@ object Prefs {
     fun setHistoryMerge(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("history.merge", value).apply()
 
+    /** 可选 TMDB v3 API Key：为空时只用豆瓣资料补全。 */
+    fun tmdbApiKey(context: Context): String =
+        sp(context).getString("tmdb.apiKey", "").orEmpty()
+
+    fun setTmdbApiKey(context: Context, value: String) =
+        sp(context).edit().putString("tmdb.apiKey", value.trim()).apply()
+
+    /** WebDAV 配置云备份（坚果云 / Nextcloud / Alist 等）。 */
+    fun webDavUrl(context: Context): String =
+        sp(context).getString("webdav.url", "").orEmpty()
+
+    fun setWebDavUrl(context: Context, value: String) =
+        sp(context).edit().putString("webdav.url", value.trim()).apply()
+
+    fun webDavUser(context: Context): String =
+        sp(context).getString("webdav.user", "").orEmpty()
+
+    fun setWebDavUser(context: Context, value: String) =
+        sp(context).edit().putString("webdav.user", value.trim()).apply()
+
+    fun webDavPassword(context: Context): String =
+        sp(context).getString("webdav.password", "").orEmpty()
+
+    fun setWebDavPassword(context: Context, value: String) =
+        sp(context).edit().putString("webdav.password", value).apply()
+
     /**
      * 默认播放器（TVBox `play_type`）：2=内置 Exo、10=MX、11=Reex、12=Kodi、14=VLC。
      * 1/0/-1 一律归一为内置，见 [com.catclaw.video.data.player.ThirdPartyPlayer.normalize]。

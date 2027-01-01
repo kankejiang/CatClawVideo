@@ -188,4 +188,8 @@ public sealed class EpgRowVm
 
     public Visibility ProgressVisibility { get; init; } = Visibility.Collapsed;
     public double ProgressValue { get; init; }
+
+    /// <summary>对应的节目对象；已播且当前频道可回看时点击触发回看。</summary>
+    public LiveProgram? Program { get; init; }
+    public bool CanCatchup { get; init; }
 }

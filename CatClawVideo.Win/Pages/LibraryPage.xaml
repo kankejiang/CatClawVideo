@@ -98,6 +98,9 @@
                         <Button x:Name="TabFavorites" Style="{StaticResource ChipButtonStyle}" Click="Tab_Click" Tag="favorites">
                             <TextBlock Text="收藏" FontSize="12.5" />
                         </Button>
+                        <Button x:Name="TabDownloads" Style="{StaticResource ChipButtonStyle}" Click="Tab_Click" Tag="downloads">
+                            <TextBlock Text="离线下载" FontSize="12.5" />
+                        </Button>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                         <Button x:Name="ClearButton" Style="{StaticResource SmallGhostButtonStyle}" Height="30"

@@ -41,6 +41,12 @@
             <DoubleAnimation Storyboard.TargetName="HomeSkeleton" Storyboard.TargetProperty="Opacity"
                              From="1" To="0.55" Duration="0:0:0.9" AutoReverse="True" RepeatBehavior="Forever" />
         </Storyboard>
+
+        <!-- 分类 / 站点切换：片库骨架呼吸（与「等待片库」循环互斥使用） -->
+        <Storyboard x:Name="SkeletonPulseStoryboard">
+            <DoubleAnimation Storyboard.TargetName="HomeSkeleton" Storyboard.TargetProperty="Opacity"
+                             From="1" To="0.42" Duration="0:0:0.8" AutoReverse="True" RepeatBehavior="Forever" />
+        </Storyboard>
     </Page.Resources>
 
     <Grid>
@@ -562,6 +568,9 @@
                         Visibility="Collapsed" />
 
             <ItemsRepeater x:Name="PosterRepeater">
+                <ItemsRepeater.RenderTransform>
+                    <TranslateTransform x:Name="PosterRepeaterTransform" Y="0" />
+                </ItemsRepeater.RenderTransform>
                 <ItemsRepeater.Layout>
                     <UniformGridLayout MinItemWidth="220" MinItemHeight="430"
                                        MinColumnSpacing="16" MinRowSpacing="22" ItemsStretch="Fill" />
@@ -607,6 +616,14 @@
                     </DataTemplate>
                 </ItemsRepeater.ItemTemplate>
             </ItemsRepeater>
+
+            <!-- 分类 / 站点切换：片库加载动画（转圈 + 文案 + 骨架呼吸） -->
+            <StackPanel x:Name="HomeLoadingBanner" Orientation="Horizontal" Spacing="10"
+                        HorizontalAlignment="Center" Margin="0,22,0,0" Visibility="Collapsed">
+                <ProgressRing x:Name="HomeLoadingRing" Width="18" Height="18" IsActive="False" />
+                <TextBlock x:Name="HomeLoadingText" Text="正在加载…" Style="{StaticResource BodyMutedText}"
+                           FontSize="12.5" VerticalAlignment="Center" />
+            </StackPanel>
 
             <!-- 等待片库：片库索引骨架卡（等待态显示） -->
             <Grid x:Name="HomeSkeleton" ColumnSpacing="16" Margin="0,22,0,0" Visibility="Collapsed">
