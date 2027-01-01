@@ -159,10 +159,12 @@ fun SitePickerSheet(
         val kw = query.trim()
         if (kw.isEmpty()) sites else sites.filter { it.name.contains(kw, ignoreCase = true) }
     }
-    // 手机横屏高度很矮（通常 360~410dp）：站点弹层尽量顶满高度，并压缩标题/搜索区间距，
-    // 否则去掉系统栏与弹层头部后列表只剩两三行。竖屏保持原来的 82%。
-    val compactHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
-    val sheetHeightFraction = if (compactHeight) 0.96f else 0.82f
+    // 手机横屏 360~410dp、电视盒子横屏约 590dp，都算「矮屏」：站点弹层顶满高度、
+    // 压缩标题/搜索区间距，否则去掉系统栏与弹层头部后列表只剩三四行。
+    // 竖屏手机/平板也顺带受益，能一屏看到更多站点。
+    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val compactHeight = screenHeightDp < 700
+    val sheetHeightFraction = if (compactHeight) 0.96f else 0.90f
     // 打开时直接停在当前勾选的站点，而不是又从第 1 行开始翻。
     // 搜索后当前站点可能被过滤掉，此时回到结果顶部；清空搜索再回到当前站点。
     val listState = rememberLazyListState(
@@ -291,20 +293,20 @@ private fun SitePickerRow(
             .clip(CatClawShape.card)
             .focusRing(CatClawShape.card, scaleOnFocus = false)
             .clickable(enabled = enabled && site.playable, onClick = onClick)
-            .padding(horizontal = Space.md, vertical = 6.dp),
+            .padding(horizontal = Space.md, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = site.name,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 17.sp),
                 color = if (site.playable) colors.textPrimary else colors.textTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = site.statusNote ?: typeLabel(site),
-                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp),
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 12.sp),
                 color = if (site.playable) colors.textTertiary else colors.warning,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

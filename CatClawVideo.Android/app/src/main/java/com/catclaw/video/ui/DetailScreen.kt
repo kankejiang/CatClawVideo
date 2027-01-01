@@ -930,7 +930,9 @@ private fun DetailLandscape(
         // 左：播放器靠上，和右侧选集/信息顶端齐平；演职员名单放在播放窗下面。
         Column(
             modifier = Modifier
-                .weight(1.15f)
+                // 左右等宽：原来 1.15 让播放器偏大，16:9 之后演职员区常被压到
+                // 不足一行头像的高度。稍微收一点播放器，演职员完整显示。
+                .weight(1f)
                 .fillMaxHeight(),
         ) {
             Box(
@@ -954,14 +956,23 @@ private fun DetailLandscape(
             }
             if (cast.isNotEmpty() || !director.isNullOrBlank() || !writers.isNullOrBlank()) {
                 Spacer(Modifier.height(Space.md))
-                CastSection(
-                    cast = cast,
-                    director = director,
-                    writers = writers,
-                    onActorClick = onActorClick,
-                    firstActorFocus = firstActorFocus,
-                    episodeFocus = firstEpisodeFocus,
-                )
+                // 横屏高度有限：播放器 16:9 之后留给演职员的空间可能不足 42dp，
+                // 直接摆在 Column 里会把头像测量成扁条。这里只让演职员区自己滚动，
+                // 播放器保持固定位置。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    CastSection(
+                        cast = cast,
+                        director = director,
+                        writers = writers,
+                        onActorClick = onActorClick,
+                        firstActorFocus = firstActorFocus,
+                        episodeFocus = firstEpisodeFocus,
+                    )
+                }
             }
         }
 
@@ -970,7 +981,7 @@ private fun DetailLandscape(
             state = episodeGridState,
             columns = GridCells.Adaptive(minSize = 84.dp),
             modifier = Modifier
-                .weight(0.85f)
+                .weight(1f)
                 .fillMaxHeight(),
             contentPadding = PaddingValues(bottom = Space.lg),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
