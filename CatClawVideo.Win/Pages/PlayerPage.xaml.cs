@@ -4220,17 +4220,11 @@ public sealed partial class PlayerPage : Page
 
     private void StopMpv()
     {
-        try
-        {
-            if (_coreReady)
-            {
-                AppServices.Core.Call("player.stop");
-                AppServices.Core.Call("player.destroy");
-            }
-        }
-        catch
-        {
-        }
+        // 顺序铁律：先 player.destroy（Rust 侧同步 terminate_destroy，阻塞到旧 mpv 的渲染链拆完），
+        // 再销毁子窗口；反过来的话旧 mpv 还在往已销毁的 HWND 上画 → mpv-2.dll 0xc0000005。
+        // 不看 _coreReady：load 中途失败时实例也已经创建，同样需要销毁（slot 为空时 destroy 是空操作）。
+        try { AppServices.Core.Call("player.stop"); } catch { }
+        try { AppServices.Core.Call("player.destroy"); } catch { }
         _coreReady = false;
         _real = false;
         _mpv?.Dispose();

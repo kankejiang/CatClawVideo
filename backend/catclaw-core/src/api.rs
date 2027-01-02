@@ -112,7 +112,32 @@ fn b(args: &Value, key: &str) -> bool {
     args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
+fn trace_player(method: &str, phase: &str, args: &Value) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("catclaw-player-trace.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let brief: String = args.to_string();
+        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let tid = std::thread::current().id();
+        let _ = writeln!(f, "{ms} {:?} {method} {phase} {brief}", tid);
+    }
+}
+
 pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, String> {
+    // 排障用：CATCLAW_PLAYER_TRACE=1 时把 player.* 调用起止写 %TEMP%\catclaw-player-trace.log
+    let traced = method.starts_with("player.")
+        && std::env::var_os("CATCLAW_PLAYER_TRACE").map(|v| v == "1").unwrap_or(false);
+    if traced {
+        trace_player(method, "BEGIN", args);
+    }
+    let r = call_inner(state, method, args);
+    if traced {
+        trace_player(method, "END", args);
+    }
+    r
+}
+
+fn call_inner(state: &AppState, method: &str, args: &Value) -> Result<Value, String> {
     match method {
         "app.info" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -243,11 +268,13 @@ pub fn call(state: &AppState, method: &str, args: &Value) -> Result<Value, Strin
                         .or_else(|| v.as_str().and_then(|x| x.parse::<i64>().ok()))
                 })
                 .unwrap_or(0);
-            let p = Player::new(hwnd as isize)?;
+            // 先同步销毁旧实例再建新实例（全程持锁，避免并发 create/destroy 交叉）。
+            // 旧顺序是「先 Player::new → 再 destroy 旧的」，会出现两个 mpv 同时初始化渲染链。
             let mut slot = state.player.lock().map_err(|_| "播放器忙".to_string())?;
             if let Some(old) = slot.take() {
                 old.destroy();
             }
+            let p = Player::new(hwnd as isize)?;
             *slot = Some(p);
             Ok(json!({ "created": true }))
         }

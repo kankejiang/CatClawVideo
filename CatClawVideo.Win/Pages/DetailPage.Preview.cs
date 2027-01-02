@@ -314,7 +314,6 @@ public sealed partial class DetailPage
     {
         _previewGeneration++;
         _previewTimer?.Stop();
-        var hadCore = _previewCoreReady;
         var wasActive = _previewActive;
         if (wasActive && !handoff)
         {
@@ -324,7 +323,8 @@ public sealed partial class DetailPage
         _previewActive = false;
         _previewResolving = false;
         _previewPaused = true;
-        if (hadCore && !handoff)
+        // 同 PlayerPage.StopMpv：先同步销毁 mpv（Rust 侧阻塞到 terminate_destroy 完成）再 Dispose 子窗口。
+        if (!handoff)
         {
             try
             {

@@ -214,6 +214,11 @@ impl Player {
         if url.trim().is_empty() {
             return Err("播放地址为空".to_string());
         }
+        // 2027-01-02：壳的本地代理 m3u8（http://127.0.0.1:端口/proxy?do=m3u8&url=上游&headers=base64）
+        // 在进 mpv 前解包成上游直连，请求头由 mpv 的 http-header-fields 携带。
+        // 原因：经代理时 m3u8 把分片与 AES 密钥写回 guest 9978 再 302，这条链路在播放器里播约 10 秒
+        // 会让 mpv 内部崩在 0xc0000005（offset 0xfade83）；直连上游同一流实测稳定。
+        let (url, headers_owned) = unwrap_proxy_m3u8(url, headers);
         // ⚠ mpv 的 http-header-fields 是「逗号分隔的字符串列表」：Cookie / UA 里本身带逗号时
         // （夸克盘 Cookie 的 `Expires=Sun, 20-Dec-2026 ...`；夸克 UA 的 `(KHTML, like Gecko)`），
         // 直接 join(",") 会把一条头劈成几条 → 服务端回 HTTP 400 → 画面停在 00:00 黑屏。
@@ -230,7 +235,7 @@ impl Player {
             }
             out
         };
-        let header_text = headers
+        let header_text = headers_owned
             .iter()
             .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
             .map(|(k, v)| format!("{}: {}", esc(k), esc(v)))
@@ -238,7 +243,17 @@ impl Player {
             .join(",");
         // 先清空再设置，避免上一条流的请求头残留。
         let _ = self.set_prop("http-header-fields", &header_text);
-        let url = encode_url_spaces(url);
+        let url = encode_url_spaces(&url);
+        if std::env::var_os("CATCLAW_PLAYER_TRACE").map(|v| v == "1").unwrap_or(false) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(std::env::temp_dir().join("catclaw-player-trace.log"))
+            {
+                let _ = writeln!(f, ">>> mpv loadfile url={} header-fields={}", url, header_text);
+            }
+        }
         self.run(&["loadfile", &url, "replace"])
     }
 
@@ -402,12 +417,12 @@ impl Player {
     }
 
     pub fn destroy(self) {
-        let api = self.api;
-        let h = self.handle as usize;
-        // terminate_destroy 会等 demuxer 线程退出，放到后台避免卡 UI。
-        std::thread::spawn(move || unsafe {
-            (api.terminate_destroy)(h as MpvHandle);
-        });
+        // 同步销毁：mpv_terminate_destroy 会阻塞到 demuxer/解码/渲染线程全部退出、渲染链拆完才返回。
+        // 2027-01-02 切源闪退根因：这里原来把 terminate_destroy 扔到后台线程后立即返回，调用方
+        // （StopMpv）随即 DestroyWindow 拆掉 mpv 子窗口、并立刻 player.create 建新的实例 ——
+        // 旧实例还在访问已销毁的窗口/swapchain，与新的 D3D11 渲染链重叠 → mpv-2.dll 0xc0000005。
+        // 宁可多等一两百毫秒同步拆干净，也不要两个 mpv 生命周期交叉。
+        unsafe { (self.api.terminate_destroy)(self.handle) };
     }
 }
 
@@ -423,6 +438,122 @@ fn encode_url_spaces(url: &str) -> String {
     } else {
         url.to_string()
     }
+}
+
+
+/// 把壳的本地代理 m3u8 解包成上游直连地址 + 请求头。非本地代理 / 非 m3u8 原样返回。
+fn unwrap_proxy_m3u8(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> (String, BTreeMap<String, String>) {
+    let s = url.trim();
+    let is_local = s.starts_with("http://127.0.0.1:") || s.starts_with("http://localhost:");
+    if !is_local {
+        return (url.to_string(), headers.clone());
+    }
+    let Some(qpos) = s.find('?') else {
+        return (url.to_string(), headers.clone());
+    };
+    if !s[..qpos].ends_with("/proxy") {
+        return (url.to_string(), headers.clone());
+    }
+    let mut inner: Option<String> = None;
+    let mut do_val = String::new();
+    let mut hdr_b64: Option<String> = None;
+    for part in s[qpos + 1..].split('&') {
+        let mut it = part.splitn(2, '=');
+        let k = percent_decode(it.next().unwrap_or(""));
+        let v = percent_decode(it.next().unwrap_or(""));
+        match k.as_str() {
+            "url" => inner = Some(v),
+            "do" => do_val = v,
+            "headers" => hdr_b64 = Some(v),
+            _ => {}
+        }
+    }
+    let Some(inner) = inner else {
+        return (url.to_string(), headers.clone());
+    };
+    let is_m3u8 = do_val.eq_ignore_ascii_case("m3u8") || inner.to_lowercase().contains(".m3u8");
+    if !is_m3u8 || !(inner.starts_with("http://") || inner.starts_with("https://")) {
+        return (url.to_string(), headers.clone());
+    }
+    let mut merged = headers.clone();
+    if let Some(b) = hdr_b64 {
+        if !b.is_empty() {
+            if let Some(bytes) = base64_decode(&b) {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                for (k, v) in parse_header_blob(&text) {
+                    merged.insert(k, v);
+                }
+            }
+        }
+    }
+    (inner, merged)
+}
+
+fn percent_decode(s: &str) -> String {
+    urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string())
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for &c in s.as_bytes() {
+        if c == b'=' || c.is_ascii_whitespace() {
+            continue;
+        }
+        let v = val(c)?;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 解析 "User-Agent:xxx;webank/1.0;Referer:yyy"：分号后形如 "Header:" 才开新键，其余拼回上一项的值。
+fn parse_header_blob(text: &str) -> Vec<(String, String)> {
+    let mut result: Vec<(String, String)> = Vec::new();
+    for seg in text.split(';') {
+        let seg_t = seg.trim();
+        if seg_t.is_empty() {
+            continue;
+        }
+        let head_ok = match seg_t.find(':') {
+            Some(ci) if ci > 0 && ci < 32 => {
+                let k = &seg_t[..ci];
+                k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            }
+            _ => false,
+        };
+        if head_ok {
+            let ci = seg_t.find(':').unwrap();
+            let k = seg_t[..ci].trim().to_string();
+            // 头值在壳的编码里又套了一层 URL 编码（形如 http%3A%2F%2F…、Mozilla%2F5.0+%28…），
+            // 不还原会把编码串直接发给上游 → 防盗链 403。
+            let raw_v = seg_t[ci + 1..].trim().replace('+', " ");
+            let v = percent_decode(&raw_v);
+            result.push((k, v));
+        } else if let Some(last) = result.last_mut() {
+            last.1.push(';');
+            last.1.push_str(seg_t);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
