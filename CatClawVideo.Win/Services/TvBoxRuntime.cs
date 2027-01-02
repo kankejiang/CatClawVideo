@@ -2359,6 +2359,16 @@ public sealed class TvBoxRuntime : IDisposable
 
         // 1) 启动或接管 Tinydroid 进程
         var proc = FindTinydroidProcess();
+        // 2027-01-02：adb 端口固定 23333（默认 5555 常被别的模拟器占，实测 Androws.exe）。
+        // 已有 Tinydroid 进程若没在 23333 上监听 adb（旧版应用起的还是 5555，或 adb 绑定失败），
+        // 结束它重新用 --adb 23333 拉起 —— 否则会一直卡在「等待 Tinydroid 的 adb 就绪」。
+        if (proc is not null && !proc.HasExited
+            && !IsTcpPortOpen("127.0.0.1", TinydroidRuntimeService.AdbPort))
+        {
+            LoadLog($"TINYDROID 已有进程 pid={proc.Id} 未在 {TinydroidRuntimeService.AdbPort} 上监听 adb → 结束并重新启动");
+            try { proc.Kill(entireProcessTree: true); proc.WaitForExit(5000); } catch { }
+            proc = null;
+        }
         if (proc is null || proc.HasExited)
         {
             SetArtStartupStatus("正在启动 Tinydroid 运行时…");
@@ -2372,6 +2382,9 @@ public sealed class TvBoxRuntime : IDisposable
                 WindowStyle = ProcessWindowStyle.Hidden,
                 CreateNoWindow = true,
             };
+            // 指定 adb 端口（默认 5555 会被别的模拟器占用）
+            psi.ArgumentList.Add("--adb");
+            psi.ArgumentList.Add(TinydroidRuntimeService.AdbPort.ToString());
             proc = Process.Start(psi) ?? throw new InvalidOperationException("Tinydroid 进程启动失败");
             _artHostExternal = false;
             _tinydroidOwned = true;
@@ -2391,7 +2404,7 @@ public sealed class TvBoxRuntime : IDisposable
             TinydroidRuntimeService.StartWindowWatcher();
         }
 
-        // 2) 等 adb 端口 127.0.0.1:5555 就绪
+        // 2) 等 adb 端口 127.0.0.1:23333 就绪
         SetArtStartupStatus("正在等待 Tinydroid 的 adb 就绪…");
         AdbClient adb;
         var sw = Stopwatch.StartNew();
@@ -2403,7 +2416,7 @@ public sealed class TvBoxRuntime : IDisposable
             }
             try
             {
-                adb = await AdbClient.ConnectAsync("127.0.0.1", 5555, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                adb = await AdbClient.ConnectAsync("127.0.0.1", TinydroidRuntimeService.AdbPort, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
                 break;
             }
             catch (Exception ex)
@@ -2414,7 +2427,7 @@ public sealed class TvBoxRuntime : IDisposable
                 }
                 if (sw.Elapsed > TimeSpan.FromSeconds(90))
                 {
-                    throw new InvalidOperationException("等待 Tinydroid adb 端口超时（127.0.0.1:5555）：" + ex.Message);
+                    throw new InvalidOperationException($"等待 Tinydroid adb 端口超时（127.0.0.1:{TinydroidRuntimeService.AdbPort}）：" + ex.Message);
                 }
                 await Task.Delay(500).ConfigureAwait(false);
             }
@@ -2494,7 +2507,8 @@ public sealed class TvBoxRuntime : IDisposable
             }
             if (bridgeSw.Elapsed > TimeSpan.FromSeconds(90))
             {
-                throw new InvalidOperationException("Tinydroid 桥进程未在 19600 上应答（可查看设备 logcat：adb -s localhost:5555 logcat）");
+                throw new InvalidOperationException(
+                    $"Tinydroid 桥进程未在 19600 上应答（可查看设备 logcat：adb -s localhost:{TinydroidRuntimeService.AdbPort} logcat）");
             }
             if (!reconnected && bridgeSw.Elapsed > TimeSpan.FromSeconds(12))
             {
@@ -2506,7 +2520,7 @@ public sealed class TvBoxRuntime : IDisposable
                 try { adb.Dispose(); } catch { }
                 try
                 {
-                    adb = await AdbClient.ConnectAsync("127.0.0.1", 5555, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    adb = await AdbClient.ConnectAsync("127.0.0.1", TinydroidRuntimeService.AdbPort, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
                     _tinydroidAdb = adb;
                     _tinydroidBridgeForwarder = new AdbForwarder(adb, 19600);
                     _tinydroidProxyForwarder = new AdbForwarder(adb, 9978);
@@ -2585,6 +2599,22 @@ public sealed class TvBoxRuntime : IDisposable
         }
         catch
         {
+        }
+    }
+
+    /// <summary>探测本机端口能否连上（判断 Tinydroid adb 是否已经在目标端口上监听）。</summary>
+    private static bool IsTcpPortOpen(string host, int port, int timeoutMs = 600)
+    {
+        try
+        {
+            using var c = new TcpClient();
+            using var cts = new CancellationTokenSource(timeoutMs);
+            c.ConnectAsync(host, port, cts.Token).AsTask().GetAwaiter().GetResult();
+            return c.Connected;
+        }
+        catch
+        {
+            return false;
         }
     }
 

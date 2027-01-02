@@ -31,6 +31,14 @@ public sealed record TinydroidRuntimeStatus(
 public static class TinydroidRuntimeService
 {
     public const string Version = "v0.11.4";
+
+    /// <summary>
+    /// Tinydroid 内置 adb 的监听端口（启动参数 <c>--adb PORT</c>）。
+    /// <para>2027-01-02：从默认 5555 改到 23333 —— 本机 5555 被别的 Android 模拟器（实测 Androws.exe）
+    /// 占着时，Tinydroid 绑不上（tinydroid.log：<c>adb: port 5555: os error 10013</c>），应用会永远卡在
+    /// 「等待 Tinydroid 的 adb 就绪」。改用小众端口避免和模拟器撞车。</para>
+    /// </summary>
+    public const int AdbPort = 23333;
     public const string AssetName = "tinydroid-" + Version + ".zip";
     public const string ReleaseBaseUrl =
         "https://github.com/zhinea/tinydroid/releases/download/" + Version + "/" + AssetName;

@@ -8,7 +8,7 @@ using System.Threading.Channels;
 namespace CatClawVideo.Win.Services;
 
 /// <summary>
-/// 极简 ADB 客户端（直连 127.0.0.1:5555 的明文 adbd）。
+/// 极简 ADB 客户端（直连 127.0.0.1 的明文 adbd；Tinydroid 的 adb 端口见 TinydroidRuntimeService.AdbPort = 23333）。
 /// <para>Tinydroid 的 adb 只监听本机且不要求 RSA 签名，所以不需要随包带 adb.exe：
 /// 这里直接实现 adb 传输协议（CNXN/OPEN/OKAY/WRTE/CLSE），用于：</para>
 /// <list type="bullet">
