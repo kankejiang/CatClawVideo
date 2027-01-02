@@ -546,8 +546,14 @@ public final class Art {
             Object sp = key == null ? null : Server.spiderOf(key);
             System.err.println("[art] proxy:" + port + " ← " + line + " → "
                     + (sp == null ? "没有对应爬虫" : "四步分派 " + sp.getClass().getSimpleName()));
-            if (sp == null && ("ck".equals(q.get("do")) || "danmu".equals(q.get("do")))) {
-                // 壳的两种无 site 回调：
+            String doVal = q.get("do");
+            boolean probeDo = "ck".equals(doVal) || "danmu".equals(doVal);
+            // 2027-01-02：do=m3u8（荐片 VIP 线路这类壳自产的「带请求头 m3u8 代理」地址）同样没有 site 参数，
+            // 多壳共存时 sp==null ⇒ 404「no spider for site」⇒ mpv 黑屏（历史日志 6/6 次全是「没有对应爬虫」）。
+            // 和 ck/danmu 一样逐壳试，谁应答用谁；但它不是探活，全都不接时必须回 404
+            // （回 200 "ok" 会被 mpv 当 m3u8 解析 → 还是黑屏）。
+            if (sp == null && doVal != null && (probeDo || "m3u8".equals(doVal))) {
+                // 壳的无 site 回调：
                 // ① do=ck —— adjustPort 探测（找「有服务应答」的端口，失败记 -1 → 播放地址必挂）
                 // ② do=danmu&url=<json> —— push 型聚合条目（seed 等）的播放解析入口：壳的
                 //    ProxyOrigin 解析 url 里的网盘链接 → 起流服务。真机上都由壳自己的服务应答；
@@ -557,9 +563,10 @@ public final class Art {
                     if (cand == null) continue;
                     Object[] r = Server.jarProxy(cand, q);
                     if (r == null) r = Server.proxyDispatch(cand, new java.util.HashMap<String, String>(q));
-                    if (r != null && r.length >= 3) { System.err.println("[art] " + q.get("do") + " 回调由 " + k + " 应答"); writeResult(out, r); return; }
+                    if (r != null && r.length >= 3) { System.err.println("[art] " + doVal + " 回调由 " + k + " 应答"); writeResult(out, r); return; }
                 }
-                writeText(out, 200, "ok");   // 全都不接也回 200：探测要的只是「有服务应答」
+                if (probeDo) writeText(out, 200, "ok");
+                else writeText(out, 404, "no spider for site");
                 return;
             }
             if (sp == null) { writeText(out, 404, "no spider for site"); return; }
@@ -739,6 +746,13 @@ public final class Art {
             } catch (Throwable ignored) { }
         }
         java.util.Collections.sort(out);
+        // 2027-01-02：Tinydroid 下 /proc/net/tcp 读不到（或没有 0A 行）→ 这里空表 ⇒ sweepStreams
+        // 直接 return null ⇒「66xx 全段扫描」形同虚设。实测：玩偶的流服务在 6679，而 gp 默认 6678
+        // 是「立播」的流服务，处理夸父盘请求时 handler NPE（读 null 数组）→ 502 黑屏。
+        // 兜底：按壳的端口段 6677..6699 枚举（没监听的端口 connect 立即 ECONNREFUSED，不拖时间）。
+        if (out.isEmpty()) {
+            for (int p = 6677; p <= 6699; p++) out.add(p);
+        }
         return out;
     }
 

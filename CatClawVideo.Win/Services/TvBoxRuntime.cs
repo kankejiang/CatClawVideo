@@ -1421,6 +1421,8 @@ public sealed class TvBoxRuntime : IDisposable
     private AdbForwarder? _tinydroidBridgeForwarder;
     private AdbForwarder? _tinydroidProxyForwarder;
     private AdbForwarder? _tinydroidGoProxyForwarder;
+    /// <summary>固定绑宿主 127.0.0.1:9978 → guest 9978 的转发器（壳 m3u8 正文里的分片地址写死 9978）。</summary>
+    private AdbForwarder? _tinydroidProxyFixedForwarder;
     private StreamWriter? _artOut;
     private volatile bool _artReady;
     private TcpClient? _artClient;
@@ -2470,6 +2472,11 @@ public sealed class TvBoxRuntime : IDisposable
         _tinydroidBridgeForwarder = new AdbForwarder(adb, 19600);
         _tinydroidProxyForwarder = new AdbForwarder(adb, 9978);
         _tinydroidGoProxyForwarder = new AdbForwarder(adb, 5266);
+        // 2027-01-02：m3u8 正文里的分片地址写死 guest 回环 http://127.0.0.1:9978/proxy?do=seg…
+        // （荐片等壳的 m3u8 代理返回的播放列表就是这样），宿主侧没有 9978 → mpv 拉不到分片 → 黑屏。
+        // 额外绑一个固定 127.0.0.1:9978 → guest 9978 的转发器兜住它（端口被占就跳过，不致命）。
+        try { _tinydroidProxyFixedForwarder = new AdbForwarder(adb, 9978, 9978); }
+        catch { _tinydroidProxyFixedForwarder = null; }
         var port = _tinydroidBridgeForwarder.LocalPort;
         _artProxyPort = _tinydroidProxyForwarder.LocalPort;
         _artGoProxyPort = _tinydroidGoProxyForwarder.LocalPort;
@@ -2525,6 +2532,8 @@ public sealed class TvBoxRuntime : IDisposable
                     _tinydroidBridgeForwarder = new AdbForwarder(adb, 19600);
                     _tinydroidProxyForwarder = new AdbForwarder(adb, 9978);
                     _tinydroidGoProxyForwarder = new AdbForwarder(adb, 5266);
+                    try { _tinydroidProxyFixedForwarder = new AdbForwarder(adb, 9978, 9978); }
+                    catch { _tinydroidProxyFixedForwarder = null; }
                     port = _tinydroidBridgeForwarder.LocalPort;
                     _artProxyPort = _tinydroidProxyForwarder.LocalPort;
                     _artGoProxyPort = _tinydroidGoProxyForwarder.LocalPort;
@@ -2648,9 +2657,11 @@ public sealed class TvBoxRuntime : IDisposable
         try { _tinydroidBridgeForwarder?.Dispose(); } catch { }
         try { _tinydroidProxyForwarder?.Dispose(); } catch { }
         try { _tinydroidGoProxyForwarder?.Dispose(); } catch { }
+        try { _tinydroidProxyFixedForwarder?.Dispose(); } catch { }
         _tinydroidBridgeForwarder = null;
         _tinydroidProxyForwarder = null;
         _tinydroidGoProxyForwarder = null;
+        _tinydroidProxyFixedForwarder = null;
         try { _tinydroidAdb?.Dispose(); } catch { }
         _tinydroidAdb = null;
     }

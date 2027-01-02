@@ -46,7 +46,8 @@ $rc = $LASTEXITCODE
 Pop-Location
 if ($rc -ne 0) { throw 'bridge build failed (see .zwork\tinydroid-apk\bridge_build.log)' }
 
-Get-ChildItem $out -Force | Where-Object { $_.Name -ne 'bridge_build.log' } | Remove-Item -Recurse -Force
+$stale = @(Get-ChildItem $out -Force | Where-Object { $_.Name -ne 'bridge_build.log' })
+if ($stale.Count -gt 0) { $stale | Remove-Item -Recurse -Force }
 New-Item -ItemType Directory -Path (Join-Path $out 'classes') | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $out 'dex') | Out-Null
 

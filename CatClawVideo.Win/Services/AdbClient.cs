@@ -492,11 +492,12 @@ internal sealed class AdbForwarder : IDisposable
 
     public int LocalPort { get; }
 
-    public AdbForwarder(AdbClient adb, int devicePort)
+    public AdbForwarder(AdbClient adb, int devicePort, int localPort = 0)
     {
         _adb = adb;
         _devicePort = devicePort;
-        _listener = new TcpListener(IPAddress.Loopback, 0);
+        // localPort=0 → 系统分配随机端口；>0 → 固定绑该端口（如 9978，接住壳 m3u8 正文里的 127.0.0.1:9978）
+        _listener = new TcpListener(IPAddress.Loopback, localPort);
         _listener.Start();
         LocalPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _ = Task.Run(AcceptLoopAsync);
