@@ -354,7 +354,7 @@ public static class TvBoxConfigService
             var inner = ex.InnerException is null
                 ? ""
                 : $" | inner={ex.InnerException.GetType().Name}: {ex.InnerException.Message}";
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(dir, "load-errors.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} IMPORT-FAIL url={url} {ex.GetType().Name}: {ex.Message}{inner}{Environment.NewLine}");
         }
@@ -563,17 +563,20 @@ public static class TvBoxConfigService
             : stem.Length <= 60 ? stem : stem[..60];
     }
 
-    private static string BuildPythonSourceConfig(string scriptPath, string name)
+    private static string BuildPythonSourceConfig(string scriptPath, string name, string? id = null)
     {
+        var keyId = string.IsNullOrWhiteSpace(id)
+            ? Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    Encoding.UTF8.GetBytes(scriptPath)))[..10].ToLowerInvariant()
+            : id.Trim();
         var root = new JsonObject
         {
             ["sites"] = new JsonArray
             {
                 new JsonObject
                 {
-                    ["key"] = "local_py_" + Convert.ToHexString(
-                        System.Security.Cryptography.SHA256.HashData(
-                            Encoding.UTF8.GetBytes(scriptPath)))[..10].ToLowerInvariant(),
+                    ["key"] = "local_py_" + keyId,
                     ["name"] = name,
                     ["type"] = 3,
                     ["api"] = scriptPath,
@@ -643,7 +646,9 @@ public static class TvBoxConfigService
             var path = CurrentImportPath;
             if (string.IsNullOrWhiteSpace(path))
             {
-                return "还没有片源";
+                var enabledPython = LoadPythonSources()
+                    .FirstOrDefault(x => x.Enabled && File.Exists(x.ScriptPath));
+                return string.IsNullOrWhiteSpace(enabledPython?.Name) ? "还没有片源" : enabledPython!.Name;
             }
             var hit = LoadImports().FirstOrDefault(x =>
                 string.Equals(x.CachePath, path, StringComparison.OrdinalIgnoreCase));
@@ -654,6 +659,7 @@ public static class TvBoxConfigService
     /// <summary>从本地快照装载一条已导入的订阅（重启后切站点用，不再打网络）。</summary>
     public static async Task<TvBoxConfigDoc> LoadFromCacheAsync(string cachePath, bool activate = false)
     {
+        EnsurePythonImportsMigrated();
         if (!File.Exists(cachePath))
         {
             throw new FileNotFoundException("订阅快照已丢失，请重新导入这个地址", cachePath);
@@ -967,6 +973,403 @@ public static class TvBoxConfigService
         }
     }
 
+    // ── 独立 Python 脚本源列表 ─────────────────────────────────────
+    // 和订阅分开保存：多个 .py 可同时启用，启用后的站点会合并进全局站点列表，
+    // 首页「切换站点」/源配置「切换站点」都能与订阅站点自由切换。
+
+    public sealed record PythonSourceRecord(
+        string Id, string Name, string ScriptPath, bool Enabled, DateTimeOffset AddedAt);
+
+    private static string PythonSourcesPath() => Path.Combine(DataRoot(), "python-sources.json");
+
+    private static bool IsOwnedPythonScriptPath(string path)
+    {
+        try
+        {
+            var root = Path.GetFullPath(Path.Combine(DataRoot(), "python-sources"));
+            var full = Path.GetFullPath(path);
+            return full.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string PythonSourceIdForPath(string scriptPath)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(scriptPath)))[..10].ToLowerInvariant();
+
+    public static IReadOnlyList<PythonSourceRecord> LoadPythonSources()
+    {
+        lock (ImportsGate)
+        {
+            try
+            {
+                var path = PythonSourcesPath();
+                if (!File.Exists(path))
+                {
+                    return Array.Empty<PythonSourceRecord>();
+                }
+                var stored = JsonSerializer.Deserialize<List<PythonSourceRecord>>(
+                    File.ReadAllText(path, Encoding.UTF8));
+                if (stored is null)
+                {
+                    return Array.Empty<PythonSourceRecord>();
+                }
+                return stored
+                    .Where(x => !string.IsNullOrWhiteSpace(x.Id) && !string.IsNullOrWhiteSpace(x.ScriptPath))
+                    .Select(x => x with { ScriptPath = FromStoredPath(x.ScriptPath) })
+                    .ToList();
+            }
+            catch
+            {
+                return Array.Empty<PythonSourceRecord>();
+            }
+        }
+    }
+
+    private static void WritePythonSources(IEnumerable<PythonSourceRecord> items)
+    {
+        lock (ImportsGate)
+        {
+            var stored = items
+                .Select(x => x with { ScriptPath = ToStoredPath(x.ScriptPath) })
+                .ToList();
+            var path = PythonSourcesPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = path + ".tmp";
+            var json = JsonSerializer.Serialize(stored,
+                new JsonSerializerOptions { WriteIndented = true });
+            Exception? last = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    File.Move(tmp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    Thread.Sleep(80);
+                }
+            }
+            throw last ?? new IOException("写入 python-sources.json 失败");
+        }
+    }
+
+    /// <summary>新增/更新一条本地 Python 脚本源；同路径或同 id 只保留一条，新导入默认启用。</summary>
+    public static PythonSourceRecord? SavePythonSource(
+        string scriptPath, string? name = null, string? preferredId = null, bool enable = true)
+    {
+        try
+        {
+            var full = Path.GetFullPath(scriptPath);
+            if (!File.Exists(full))
+            {
+                return null;
+            }
+            var cleanName = string.IsNullOrWhiteSpace(name)
+                ? Path.GetFileNameWithoutExtension(full)
+                : name.Trim();
+            if (cleanName.Length > 60) cleanName = cleanName[..60];
+            lock (ImportsGate)
+            {
+                var list = LoadPythonSources().ToList();
+                var index = list.FindIndex(x =>
+                    (!string.IsNullOrWhiteSpace(preferredId) &&
+                     string.Equals(x.Id, preferredId, StringComparison.OrdinalIgnoreCase)) ||
+                    string.Equals(Path.GetFullPath(x.ScriptPath), full, StringComparison.OrdinalIgnoreCase));
+                if (index >= 0)
+                {
+                    var old = list[index];
+                    var updated = old with
+                    {
+                        Name = cleanName.Length > 0 ? cleanName : old.Name,
+                        ScriptPath = full,
+                        Enabled = enable || old.Enabled,
+                        AddedAt = old.AddedAt == default ? DateTimeOffset.Now : old.AddedAt,
+                    };
+                    list[index] = updated;
+                    WritePythonSources(list);
+                    return updated;
+                }
+                var record = new PythonSourceRecord(
+                    string.IsNullOrWhiteSpace(preferredId) ? PythonSourceIdForPath(full) : preferredId,
+                    cleanName.Length > 0 ? cleanName : Path.GetFileNameWithoutExtension(full),
+                    full,
+                    enable,
+                    DateTimeOffset.Now);
+                list.Add(record);
+                WritePythonSources(list);
+                return record;
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool SetPythonSourceEnabled(string id, bool enabled)
+    {
+        try
+        {
+            lock (ImportsGate)
+            {
+                var list = LoadPythonSources().ToList();
+                var index = list.FindIndex(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (index < 0)
+                {
+                    return false;
+                }
+                list[index] = list[index] with { Enabled = enabled };
+                WritePythonSources(list);
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void RemovePythonSource(string id)
+    {
+        try
+        {
+            PythonSourceRecord? removed = null;
+            lock (ImportsGate)
+            {
+                var list = LoadPythonSources().ToList();
+                removed = list.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (removed is null)
+                {
+                    return;
+                }
+                list.RemoveAll(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+                WritePythonSources(list);
+                if (list.Any(x => string.Equals(Path.GetFullPath(x.ScriptPath),
+                        Path.GetFullPath(removed.ScriptPath), StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+            }
+            // 只清理应用自己复制进来的脚本副本，用户原路径里的 .py 不动
+            if (IsOwnedPythonScriptPath(removed.ScriptPath))
+            {
+                try
+                {
+                    File.Delete(removed.ScriptPath);
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>已启用的 Python 脚本对应的站点（脚本文件不存在时跳过）。</summary>
+    public static IReadOnlyList<TvBoxSiteConfig> EnabledPythonSiteConfigs()
+    {
+        var result = new List<TvBoxSiteConfig>();
+        foreach (var record in LoadPythonSources())
+        {
+            if (!record.Enabled || string.IsNullOrWhiteSpace(record.ScriptPath) ||
+                !File.Exists(record.ScriptPath))
+            {
+                continue;
+            }
+            try
+            {
+                var configText = BuildPythonSourceConfig(record.ScriptPath, record.Name, record.Id);
+                var doc = Parse(configText, "python:" + record.Id);
+                result.AddRange(doc.Sites);
+            }
+            catch
+            {
+                // 单个脚本配置损坏不影响其它脚本和订阅站点
+            }
+        }
+        return result;
+    }
+
+    /// <summary>把已启用的 Python 脚本站点并入基础订阅配置；无基础订阅时也能仅凭脚本源工作。</summary>
+    private static TvBoxConfigDoc WithEnabledPythonSites(TvBoxConfigDoc? doc)
+    {
+        var pythonSites = EnabledPythonSiteConfigs();
+        if (pythonSites.Count == 0)
+        {
+            return doc ?? new TvBoxConfigDoc();
+        }
+        if (doc is null)
+        {
+            return new TvBoxConfigDoc { Sites = pythonSites.ToList() };
+        }
+        var used = new HashSet<string>(doc.Sites.Select(x => x.Key), StringComparer.OrdinalIgnoreCase);
+        var sites = doc.Sites.ToList();
+        foreach (var site in pythonSites)
+        {
+            if (used.Add(site.Key))
+            {
+                sites.Add(site);
+            }
+        }
+        return new TvBoxConfigDoc
+        {
+            Spider = doc.Spider,
+            Sites = sites,
+            VipFlags = doc.VipFlags,
+            ParseRules = doc.ParseRules,
+            DanmakuTemplate = doc.DanmakuTemplate,
+            RawPath = doc.RawPath,
+        };
+    }
+
+    /// <summary>当前是否有可加载的源：基础订阅快照，或至少一个已启用且脚本仍在的 Python 源。</summary>
+    public static bool HasUsableSource()
+        => !string.IsNullOrWhiteSpace(CurrentImportPath)
+           || LoadImports().Any(x => File.Exists(x.CachePath))
+           || LoadPythonSources().Any(x => x.Enabled && File.Exists(x.ScriptPath));
+
+    private static string? LocalPythonScriptPathOf(TvBoxSiteConfig site)
+    {
+        var raw = site.Api.Trim();
+        if (!raw.EndsWith(".py", StringComparison.OrdinalIgnoreCase) &&
+            !raw.Contains(".py?", StringComparison.OrdinalIgnoreCase))
+        {
+            var jar = site.Jar?.Trim() ?? "";
+            if (jar.EndsWith(".py", StringComparison.OrdinalIgnoreCase) ||
+                jar.Contains(".py?", StringComparison.OrdinalIgnoreCase))
+            {
+                raw = jar;
+            }
+        }
+        raw = raw.Split(';')[0].Trim();
+        if (raw.Length == 0) return null;
+        try
+        {
+            if (raw.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                raw = new Uri(raw).LocalPath;
+            }
+            return File.Exists(raw) ? Path.GetFullPath(raw) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool _pythonImportsMigrated;
+
+    public static bool TryMigrateImportedPythonSource(string url)
+    {
+        var item = LoadImports().FirstOrDefault(x =>
+            string.Equals(x.Url, url, StringComparison.OrdinalIgnoreCase));
+        return item is not null && TryMigrateImportedPythonSource(item);
+    }
+
+    private static bool TryMigrateImportedPythonSource(ImportedSource item)
+    {
+        if (string.IsNullOrWhiteSpace(item.CachePath) || !File.Exists(item.CachePath))
+        {
+            return false;
+        }
+        TvBoxConfigDoc doc;
+        try
+        {
+            doc = Parse(File.ReadAllText(item.CachePath, Encoding.UTF8), item.CachePath);
+        }
+        catch
+        {
+            return false;
+        }
+        if (doc.Sites.Count != 1)
+        {
+            return false;
+        }
+        var site = doc.Sites[0];
+        if (!PythonSpiderRuntime.IsPythonSite(site))
+        {
+            return false;
+        }
+        var scriptPath = LocalPythonScriptPathOf(site);
+        if (scriptPath is null && item.Url.EndsWith(".py", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(item.Url))
+        {
+            scriptPath = Path.GetFullPath(item.Url);
+        }
+        if (scriptPath is null)
+        {
+            return false;
+        }
+        var preferredId = site.Key.StartsWith("local_py_", StringComparison.OrdinalIgnoreCase)
+            ? site.Key["local_py_".Length..]
+            : null;
+        var name = string.IsNullOrWhiteSpace(item.Name) ? site.Name : item.Name;
+        if (SavePythonSource(scriptPath, name, preferredId, enable: true) is null)
+        {
+            return false;
+        }
+        RemoveImported(item.Url);
+        try
+        {
+            var sourceDir = Path.GetFullPath(SourceDir());
+            var cacheFull = Path.GetFullPath(item.CachePath);
+            if (cacheFull.StartsWith(sourceDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(cacheFull);
+            }
+        }
+        catch
+        {
+        }
+        if (string.Equals(ReadActiveSourcePath(), item.CachePath, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var active = ActiveSourcePath();
+                if (File.Exists(active)) File.Delete(active);
+            }
+            catch
+            {
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 老版本把独立 .py 包成单站订阅塞进订阅列表；启动时把这些本地 Python 订阅迁到独立列表。
+    /// 只迁移本地单站 type=3/.py 配置，普通订阅里在线的 Python 站点不受影响。
+    /// </summary>
+    public static void EnsurePythonImportsMigrated(bool rescan = false)
+    {
+        if (!rescan)
+        {
+            if (_pythonImportsMigrated) return;
+            _pythonImportsMigrated = true;
+        }
+        try
+        {
+            foreach (var item in LoadImports())
+            {
+                TryMigrateImportedPythonSource(item);
+            }
+        }
+        catch
+        {
+            // 迁移失败不阻断启动，旧订阅行仍保留，可手动重新导入
+        }
+    }
+
     /// <summary>这条订阅里有没有桌面 JVM 装不起来的加固站（ftyguard 一类）。</summary>
     public static string? GuardBlockedReason(TvBoxConfigDoc doc)    {
         if (doc.Sites.Count == 0)
@@ -999,6 +1402,7 @@ public static class TvBoxConfigService
 
     public static async Task<TvBoxConfigDoc> LoadAsync(bool refresh = false)
     {
+        EnsurePythonImportsMigrated();
         // 启动时优先恢复「上次启用的导入订阅」：否则重启后源列表是空的，
         // 用户会以为自己启用的源没生效。
         if (!refresh)
@@ -1008,7 +1412,7 @@ public static class TvBoxConfigService
             {
                 if (_config is not null)
                 {
-                    return _config;
+                    return WithEnabledPythonSites(_config);
                 }
                 saved = _configCachePath.Length > 0 ? _configCachePath : ReadActiveSourcePath();
             }
@@ -1016,25 +1420,34 @@ public static class TvBoxConfigService
             {
                 try
                 {
-                    return await LoadFromCacheAsync(saved, activate: true);
+                    var restored = await LoadFromCacheAsync(saved, activate: true);
+                    return WithEnabledPythonSites(restored);
                 }
                 catch
                 {
-                    // 快照坏了就落回默认源
+                    // 快照坏了就落回没有基础订阅；仍有启用的 Python 脚本源时继续可用
                 }
             }
         }
 
         lock (Gate)
         {
-            if (!refresh && _config is not null)
+            if (_config is not null)
             {
-                return _config;
+                return WithEnabledPythonSites(_config);
             }
         }
 
+        // 没有普通订阅快照时，只要启用了 Python 脚本源就返回只含这些脚本站点的配置，
+        // 让纯 Python 源用户也能直接进首页并自由切站。
+        var pythonOnly = WithEnabledPythonSites(null);
+        if (pythonOnly.Sites.Count > 0)
+        {
+            return pythonOnly;
+        }
+
         // 没有用户导入的订阅就没有片源：不回落到任何内置源。
-        throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅");
+        throw new InvalidOperationException("还没有片源，先在「设置 → 片源管理」里接入一个订阅或 Python 脚本源");
     }
 
     /// <summary>
@@ -1423,6 +1836,9 @@ public sealed class TvBoxRuntime : IDisposable
     private AdbForwarder? _tinydroidGoProxyForwarder;
     /// <summary>固定绑宿主 127.0.0.1:9978 → guest 9978 的转发器（壳 m3u8 正文里的分片地址写死 9978）。</summary>
     private AdbForwarder? _tinydroidProxyFixedForwarder;
+    /// <summary>迅雷 SDK 本地流地址（设备侧 127.0.0.1:port）→ 宿主的动态 adb 端口转发。</summary>
+    private readonly Dictionary<int, AdbForwarder> _thunderForwarders = new();
+    private readonly object _thunderForwarderLock = new();
     private StreamWriter? _artOut;
     private volatile bool _artReady;
     private TcpClient? _artClient;
@@ -2387,6 +2803,12 @@ public sealed class TvBoxRuntime : IDisposable
             // 指定 adb 端口（默认 5555 会被别的模拟器占用）
             psi.ArgumentList.Add("--adb");
             psi.ArgumentList.Add(TinydroidRuntimeService.AdbPort.ToString());
+            // Tinydroid 0.11.5 起默认开启匿名统计；后台无界面运行显式关闭。
+            // 旧运行时不一定认识这个参数，只在确认已是当前版本时传。
+            if (TinydroidRuntimeService.IsCurrentVersion)
+            {
+                psi.ArgumentList.Add("--no-stats");
+            }
             proc = Process.Start(psi) ?? throw new InvalidOperationException("Tinydroid 进程启动失败");
             _artHostExternal = false;
             _tinydroidOwned = true;
@@ -2658,6 +3080,14 @@ public sealed class TvBoxRuntime : IDisposable
         try { _tinydroidProxyForwarder?.Dispose(); } catch { }
         try { _tinydroidGoProxyForwarder?.Dispose(); } catch { }
         try { _tinydroidProxyFixedForwarder?.Dispose(); } catch { }
+        lock (_thunderForwarderLock)
+        {
+            foreach (var forwarder in _thunderForwarders.Values)
+            {
+                try { forwarder.Dispose(); } catch { }
+            }
+            _thunderForwarders.Clear();
+        }
         _tinydroidBridgeForwarder = null;
         _tinydroidProxyForwarder = null;
         _tinydroidGoProxyForwarder = null;
@@ -3018,7 +3448,7 @@ public sealed class TvBoxRuntime : IDisposable
         try
         {
             var path = Path.Combine(DataDir(), "load-errors.log");
-            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
+            RollingLog.Append(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
         catch
         {
@@ -3028,6 +3458,65 @@ public sealed class TvBoxRuntime : IDisposable
 
     public Task<string> CallAsync(string siteKey, string method, params object?[] args)
         => CallWithTimeoutAsync(siteKey, method, null, args);
+
+    /// <summary>
+    /// 调用 Tinydroid 桥里的迅雷磁力引擎（复刻 TVBox 的 ThunderBridge）：
+    /// init / list / play / stop / progress。返回桥的原始结果字符串（如 "OK:..."）。
+    /// </summary>
+    public async Task<string> ThunderCallAsync(string method, Action<JsonObject>? fill, TimeSpan timeout)
+    {
+        var payload = new JsonObject
+        {
+            ["op"] = "thunder",
+            ["method"] = method,
+        };
+        fill?.Invoke(payload);
+        LoadLog($"THUNDER {method} timeout={timeout.TotalSeconds:0}s");
+        var response = await RequestAsync(payload, timeout, useArt: true).ConfigureAwait(false);
+        if (response.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
+        {
+            if (!response.TryGetProperty("result", out var result))
+            {
+                return "";
+            }
+            return result.ValueKind == JsonValueKind.String ? (result.GetString() ?? "") : result.ToString();
+        }
+        var error = response.TryGetProperty("error", out var err) ? err.ToString() : "未知错误";
+        throw new InvalidOperationException($"迅雷桥 {method} 失败：{error}");
+    }
+
+    /// <summary>
+    /// 迅雷 SDK 的本地流地址（http://127.0.0.1:&lt;devicePort&gt;/...）在 Tinydroid 里监听的是
+    /// 设备侧回环端口，不能直接被 Windows 上的 mpv 访问；按设备端口建立/复用 adb 转发并改写为宿主地址。
+    /// </summary>
+    public async Task<string> ForwardThunderUrlAsync(string deviceUrl)
+    {
+        if (!Uri.TryCreate(deviceUrl, UriKind.Absolute, out var uri) ||
+            !(uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+              uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)))
+        {
+            return deviceUrl;
+        }
+        if (_tinydroidAdb is null || !_artReady)
+        {
+            _artReady = false;
+            await EnsureArtAsync().ConfigureAwait(false);
+        }
+        AdbForwarder forwarder;
+        lock (_thunderForwarderLock)
+        {
+            var adb = _tinydroidAdb
+                ?? throw new InvalidOperationException("迅雷流端口转发失败：Tinydroid adb 连接不可用");
+            if (!_thunderForwarders.TryGetValue(uri.Port, out forwarder!))
+            {
+                forwarder = new AdbForwarder(adb, uri.Port);
+                _thunderForwarders[uri.Port] = forwarder;
+                LoadLog($"THUNDER 转发 127.0.0.1:{forwarder.LocalPort} → 设备 {uri.Port}");
+            }
+        }
+        var path = string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery;
+        return $"http://127.0.0.1:{forwarder.LocalPort}{path}";
+    }
 
     /// <summary>
     /// 带自定义超时的 call（聚合搜索用更短的超时：一个卡死的源不能把整轮搜索拖到 28s+）。
@@ -3324,7 +3813,7 @@ public sealed class TvBoxRuntime : IDisposable
     {
         try
         {
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(DataDir(), "ui-host.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
@@ -4266,6 +4755,7 @@ public sealed class TvBoxRuntime : IDisposable
         {
             var log = Path.Combine(DataDir(), "bridge.log");
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            RollingLog.EnforceLimit(log);
             await using var writer = new StreamWriter(log, append: true, Encoding.UTF8)
             {
                 AutoFlush = true,

@@ -1,5 +1,92 @@
 # 更新日志
 
+## 0.6.8 — 2027-01-01
+
+> **磁力播放与全功能补齐**：复刻 TVBox 迅雷磁力播放（迅雷 SDK 优先 + MonoTorrent 兜底）；
+> 双端补齐离线下载、WebDAV 备份、DLNA 投屏、直播回看、缓存管理、TMDb 与远程推送；
+> 同步重构首页/片库并优化页面切换动效。
+
+### 磁力与播放
+- **迅雷磁力播放**：Tinydroid 桥内置 `ThunderBridge` 与迅雷 SDK；Windows、Android 两侧在 `playerContent` 阶段拦截
+  磁力链接与 `thunder://`，迅雷优先解析，失败回落 MonoTorrent / 内置下载引擎。
+- **直播回看**：新增回看时段与录制流支持（Windows `LiveCatchup`）。
+- **DLNA 投屏**：新增投屏设备发现与播放控制（Windows `DlnaCastService`）。
+
+### 双端新功能
+- **离线下载**：任务队列、进度与本地文件管理（Android `OfflineDownloadManager`，Windows `OfflineDownloadService`）。
+- **WebDAV 备份**：支持把观看记录、收藏与配置备份/恢复到 WebDAV（Android `WebDavBackup`，Windows `WebDavBackupService`）。
+- **缓存管理**：缓存统计与一键清理（Windows `CacheManager` + TTL-LRU 缓存）。
+- **TMDb 元数据**：补齐影片详情与演职员信息（Android `TmdbApi`，Windows `TmdbService`）。
+- **远程推送**：Windows 端内建推送服务与事件总线，支持远程下发播放/订阅指令。
+- **内置 Python 运行时**：Windows 随包携带 Python 3.12 嵌入式运行时，本地 Python 源不再依赖系统环境。
+
+### 界面与稳定性
+- 首页「继续观看」卡片与横屏片库改版；页面切换、分类加载动效与懒加载、边加载边填充。
+- Android 横屏详情页左右等宽、演职员区可滚动；站点弹层适配矮屏电视盒子。
+- 修复 JVM 加载 dex2jar 产物的 `VerifyError`、海报下载慢 host 卡死首页、以及多项订阅与播放稳定性问题。
+- Android `versionCode 25` / `versionName 0.6.8`；Windows 安装包版本 `0.6.8`。
+
+### 验证
+- Android：`:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；`:app:testArm64DebugUnitTest` **161 / 161**。
+- `aapt2`：`versionCode 25` / `versionName 0.6.8`，arm64 `arm64-v8a`、arm32 `armeabi-v7a`；
+  `apksigner` 证书 `CN=CatClawVideo KT`，与 0.6.7 一致，可直接覆盖安装。
+- Windows：`build-win-release.ps1 -NoPause` 通过（Rust + self-contained dotnet publish + Inno Setup 213.7 秒），
+  安装包 233.74 MB；`CatClawVideo.exe` / `CatClawVideo.dll` 文件版本 `0.6.8.0`，内置 `tinydroid-v0.11.5.zip` 与 Python 3.12 运行时。
+
+## 0.6.7 — 2026-12-31
+
+> **Android 热修 + Windows 运行时升级**：恢复「我的」页误删的源配置入口；
+> Windows 端内置 Tinydroid 0.11.5，并支持从 0.11.4 覆盖升级且保留 Tinydroid 内应用数据。
+
+### Android
+- 修复 0.6.6 本地资料库改版把「源配置」快捷入口换成「本地文件」的问题；本地文件入口仍在「设置」中。
+- `versionCode 24` / `versionName 0.6.7`。
+
+### Windows
+- **Tinydroid 0.11.5**：安装包内置新运行时，首次安装自动解压；已装 0.11.4 的用户启动时覆盖升级，
+  保留 Tinydroid 里已有的应用、账号和设置。
+- 启动 Tinydroid 时传 `--no-stats`，关闭 0.11.5 默认开启的匿名每日统计。
+- Windows 安装包版本号补到 `0.6.7`（此前 0.6.7 只发布了 Android）。
+
+### 验证
+- Android `:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；`:app:testArm64DebugUnitTest` **161 / 161**。
+- `aapt2`：`versionCode 24` / `versionName 0.6.7`，arm32 `armeabi-v7a`、arm64 `arm64-v8a`；
+  `apksigner` 证书与 0.6.6 一致（`f7d616a6…e634`）。
+- Windows：`build-win-release.ps1 -NoPause` 通过（Inno 编译 157.7 秒），安装包 223.98 MB；
+  `CatClawVideo.exe` / `CatClawVideo.dll` 文件版本 `0.6.7.0`，内置 `tinydroid-v0.11.5.zip`
+  （SHA-256 与官方 `0910ddda…b941` 一致）。
+
+## 0.6.6 — 2026-12-30
+
+> **浅色模式、追更提醒、本地 Python 源**：Windows / Android 双端新增浅色色板；
+> 收藏与观看历史会在启动后后台检查新集并显示更新角标；
+> Python 脚本源从订阅中独立出来，可同时启用多个并自由切换。
+
+### Windows
+- **浅色主题**：设置 → 主题新增「浅色」色板，纸白底、深墨字，同步切换标题栏、侧栏、弹层、玻璃卡片与 Android 搜索色板；
+  播放器、直播、首页主视觉、详情页小窗预览等压在影像上的区域保持固定深色控制条，避免浅底影响观感。
+- **追更提醒**：启动后后台扫描收藏与观看历史，比对详情接口最新集数；左侧「我的」入口显示待看集数红点，
+  片库页显示「N 部影片有更新 · 共 M 集待看」，播放记录行标题带「更新 +N 集」；打开详情后清除该片提醒，状态落盘到 `updates.json`。
+- **本地 Python 脚本源**：片源页新增独立的 Python 脚本源列表，从本地导入 `.py` 即添加并默认启用；
+  支持多个同时启用、启停与移除（只删应用内副本），已启用的脚本站点并入站点切换列表；旧版单站 Python 订阅自动迁移。
+
+### Android
+- **浅色主题**：设置 → 外观新增「外观模式」：跟随系统（默认）/ 浅色 / 深色；浅色模式统一使用纸白底与深墨字。
+  主题色预设自动适配浅色：按压态、软底按浅色面板重新推导，品牌色上的文字按对比度自动选深墨或白色。
+- **浅色细节**：补齐观看进度条轨道、直播频道/直播源选择、推送服务错误提示，以及设置页图标底与开关的对比度；系统栏图标随明暗切换。
+- **追更提醒**：启动后后台扫描收藏与观看历史，比对详情接口最新集数；底部「我的」标签、资料库统计、
+  历史/收藏卡片显示「更新 +N 集」角标，打开详情后清零。
+- **本地 Python 脚本源**：源配置页新增独立列表，从本地导入 `.py` 自动启用并并入站点列表；
+  支持多个同时启用、启停、删除（仅清理应用内副本）；旧版单站 Python 订阅自动迁移。
+
+### 验证
+- Android：`:app:assembleArm32Release` / `:app:assembleArm64Release` 通过；
+  `:app:testArm64DebugUnitTest` **161 / 161** 通过（新增 `ThemeModeTest` 5 项、`VideoUpdateTrackerTest` 1 项）。
+- Android 产物：`aapt2` 显示 `versionCode 23` / `versionName 0.6.6`，arm32 为 `armeabi-v7a`、arm64 为 `arm64-v8a`；
+  `apksigner` 证书 `CN=CatClawVideo KT`，SHA-256 `f7d616a6…e634`，与上一版一致。
+- Windows：`build-win-release.ps1 -NoPause` 通过（Rust + self-contained dotnet publish + Inno Setup），
+  安装包 223.75 MB；`CatClawVideo.exe` / `CatClawVideo.dll` 文件版本均为 `0.6.6.0`。
+
 ## 0.6.5 — 2026-12-29
 
 > **Windows 端运行方案大改版**：接入 Tinydroid（单进程 Android 11 兼容层）作为唯一运行方案，

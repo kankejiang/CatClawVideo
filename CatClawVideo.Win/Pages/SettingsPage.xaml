@@ -147,7 +147,7 @@
                                     <StackPanel>
                                         <TextBlock Text="主题" FontSize="13.5" FontWeight="SemiBold"
                                                    Foreground="{StaticResource PaperBrush}" />
-                                        <TextBlock Text="暖炭黑、全黑、暖褐三套色板。"
+                                        <TextBlock Text="暖炭黑、全黑、暖褐与浅色四套色板。"
                                                    Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right"
@@ -165,6 +165,11 @@
                                         <Button x:Name="ThemeWarm" Style="{StaticResource GhostButtonStyle}" Height="32"
                                                 Padding="10,0" CornerRadius="8" Tag="warm" Click="Theme_Click">
                                             <TextBlock x:Name="ThemeWarmText" Text="暖褐" FontSize="11.5"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Button>
+                                        <Button x:Name="ThemeLight" Style="{StaticResource GhostButtonStyle}" Height="32"
+                                                Padding="10,0" CornerRadius="8" Tag="light" Click="Theme_Click">
+                                            <TextBlock x:Name="ThemeLightText" Text="浅色" FontSize="11.5"
                                                        Foreground="{StaticResource MutedBrush}" />
                                         </Button>
                                     </StackPanel>
@@ -496,6 +501,27 @@
                                             VerticalAlignment="Center" Click="OpenDataDir_Click" Content="打开" />
                                 </Grid>
                             </Border>
+                            <Border Margin="0,13,0,0" Padding="0,13,0,0" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="0,1,0,0">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="数据目录迁移" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaperBrush}" />
+                                        <TextBlock Text="打包偏好、订阅快照、历史与收藏，换机后可完整恢复（也可配合 WebDAV 跨机同步）。"
+                                                   Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock x:Name="DataMigrationText" Text="" Style="{StaticResource MonoFaintText}"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
+                                                VerticalAlignment="Center">
+                                        <Button Style="{StaticResource SmallGhostButtonStyle}" Click="DataExport_Click"
+                                                Content="导出数据包" />
+                                        <Button Style="{StaticResource SmallGhostButtonStyle}" Click="DataImport_Click"
+                                                Content="导入恢复" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
                             <Border Padding="0,13,0,0">
                                 <Grid>
                                     <StackPanel>
@@ -568,12 +594,86 @@
                     <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
                             BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
                         <StackPanel>
-                            <TextBlock Text="NOT YET / 尚未实现" Style="{StaticResource EyebrowText}" />
-                            <TextBlock Text="明确列出，免得找半天" Style="{StaticResource BodyMutedText}"
+                            <TextBlock Text="REMOTE / 手机遥控与推送" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="手机与电脑连同一个 Wi-Fi：扫码或打开下方地址，可遥控搜索、推送播放直链和订阅源。"
+                                       Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,6,0,10"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="RemoteAddressText" Text="正在启动…" Style="{StaticResource MonoText}"
+                                       FontSize="11" Foreground="{StaticResource PaperBrush}"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            <TextBlock Text="TMDB API Key（可选）" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PaperBrush}" Margin="0,12,0,0" />
+                            <TextBlock Text="默认用豆瓣公开接口补全演职员；填写 TMDB v3 Key 后，缺演职员或简介时自动回退 TMDB。留空即关闭。"
+                                       Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,3,0,0"
+                                       TextWrapping="Wrap" />
+                            <TextBox x:Name="TmdbKeyBox" Style="{StaticResource FormTextBoxStyle}" Height="34"
+                                     Margin="0,8,0,0" PlaceholderText="TMDB API Key（v3 auth）"
+                                     LostFocus="TmdbKey_LostFocus" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
+                                <Button x:Name="RemoteOpenButton" Style="{StaticResource SmallGhostButtonStyle}"
+                                        Click="RemoteOpen_Click" IsEnabled="False"
+                                        AutomationProperties.Name="打开手机遥控页">
+                                    <TextBlock Text="打开遥控页" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                </Button>
+                                <Button x:Name="RemoteCopyButton" Style="{StaticResource SmallGhostButtonStyle}"
+                                        Click="RemoteCopy_Click" IsEnabled="False"
+                                        AutomationProperties.Name="复制遥控地址">
+                                    <TextBlock Text="复制地址" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                </Button>
+                            </StackPanel>
+                            <Image x:Name="RemoteQrImage" Width="116" Height="116" Stretch="Uniform"
+                                   HorizontalAlignment="Left" Margin="0,12,0,0" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
+                        <StackPanel>
+                            <TextBlock Text="WEBDAV / 配置云备份" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="把偏好、订阅快照、历史与收藏打包上传到 WebDAV（坚果云 / Nextcloud / Alist 等）；换机后一键恢复。"
+                                       Style="{StaticResource BodyMutedText}" FontSize="11.5" Margin="0,6,0,10"
+                                       TextWrapping="Wrap" />
+                            <TextBox x:Name="WebDavUrlBox" Style="{StaticResource FormTextBoxStyle}" Height="34"
+                                     PlaceholderText="https://dav.example.com/remote.php/dav/files/user/"
+                                     LostFocus="WebDavField_LostFocus" />
+                            <Grid ColumnSpacing="8" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="WebDavUserBox" Grid.Column="0" Style="{StaticResource FormTextBoxStyle}"
+                                         Height="34" PlaceholderText="账号" LostFocus="WebDavField_LostFocus" />
+                                <PasswordBox x:Name="WebDavPassBox" Grid.Column="1" Height="34"
+                                             PlaceholderText="密码 / 应用专用密码" LostFocus="WebDavField_LostFocus" />
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
+                                <Button Style="{StaticResource SmallGhostButtonStyle}" Click="WebDavTest_Click"
+                                        AutomationProperties.Name="测试 WebDAV 连接">
+                                    <TextBlock Text="测试连接" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                </Button>
+                                <Button Style="{StaticResource SmallGhostButtonStyle}" Click="WebDavUpload_Click"
+                                        AutomationProperties.Name="上传备份到 WebDAV">
+                                    <TextBlock Text="上传备份" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                </Button>
+                                <Button Style="{StaticResource SmallGhostButtonStyle}" Click="WebDavRestore_Click"
+                                        AutomationProperties.Name="从 WebDAV 恢复备份">
+                                    <TextBlock Text="下载并恢复" FontSize="11.5" Foreground="{StaticResource PaperBrush}" />
+                                </Button>
+                            </StackPanel>
+                            <TextBlock x:Name="WebDavStateText" Text="" Style="{StaticResource MonoFaintText}"
+                                       Margin="0,8,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="20,18,20,16">
+                        <StackPanel>
+                            <TextBlock Text="ALL SET / 原 NOT YET 清单已补齐" Style="{StaticResource EyebrowText}" />
+                            <TextBlock Text="以下能力已全部落地" Style="{StaticResource BodyMutedText}"
                                        FontSize="11.5" Margin="0,6,0,10" />
-                            <TextBlock Text="· DLNA 投屏&#x0a;· 手机遥控 / 远程推送&#x0a;· Python 源执行"
+                            <TextBlock Text="· 磁力 / BT 边下边播（MonoTorrent）&#x0a;· 离线下载（直链断点续传 / HLS 分片）&#x0a;· DLNA 投屏 / 手机遥控 / 推送 Web UI&#x0a;· TMDB 资料补全 / WebDAV 云备份&#x0a;· 数据包导出与导入恢复"
                                        Style="{StaticResource BodyMutedText}" FontSize="12" LineHeight="22" />
-                            <TextBlock Text="这些依赖额外运行时或协议，排在下一期。"
+                            <TextBlock Text="Python 脚本源已内置 CPython 3.12 运行时，无需另装 Python；直播回看 / 多日节目单 / spider 直播源与 MacCMS XML 也已支持。"
                                        Style="{StaticResource MonoFaintText}" Margin="0,10,0,0"
                                        TextWrapping="Wrap" />
                         </StackPanel>

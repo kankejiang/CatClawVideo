@@ -153,7 +153,13 @@
                                                             </Button>
                                                             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,5,0,0"
                                                                         VerticalAlignment="Center">
+                                                                <ProgressRing Width="16" Height="16"
+                                                                              IsActive="{Binding IsPending}"
+                                                                              Visibility="{Binding PendingVisibility}"
+                                                                              Foreground="{StaticResource AccentBrush}" />
                                                                 <Button Style="{StaticResource CapsuleSwitchStyle}"
+                                                                              Visibility="{Binding SwitchVisibility}"
+                                                                              IsEnabled="{Binding CanActivate}"
                                                                               AutomationProperties.Name="启用或关闭片源开关"
                                                                               CommandParameter="{Binding}" Click="Activate_Click"
                                                                                ToolTipService.ToolTip="点击启用；当前使用中时再次点击关闭" />
@@ -221,6 +227,66 @@
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
+                        </StackPanel>
+
+                        <!-- Python 脚本源：独立列表、可同时启用多个，启用后并入全局站点列表自由切换 -->
+                        <StackPanel x:Name="PythonSection" Margin="0,10,0,26">
+                            <Grid Margin="0,12,0,10">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Python 脚本源" FontFamily="{StaticResource SerifFont}" FontSize="20"
+                                               FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}" />
+                                    <TextBlock x:Name="PythonCountText" Text="独立列表 · 不占用订阅位，可同时启用多个"
+                                               Style="{StaticResource MonoFaintText}" FontSize="9.5" CharacterSpacing="40" />
+                                </StackPanel>
+                            </Grid>
+                            <Border x:Name="PythonTable" Visibility="Collapsed"
+                                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="0,1,0,0">
+                                <ItemsRepeater x:Name="PythonRepeater">
+                                    <ItemsRepeater.Layout>
+                                        <StackLayout Spacing="0" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Padding="10,9" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                                <Grid ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontFamily="{StaticResource SerifFont}"
+                                                                   FontSize="15" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource PaperBrush}"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding PathText}" Style="{StaticResource MonoText}"
+                                                                   FontSize="9.5" Foreground="{StaticResource MutedBrush}"
+                                                                   Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Style="{StaticResource TextButtonStyle}" Height="30"
+                                                            Padding="10,0" Content="{Binding ToggleLabel}"
+                                                            Foreground="{Binding ToggleBrush}"
+                                                            AutomationProperties.Name="启用或停用 Python 脚本源"
+                                                            CommandParameter="{Binding}" Click="PythonToggle_Click"
+                                                            ToolTipService.ToolTip="可同时启用多个脚本，启用后可在切换站点里自由选择" />
+                                                    <Button Grid.Column="2" Style="{StaticResource IconOnlyButtonStyle}" Width="30" Height="30"
+                                                            AutomationProperties.Name="移除 Python 脚本源"
+                                                            CommandParameter="{Binding}" Click="PythonDelete_Click"
+                                                            ToolTipService.ToolTip="移除">
+                                                        <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE74D;" FontSize="15"
+                                                                  Foreground="{StaticResource FaintBrush}" />
+                                                    </Button>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </Border>
+                            <Border x:Name="PythonEmpty" Padding="14,12" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="1" CornerRadius="8">
+                                <TextBlock Text="还没有 Python 脚本源。点上方「接入片源」选择本地 .py 文件即可添加；可同时启用多个脚本，启用后的站点会一起出现在「切换站点」列表里。"
+                                           Style="{StaticResource BodyMutedText}" FontSize="12" TextWrapping="Wrap" />
+                            </Border>
                         </StackPanel>
                     </StackPanel>
 
@@ -378,8 +444,8 @@
             </StackPanel>
         </ScrollViewer>
 
-        <Grid x:Name="SourceModal" Background="#CC080604" Visibility="Collapsed">
-            <Border Width="560" Background="#FF181410" BorderBrush="{StaticResource LineStrongBrush}"
+        <Grid x:Name="SourceModal" Background="{StaticResource ModalScrimBrush}" Visibility="Collapsed">
+            <Border Width="560" Background="{StaticResource ModalBgBrush}" BorderBrush="{StaticResource LineStrongBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="26,24,26,22"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
@@ -443,8 +509,8 @@
             </Border>
         </Grid>
 
-        <Grid x:Name="SiteModal" Background="#CC080604" Visibility="Collapsed">
-            <Border Width="640" Background="#FF181410" BorderBrush="{StaticResource LineStrongBrush}"
+        <Grid x:Name="SiteModal" Background="{StaticResource ModalScrimBrush}" Visibility="Collapsed">
+            <Border Width="640" Background="{StaticResource ModalBgBrush}" BorderBrush="{StaticResource LineStrongBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="26,24,26,22"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
@@ -461,6 +527,9 @@
                     </Grid>
                     <TextBlock x:Name="SiteCurrentText" Text="当前站点：—"
                                Style="{StaticResource BodyMutedText}" FontSize="12" Margin="0,10,0,0" />
+                    <ProgressBar x:Name="SiteLoadingBar" IsIndeterminate="True" Height="3"
+                                 Margin="0,12,0,0" Visibility="Collapsed"
+                                 Foreground="{StaticResource AccentBrush}" />
                     <TextBox x:Name="SiteSearchBox" Style="{StaticResource FormTextBoxStyle}"
                              PlaceholderText="搜索站点名或 Key" Margin="0,16,0,0"
                              TextChanged="SiteSearch_TextChanged" />
@@ -469,20 +538,20 @@
                               SelectionMode="Single" SelectionChanged="SiteList_SelectionChanged">
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="10,8" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+                                <Border Padding="10,5" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding DisplayName}" FontFamily="{StaticResource SerifFont}"
-                                                       FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding Subtitle}" Style="{StaticResource MonoFaintText}"
-                                                       FontSize="9" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="1" Text="{Binding CurrentLabel}" VerticalAlignment="Center"
+                                        <TextBlock Text="{Binding DisplayName}" FontFamily="{StaticResource SerifFont}"
+                                                   FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource PaperBrush}"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Subtitle}" Style="{StaticResource MonoFaintText}"
+                                                   FontSize="9" VerticalAlignment="Center" MaxWidth="180"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding CurrentLabel}" VerticalAlignment="Center"
                                                    Style="{StaticResource MonoText}" FontSize="9"
                                                    Foreground="{StaticResource AccentBrush}" />
                                     </Grid>
@@ -507,8 +576,8 @@
             </Border>
         </Grid>
 
-        <Grid x:Name="RenameModal" Background="#CC080604" Visibility="Collapsed">
-            <Border Width="470" Background="#FF181410" BorderBrush="{StaticResource LineStrongBrush}"
+        <Grid x:Name="RenameModal" Background="{StaticResource ModalScrimBrush}" Visibility="Collapsed">
+            <Border Width="470" Background="{StaticResource ModalBgBrush}" BorderBrush="{StaticResource LineStrongBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="26,24,26,22"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
@@ -536,8 +605,8 @@
             </Border>
         </Grid>
 
-        <Grid x:Name="DeleteModal" Background="#CC080604" Visibility="Collapsed">
-            <Border Width="470" Background="#FF181410" BorderBrush="{StaticResource LineStrongBrush}"
+        <Grid x:Name="DeleteModal" Background="{StaticResource ModalScrimBrush}" Visibility="Collapsed">
+            <Border Width="470" Background="{StaticResource ModalBgBrush}" BorderBrush="{StaticResource LineStrongBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="26,24,26,22"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>

@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BugReport
@@ -112,6 +114,7 @@ import com.catclaw.video.ui.theme.AccentPresets
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
 import com.catclaw.video.ui.theme.Space
+import com.catclaw.video.ui.theme.ThemeMode
 import com.catclaw.video.ui.theme.ThemeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -145,6 +148,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val appUpdate = rememberAppUpdateCenter()
     val sites by container.sites.collectAsStateWithLifecycle()
+    val colors = CatClaw.colors
 
     var autoSwitch by remember { mutableStateOf(Prefs.autoSwitch(context)) }
     var autoNext by remember { mutableStateOf(Prefs.autoNext(context)) }
@@ -159,6 +163,13 @@ fun SettingsScreen(
     var showDanmakuApiDialog by remember { mutableStateOf(false) }
     var danmakuApiInput by remember { mutableStateOf(Prefs.danmakuApi(context)) }
     var danmakuUseDefault by remember { mutableStateOf(Prefs.danmakuUseDefault(context)) }
+    var showTmdbDialog by remember { mutableStateOf(false) }
+    var tmdbKeyInput by remember { mutableStateOf(Prefs.tmdbApiKey(context)) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    var showOfflineDialog by remember { mutableStateOf(false) }
+    var webDavUrlInput by remember { mutableStateOf(Prefs.webDavUrl(context)) }
+    var webDavUserInput by remember { mutableStateOf(Prefs.webDavUser(context)) }
+    var webDavPassInput by remember { mutableStateOf(Prefs.webDavPassword(context)) }
     var showEpgDialog by remember { mutableStateOf(false) }
     var epgInput by remember { mutableStateOf(Prefs.epgUrl(context)) }
     var showPushDialog by remember { mutableStateOf(false) }
@@ -188,6 +199,7 @@ fun SettingsScreen(
     var liveShowSpeed by remember { mutableStateOf(Prefs.liveShowSpeed(context)) }
     var liveShowResolution by remember { mutableStateOf(Prefs.liveShowResolution(context)) }
     var showLiveInfoDialog by remember { mutableStateOf(false) }
+    var showThemeModeDialog by remember { mutableStateOf(false) }
     var deviceModeInput by remember { mutableIntStateOf(Prefs.deviceMode(context)) }
     var showDeviceModeDialog by remember { mutableStateOf(false) }
 
@@ -487,6 +499,40 @@ fun SettingsScreen(
                             },
                         )
                         SettingRow(
+                            icon = Icons.Default.Info,
+                            title = "TMDB 资料补全",
+                            desc = if (Prefs.tmdbApiKey(context).isBlank()) "未启用（可选 API Key）；默认使用豆瓣公开接口"
+                                   else "已启用：豆瓣缺失时回退 TMDB",
+                            right = { SettingValue("修改") },
+                            onClick = {
+                                tmdbKeyInput = Prefs.tmdbApiKey(context)
+                                showTmdbDialog = true
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.FolderOpen,
+                            title = "离线下载",
+                            desc = "查看离线任务进度、重试或播放已完成视频",
+                            right = { SettingValue("管理") },
+                            onClick = {
+                                com.catclaw.video.data.offline.OfflineDownloadManager.load(context)
+                                showOfflineDialog = true
+                            },
+                        )
+                        SettingRow(
+                            icon = Icons.Default.Backup,
+                            title = "WebDAV 配置云备份",
+                            desc = if (Prefs.webDavUrl(context).isBlank()) "未配置；可上传 / 恢复订阅、历史与设置"
+                                   else Prefs.webDavUrl(context),
+                            right = { SettingValue("管理") },
+                            onClick = {
+                                webDavUrlInput = Prefs.webDavUrl(context)
+                                webDavUserInput = Prefs.webDavUser(context)
+                                webDavPassInput = Prefs.webDavPassword(context)
+                                showWebDavDialog = true
+                            },
+                        )
+                        SettingRow(
                             icon = Icons.Default.Memory,
                             title = "软件解码",
                             desc = "硬件解码花屏或不支持时开启，下一集生效",
@@ -614,7 +660,7 @@ fun SettingsScreen(
                                         .background(Brush.linearGradient(listOf(preset.secondary, preset.brand)))
                                         .border(
                                             width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) Color.White else Color.Black.copy(alpha = 0.35f),
+                                            color = if (selected) colors.textPrimary else Color.Black.copy(alpha = 0.35f),
                                             shape = RoundedCornerShape(Radius.pill),
                                         )
                                         .clickable {
@@ -627,19 +673,28 @@ fun SettingsScreen(
                                         Icon(
                                             Icons.Default.Check,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = colors.onBrand,
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
                                 }
                             }
                         }
+                        val themeMode = ThemeState.mode
                         SettingRow(
-                            icon = Icons.Default.DarkMode,
-                            title = "深色模式",
-                            desc = "影院暗色（当前固定）",
-                            right = { SettingValue("深色") },
-                            onClick = null,
+                            icon = when (themeMode) {
+                                ThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
+                                ThemeMode.LIGHT -> Icons.Default.LightMode
+                                ThemeMode.DARK -> Icons.Default.DarkMode
+                            },
+                            title = "外观模式",
+                            desc = when (themeMode) {
+                                ThemeMode.SYSTEM -> "跟随系统深色 / 浅色设置自动切换"
+                                ThemeMode.LIGHT -> "明亮纸白界面，适合白天或亮环境"
+                                ThemeMode.DARK -> "影院暗色，适合夜间与弱光环境"
+                            },
+                            right = { SettingValue(themeMode.label) },
+                            onClick = { showThemeModeDialog = true },
                         )
                     }
                 }
@@ -1333,6 +1388,59 @@ fun SettingsScreen(
         )
     }
 
+    if (showThemeModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeModeDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("外观模式") },
+            text = {
+                Column {
+                    ThemeMode.entries.forEach { option ->
+                        val selected = ThemeState.mode == option
+                        TextButton(
+                            onClick = {
+                                ThemeState.setMode(context, option)
+                                showThemeModeDialog = false
+                                snackbar.show("外观模式已切换为「${option.label}」")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = option.label,
+                                modifier = Modifier.weight(1f),
+                                color = if (selected) {
+                                    CatClaw.colors.brand
+                                } else {
+                                    CatClaw.colors.textPrimary
+                                },
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = CatClaw.colors.brand,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = "「跟随系统」会跟随手机深色模式自动切换；播放器与直播画面始终使用深色控制条。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CatClaw.colors.textTertiary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThemeModeDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
     if (showLiveInfoDialog) {
         AlertDialog(
             onDismissRequest = { showLiveInfoDialog = false },
@@ -1499,6 +1607,156 @@ fun SettingsScreen(
         )
     }
 
+    if (showOfflineDialog) {
+        com.catclaw.video.ui.components.OfflineDownloadsDialog {
+            showOfflineDialog = false
+        }
+    }
+
+    if (showWebDavDialog) {
+        AlertDialog(
+            onDismissRequest = { showWebDavDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("WebDAV 配置云备份") },
+            text = {
+                Column {
+                    Text(
+                        "把订阅、历史、收藏与设置打包上传到 WebDAV；换机后一键恢复。支持坚果云 / Nextcloud / Alist 等标准 WebDAV。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    OutlinedTextField(
+                        value = webDavUrlInput,
+                        onValueChange = { webDavUrlInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("WebDAV 地址（https://…）", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    OutlinedTextField(
+                        value = webDavUserInput,
+                        onValueChange = { webDavUserInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("账号", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    OutlinedTextField(
+                        value = webDavPassInput,
+                        onValueChange = { webDavPassInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("密码 / 应用专用密码", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.test(
+                                        webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "连接失败：${it.message}" })
+                            }
+                        }) { Text("测试", color = CatClaw.colors.brand) }
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.upload(
+                                        context, webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "上传失败：${it.message}" })
+                            }
+                        }) { Text("上传备份", color = CatClaw.colors.brand) }
+                        TextButton(onClick = {
+                            Prefs.setWebDavUrl(context, webDavUrlInput)
+                            Prefs.setWebDavUser(context, webDavUserInput)
+                            Prefs.setWebDavPassword(context, webDavPassInput)
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    com.catclaw.video.data.transfer.WebDavBackup.downloadAndRestore(
+                                        context, webDavUrlInput, webDavUserInput, webDavPassInput,
+                                    )
+                                }
+                                snackbar.show(r.getOrElse { "恢复失败：${it.message}" })
+                            }
+                        }) { Text("下载恢复", color = CatClaw.colors.brand) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Prefs.setWebDavUrl(context, webDavUrlInput)
+                    Prefs.setWebDavUser(context, webDavUserInput)
+                    Prefs.setWebDavPassword(context, webDavPassInput)
+                    showWebDavDialog = false
+                    snackbar.show("WebDAV 配置已保存")
+                }) { Text("保存", color = CatClaw.colors.brand) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWebDavDialog = false }) {
+                    Text("关闭", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showTmdbDialog) {
+        AlertDialog(
+            onDismissRequest = { showTmdbDialog = false },
+            shape = RoundedCornerShape(Radius.lg),
+            containerColor = CatClaw.colors.surface,
+            titleContentColor = CatClaw.colors.textPrimary,
+            title = { Text("TMDB 资料补全") },
+            text = {
+                Column {
+                    Text(
+                        "默认用豆瓣公开接口补全演职员；填写 TMDB v3 API Key 后，豆瓣缺少演职员或导演时自动回退 TMDB。留空即关闭。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CatClaw.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    OutlinedTextField(
+                        value = tmdbKeyInput,
+                        onValueChange = { tmdbKeyInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("TMDB API Key（v3 auth）", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Prefs.setTmdbApiKey(context, tmdbKeyInput)
+                    showTmdbDialog = false
+                    snackbar.show(if (tmdbKeyInput.isBlank()) "已关闭 TMDB 资料补全" else "TMDB Key 已保存")
+                }) {
+                    Text("保存", color = CatClaw.colors.brand)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTmdbDialog = false }) {
+                    Text("取消", color = CatClaw.colors.textSecondary)
+                }
+            },
+        )
+    }
+
     if (showDanmakuApiDialog) {
         AlertDialog(
             onDismissRequest = { showDanmakuApiDialog = false },
@@ -1632,7 +1890,7 @@ private fun SettingRow(
             modifier = Modifier
                 .size(30.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.White.copy(alpha = 0.05f)),
+                .background(colors.surfaceElevated),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
@@ -1697,7 +1955,7 @@ private fun CatClawSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
                 .padding(top = 2.dp, start = if (checked) 20.dp else 2.dp)
                 .size(20.dp)
                 .clip(RoundedCornerShape(Radius.pill))
-                .background(Color.White),
+                .background(if (checked) colors.onBrand else Color.White),
         )
     }
 }

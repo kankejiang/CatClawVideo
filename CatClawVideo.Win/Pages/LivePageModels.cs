@@ -17,16 +17,16 @@ internal static class LivePagePalette
 {
     private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
 
-    public static Brush Surface => Res("SurfaceBrush");
-    public static Brush Surface2 => Res("Surface2Brush");
-    public static Brush Paper => Res("PaperBrush");
-    public static Brush Paper2 => Res("Paper2Brush");
-    public static Brush Muted => Res("MutedBrush");
-    public static Brush Faint => Res("FaintBrush");
-    public static Brush Accent => Res("AccentBrush");
+    public static Brush Surface => Res("MediaSurfaceBrush");
+    public static Brush Surface2 => Res("MediaSurface2Brush");
+    public static Brush Paper => Res("MediaPaperBrush");
+    public static Brush Paper2 => Res("MediaPaper2Brush");
+    public static Brush Muted => Res("MediaMutedBrush");
+    public static Brush Faint => Res("MediaFaintBrush");
+    public static Brush Accent => Res("MediaAccentBrush");
     public static Brush DarkInk => Res("DarkInkBrush");
-    public static Brush Line => Res("LineBrush");
-    public static Brush LineStrong => Res("LineStrongBrush");
+    public static Brush Line => Res("MediaLineBrush");
+    public static Brush LineStrong => Res("MediaLineStrongBrush");
 
     public static readonly SolidColorBrush Clear = new(Colors.Transparent);
     public static readonly SolidColorBrush AccentSoft = new(ColorHelper.FromArgb(0x26, 0xE7, 0xA2, 0x3E));
@@ -188,4 +188,8 @@ public sealed class EpgRowVm
 
     public Visibility ProgressVisibility { get; init; } = Visibility.Collapsed;
     public double ProgressValue { get; init; }
+
+    /// <summary>对应的节目对象；已播且当前频道可回看时点击触发回看。</summary>
+    public LiveProgram? Program { get; init; }
+    public bool CanCatchup { get; init; }
 }

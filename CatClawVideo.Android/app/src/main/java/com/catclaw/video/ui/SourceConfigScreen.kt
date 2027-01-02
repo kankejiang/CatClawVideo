@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catclaw.video.app.AppContainer
 import com.catclaw.video.data.db.VideoDatabase
@@ -57,6 +59,7 @@ import com.catclaw.video.data.prefs.Prefs
 import com.catclaw.video.data.subscription.LocalCatBundleStore
 import com.catclaw.video.data.subscription.LocalImportKind
 import com.catclaw.video.data.subscription.LocalSubscriptionStore
+import com.catclaw.video.data.subscription.PythonSource
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
 import com.catclaw.video.ui.components.CatClawChip
@@ -120,6 +123,7 @@ fun SourceConfigScreen(
     var pendingLines by remember { mutableStateOf<List<TvBoxConfigParser.SubscriptionLine>>(emptyList()) }
     var showLinePicker by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
+    var pythonDeleteTarget by remember { mutableStateOf<PythonSource?>(null) }
     var renameTarget by remember { mutableStateOf<VideoDatabase.SubscriptionRow?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var renameError by remember { mutableStateOf<String?>(null) }
@@ -128,6 +132,11 @@ fun SourceConfigScreen(
     var showLocalFilePicker by remember { mutableStateOf(false) }
     /** 正在读取系统文件选择器返回的本地订阅文件。 */
     var importingLocal by remember { mutableStateOf(false) }
+    /** 正在切换订阅源（加载 / 探测 / 切换已保存订阅）；对应行的按钮转圈并防止重复点击。 */
+    var loadingSourceUrl by remember { mutableStateOf<String?>(null) }
+    /** 正在切换站点：目标站点 key / 名称，用于行内转圈与提示。 */
+    var switchingSiteKey by remember { mutableStateOf<String?>(null) }
+    var switchingSiteName by remember { mutableStateOf<String?>(null) }
     /** 本地导入失败的说明（文件不对 / 读不出来），与加载失败的 [error] 分开显示。 */
     var importError by remember { mutableStateOf<String?>(null) }
     var sourceKindTab by remember { mutableStateOf(SourceKindTab.Vod) }
@@ -140,6 +149,7 @@ fun SourceConfigScreen(
 
     val savedSubscriptions by container.savedSubscriptions.collectAsStateWithLifecycle()
     val activeSubscriptionUrl by container.activeSubscriptionUrl.collectAsStateWithLifecycle()
+    val pythonSources by container.pythonSources.collectAsStateWithLifecycle()
 
     val filtered = remember(sites, query) {
         val kw = query.trim()
@@ -195,6 +205,17 @@ fun SourceConfigScreen(
         }
     }
 
+    /** 统一给订阅切换包一层忙碌态，避免连点重复加载；无论成功失败都收尾。 */
+    suspend fun withSourceLoading(urlKey: String, block: suspend () -> Unit) {
+        if (loadingSourceUrl != null) return
+        loadingSourceUrl = urlKey
+        try {
+            block()
+        } finally {
+            loadingSourceUrl = null
+        }
+    }
+
     // 回填当前订阅：否则用户面对的是一张空表单，不知道现在加载的是哪一条订阅
     LaunchedEffect(Unit) {
         if (input.isBlank()) {
@@ -225,16 +246,25 @@ fun SourceConfigScreen(
             val imported = container.importLocalSubscription(Uri.fromFile(file), file.name)
             importingLocal = false
             imported.fold(
-                onSuccess = { file ->
-                    val label = when (file.kind) {
-                        LocalImportKind.CatBundle -> "已读取本地猫源"
-                        LocalImportKind.PythonSource -> "已读取 Python 源"
-                        else -> "已读取本地订阅"
+                onSuccess = { imported ->
+                    if (imported.kind == LocalImportKind.PythonSource) {
+                        // Python 脚本进独立列表并默认启用，不替换当前订阅，也不打断正在看的站点
+                        snackbar.show("已添加并启用 Python 源：${imported.displayName}")
+                        message = "已添加并启用 Python 脚本源：${imported.displayName}，可在下方列表管理并到站点列表自由切换"
+                        nameInput = ""
+                        autoFilledNameUrl = null
+                    } else {
+                        val label = when (imported.kind) {
+                            LocalImportKind.CatBundle -> "已读取本地猫源"
+                            else -> "已读取本地订阅"
+                        }
+                        snackbar.show("$label：${imported.displayName}")
+                        nameInput = imported.displayName
+                        autoFilledNameUrl = null
+                        withSourceLoading(imported.url) {
+                            startLoad(imported.url, preferredName = imported.displayName, autoFillName = true)
+                        }
                     }
-                    snackbar.show("$label：${file.displayName}")
-                    nameInput = file.displayName
-                    autoFilledNameUrl = null
-                    startLoad(file.url, preferredName = file.displayName, autoFillName = true)
                 },
                 onFailure = { importError = it.message ?: "导入本地订阅失败" },
             )
@@ -326,23 +356,42 @@ fun SourceConfigScreen(
                                         val url = input.trim()
                                         if (url.isNotEmpty()) {
                                             scope.launch {
-                                                startLoad(
-                                                    url,
-                                                    preferredName = nameInput.trim().takeIf { it.isNotEmpty() },
-                                                    autoFillName = true,
-                                                )
+                                                withSourceLoading(url) {
+                                                    startLoad(
+                                                        url,
+                                                        preferredName = nameInput.trim().takeIf { it.isNotEmpty() },
+                                                        autoFillName = true,
+                                                    )
+                                                }
                                             }
                                         }
                                     },
                                     enabled = input.isNotBlank(),
+                                    loading = loadingSourceUrl != null,
                                 )
                                 if (input.isNotEmpty()) {
                                     Spacer(Modifier.width(Space.sm))
-                                    GhostButton(text = "清空", onClick = {
+                                    GhostButton(text = "清空", enabled = loadingSourceUrl == null, onClick = {
                                         input = ""
                                         nameInput = ""
                                         autoFilledNameUrl = null
                                     })
+                                }
+                            }
+                            if (loadingSourceUrl != null) {
+                                Spacer(Modifier.height(Space.sm))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = CatClaw.colors.brand,
+                                    )
+                                    Spacer(Modifier.width(Space.sm))
+                                    Text(
+                                        text = "正在切换订阅源，请稍候…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CatClaw.colors.textSecondary,
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(Space.md))
@@ -397,7 +446,13 @@ fun SourceConfigScreen(
                             SavedSubscriptionRow(
                                 row = row,
                                 current = row.url == activeSubscriptionUrl,
-                                onUse = { scope.launch { startLoad(row.url) } },
+                                loading = loadingSourceUrl == row.url,
+                                enabled = loadingSourceUrl == null,
+                                onUse = {
+                                    scope.launch {
+                                        withSourceLoading(row.url) { startLoad(row.url) }
+                                    }
+                                },
                                 onEdit = {
                                     renameTarget = row
                                     renameInput = row.name
@@ -408,13 +463,72 @@ fun SourceConfigScreen(
                         }
                     }
 
+                    // Python 脚本源独立成表：与订阅彻底分开，可同时启用多个
+                    item(key = "python-header") {
+                        SectionHeader(
+                            title = "Python 脚本源",
+                            subtitle = if (pythonSources.isEmpty()) {
+                                "独立管理，不占订阅列表；可从本地导入 .py 文件"
+                            } else {
+                                "共 ${pythonSources.size} 个 · 已启用 ${pythonSources.count { it.enabled }} 个，可同时启用并自由切换站点"
+                            },
+                            modifier = Modifier.padding(top = Space.md),
+                        )
+                    }
+                    if (pythonSources.isEmpty()) {
+                        item(key = "python-empty") {
+                            Text(
+                                text = "还没有 Python 脚本源，点上方「从本地导入」选择 .py 文件即可添加。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CatClaw.colors.textTertiary,
+                                modifier = Modifier.padding(horizontal = Space.xs),
+                            )
+                        }
+                    } else {
+                        items(pythonSources, key = { "py:${it.id}" }) { source ->
+                            PythonSourceRow(
+                                source = source,
+                                onToggle = {
+                                    scope.launch {
+                                        container.setPythonSourceEnabled(source.id, !source.enabled)
+                                        snackbar.show(
+                                            if (source.enabled) "已停用 Python 源：${source.name}"
+                                            else "已启用 Python 源：${source.name}，可在站点列表自由切换"
+                                        )
+                                    }
+                                },
+                                onDelete = { pythonDeleteTarget = source },
+                            )
+                        }
+                    }
+
                     if (sites.isNotEmpty()) {
                         item(key = "sites-header") {
                             Column(modifier = Modifier.padding(top = Space.md)) {
                                 SectionHeader(
                                     title = "站点",
-                                    subtitle = "点一下切换当前片源",
+                                    subtitle = if (switchingSiteName != null) {
+                                        "正在切换到 ${switchingSiteName}…"
+                                    } else {
+                                        "点一下切换当前片源"
+                                    },
                                 )
+                                if (switchingSiteKey != null) {
+                                    Spacer(Modifier.height(Space.xs))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = CatClaw.colors.brand,
+                                        )
+                                        Spacer(Modifier.width(Space.sm))
+                                        Text(
+                                            text = "正在加载 ${switchingSiteName.orEmpty()} 的分类…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CatClaw.colors.textSecondary,
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.height(Space.sm))
                                 CatClawTextField(
                                     value = query,
@@ -431,17 +545,28 @@ fun SourceConfigScreen(
                             SiteRow(
                                 site = site,
                                 selected = site.key == currentSite?.key,
+                                switching = site.key == switchingSiteKey,
+                                enabled = switchingSiteKey == null,
                                 onClick = {
-                                    if (!site.playable) {
-                                        snackbar.show(site.statusNote ?: "该站点当前不可用")
-                                    } else if (site.key == currentSite?.key) {
-                                        snackbar.show("已经是当前片源")
-                                    } else {
-                                        scope.launch {
-                                            // 换站在容器作用域里跑，离开本页也不会变成「拉取分类失败」
-                                            container.selectSiteAsync(site)
-                                            container.awaitSiteSelected()
-                                            snackbar.show("已切换到 ${site.name}")
+                                    if (switchingSiteKey == null) {
+                                        if (!site.playable) {
+                                            snackbar.show(site.statusNote ?: "该站点当前不可用")
+                                        } else if (site.key == currentSite?.key) {
+                                            snackbar.show("已经是当前片源")
+                                        } else {
+                                            scope.launch {
+                                                switchingSiteKey = site.key
+                                                switchingSiteName = site.name
+                                                try {
+                                                    // 换站在容器作用域里跑，离开本页也不会变成「拉取分类失败」
+                                                    container.selectSiteAsync(site)
+                                                    container.awaitSiteSelected()
+                                                    snackbar.show("已切换到 ${site.name}")
+                                                } finally {
+                                                    switchingSiteKey = null
+                                                    switchingSiteName = null
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -573,7 +698,9 @@ fun SourceConfigScreen(
                     val autoFill = pendingAutoFillName
                     pendingName = null
                     pendingAutoFillName = false
-                    if (url != null) scope.launch { doLoad(url, index, name, autoFill) }
+                    if (url != null) scope.launch {
+                        withSourceLoading(url) { doLoad(url, index, name, autoFill) }
+                    }
                 },
                 onDismiss = {
                     showLinePicker = false
@@ -662,6 +789,23 @@ fun SourceConfigScreen(
                     }
                 },
                 onDismiss = { deleteTarget = null },
+            )
+        }
+
+        pythonDeleteTarget?.let { target ->
+            CatClawConfirmDialog(
+                title = "移除这个 Python 脚本源？",
+                message = "将从独立列表中移除「${target.name}」并清理应用内保存的脚本副本，不影响其它订阅和 Python 脚本。",
+                confirmText = "移除",
+                destructive = true,
+                onConfirm = {
+                    pythonDeleteTarget = null
+                    scope.launch {
+                        container.removePythonSource(target.id)
+                        snackbar.show("已移除 Python 源：${target.name}")
+                    }
+                },
+                onDismiss = { pythonDeleteTarget = null },
             )
         }
 
@@ -795,8 +939,67 @@ private fun LiveSourceConfigRow(
     }
 }
 
+/** 独立列表里的一行 Python 脚本源：名称 + 文件名 + 启用开关 + 删除。 */
 @Composable
-private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
+private fun PythonSourceRow(
+    source: PythonSource,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = CatClaw.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CatClawShape.card)
+            .background(if (source.enabled) colors.brandSoft else colors.surface)
+            .border(
+                1.dp,
+                if (source.enabled) colors.brand.copy(alpha = 0.45f) else colors.hairline,
+                CatClawShape.card,
+            )
+            .padding(start = Space.md, top = 6.dp, bottom = 6.dp, end = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = source.name,
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${source.fileName} · ${if (source.enabled) "已并入站点列表" else "未启用"}",
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp),
+                color = if (source.enabled) colors.brand else colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        CatClawChip(
+            text = if (source.enabled) "已启用" else "启用",
+            selected = source.enabled,
+            onClick = onToggle,
+        )
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Default.DeleteOutline,
+                contentDescription = "移除 Python 源",
+                tint = colors.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SiteRow(
+    site: VodSite,
+    selected: Boolean,
+    switching: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val colors = CatClaw.colors
     val usable = site.playable
     Row(
@@ -809,15 +1012,15 @@ private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
                 if (selected) colors.hairlineStrong else colors.hairline,
                 CatClawShape.card,
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = Space.md, vertical = Space.sm + 2.dp),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = Space.md, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = site.name,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
                     color = if (usable) colors.textPrimary else colors.textTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -832,7 +1035,7 @@ private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
                     )
                 }
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(1.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusDot(
                     text = if (usable) typeLabel(site) else (site.statusNote ?: "不可用"),
@@ -842,9 +1045,15 @@ private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
         }
         if (usable) {
             CatClawChip(
-                text = if (selected) "使用中" else "切换",
-                selected = selected,
+                text = when {
+                    switching -> "切换中"
+                    selected -> "使用中"
+                    else -> "切换"
+                },
+                selected = selected && !switching,
                 onClick = onClick,
+                loading = switching,
+                enabled = enabled && !switching,
             )
         } else {
             Box(
@@ -868,6 +1077,8 @@ private fun SiteRow(site: VodSite, selected: Boolean, onClick: () -> Unit) {
 private fun SavedSubscriptionRow(
     row: VideoDatabase.SubscriptionRow,
     current: Boolean,
+    loading: Boolean,
+    enabled: Boolean,
     onUse: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -911,16 +1122,30 @@ private fun SavedSubscriptionRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (current) {
+        if (loading) {
+            CatClawChip(
+                text = "切换中",
+                selected = false,
+                onClick = onUse,
+                loading = true,
+                enabled = false,
+                modifier = Modifier.padding(horizontal = Space.sm),
+            )
+        } else if (current) {
             StatusDot(
                 text = "使用中",
                 color = colors.brand,
                 modifier = Modifier.padding(horizontal = Space.sm),
             )
         } else {
-            CatClawChip(text = "使用", selected = false, onClick = onUse)
+            CatClawChip(
+                text = "使用",
+                selected = false,
+                onClick = onUse,
+                enabled = enabled,
+            )
         }
-        IconButton(onClick = onEdit) {
+        IconButton(onClick = onEdit, enabled = enabled) {
             Icon(
                 Icons.Default.Edit,
                 contentDescription = "编辑名称",
@@ -928,7 +1153,7 @@ private fun SavedSubscriptionRow(
                 modifier = Modifier.size(17.dp),
             )
         }
-        IconButton(onClick = onDelete) {
+        IconButton(onClick = onDelete, enabled = enabled) {
             Icon(
                 Icons.Default.DeleteOutline,
                 contentDescription = "移除",

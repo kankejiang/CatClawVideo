@@ -99,6 +99,7 @@ import com.catclaw.video.ui.theme.Space
 import com.catclaw.video.ui.theme.posterColumns
 import com.catclaw.video.ui.theme.rememberWidthClass
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** action 返回的人话：优先取 msg/message/toast/content，非 JSON 时原样截断。 */
@@ -178,11 +179,15 @@ fun HomeScreen(
     var selectedCategoryId by container.homeCategoryIdState
     var items by container.homeItemsState
     var itemsLoading by remember { mutableStateOf(false) }
+    /** 首屏已出现、剩余条目还在逐帧追加（一边加载一边填充）。 */
+    var itemsFilling by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var hasMore by container.homeHasMoreState
     var page by container.homePageState
     var refreshing by remember { mutableStateOf(false) }
     var showSitePicker by remember { mutableStateOf(false) }
+    /** 站点弹层里正在切换的目标站点；加载分类期间保持弹层并显示转圈。 */
+    var switchingSiteKey by remember { mutableStateOf<String?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var filtersByCategory by container.homeFiltersState
     var history by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
@@ -253,13 +258,15 @@ fun HomeScreen(
                 .getOrDefault(emptyList())
             val existing = items.mapTo(HashSet()) { "${it.sourceKey}#${it.id}" }
             val fresh = got.filter { "${it.sourceKey}#${it.id}" !in existing }
+            val merged = if (fresh.isNotEmpty()) items + fresh else items
             if (fresh.isNotEmpty()) {
-                items = items + fresh
+                items = merged
                 page = next
-                container.rememberItems(items)
+                container.rememberItems(merged)
             }
             // 对齐 TVBox：本页没有新内容（或已到 pagecount）就停止加载
             hasMore = fresh.isNotEmpty()
+            container.cacheHomeList(listCacheKey(site, category, currentFilters), merged, page, hasMore)
             AppLog.d("Home", "首页加载更多：第 $next 页 ${fresh.size} 条，hasMore=$hasMore")
         } finally {
             loadingMore = false
@@ -283,12 +290,16 @@ fun HomeScreen(
                 .firstOrNull { it.id == selectedCategoryId }
                 ?: container.categories.value.firstOrNull()
             val fresh = fetchFirstPage(site, cat, currentFilters)
+            val key = listCacheKey(site, cat, currentFilters)
+            val reachedEnd = fresh.isNotEmpty() && cat != null
             items = fresh
             page = 1
-            hasMore = fresh.isNotEmpty() && cat != null
-            container.homeCacheKey = listCacheKey(site, cat, currentFilters)
+            hasMore = reachedEnd
+            itemsFilling = false
+            container.homeCacheKey = key
             container.homeSiteKey = site.key
             container.rememberItems(fresh)
+            container.cacheHomeList(key, fresh, 1, reachedEnd)
             loadHistory()
         } finally {
             refreshing = false
@@ -304,26 +315,74 @@ fun HomeScreen(
         val cat = selectedCategory
 
         val key = listCacheKey(site, cat, currentFilters)
-        // 缓存命中：从详情页或其它底部标签回来时沿用原分类/列表/分页，
+        // ① 缓存命中：从详情页或其它底部标签回来时沿用原分类/列表/分页，
         // 不再打一次站点接口；玩偶这类慢站点正是靠这里避免反复「加载失败」。
         if (container.homeCacheKey == key && items.isNotEmpty()) {
             container.homeSiteKey = site.key
             return@LaunchedEffect
         }
+        // ② 切回之前看过的分类：命中内存缓存直接秒开，不发请求。
+        container.cachedHomeList(key)?.let { snapshot ->
+            itemsFilling = false
+            itemsLoading = false
+            container.homeScrollIndex = 0
+            runCatching { gridState.scrollToItem(0) }
+            items = snapshot.items
+            page = snapshot.page
+            hasMore = snapshot.hasMore
+            container.homeCacheKey = key
+            container.homeSiteKey = site.key
+            container.rememberItems(snapshot.items)
+            AppLog.d("Home", "首页 ${site.name} 分类=${cat?.name ?: "推荐"} 命中缓存 ${snapshot.items.size} 条")
+            return@LaunchedEffect
+        }
 
         itemsLoading = true
+        itemsFilling = false
+        items = emptyList()
+        hasMore = false
         page = 1
         container.homeScrollIndex = 0
         runCatching { gridState.scrollToItem(0) }
+        var fullPage: List<VodItem>? = null
+        var fillFinished = false
         try {
             val fresh = fetchFirstPage(site, cat, currentFilters)
-            items = fresh
-            hasMore = fresh.isNotEmpty() && cat != null
-            container.homeCacheKey = key
-            container.homeSiteKey = site.key
-            container.rememberItems(fresh)
-            AppLog.d("Home", "首页 ${site.name} 分类=${cat?.name ?: "推荐"} 首屏 ${fresh.size} 条")
+            val unique = fresh.distinctBySourceKey()
+            fullPage = unique
+            container.rememberItems(unique)
+            // 先把首屏几行铺出来（骨架 → 真卡片），其余条目按帧追加：
+            // 数据一边到一边填充，不用等整页卡片全部布局完才亮屏。
+            val firstCount = minOf(unique.size, maxOf(columns * 2, 6))
+            items = unique.take(firstCount)
+            itemsLoading = false
+            val reachedEnd = unique.isNotEmpty() && cat != null
+            if (unique.isNotEmpty()) {
+                container.homeCacheKey = key
+                container.homeSiteKey = site.key
+                container.cacheHomeList(key, unique, 1, reachedEnd)
+            }
+            if (firstCount < unique.size) {
+                itemsFilling = true
+                val chunk = maxOf(columns * 3, 9)
+                for (batch in unique.drop(firstCount).chunked(chunk)) {
+                    delay(16)
+                    items = items + batch
+                }
+                itemsFilling = false
+            }
+            hasMore = reachedEnd
+            fillFinished = true
+            AppLog.d("Home", "首页 ${site.name} 分类=${cat?.name ?: "推荐"} 首屏 ${unique.size} 条")
         } finally {
+            // 中途点进详情 / 切分类导致协程取消：把完整一页落回状态，回来时不至只剩半页。
+            if (!fillFinished) {
+                fullPage?.let { full ->
+                    items = full
+                    hasMore = full.isNotEmpty() && cat != null
+                }
+            }
+            itemsFilling = false
             itemsLoading = false
         }
     }
@@ -344,14 +403,21 @@ fun HomeScreen(
         doubanLoading = false
     }
 
-    // 切站时刷新推荐并清空目录栈
-    LaunchedEffect(currentSite?.key, loading) {
+    // 切站时刷新推荐并清空目录栈。
+    // 推荐位只在「数据源推荐」模式（homeRec == 1）才展示：其它模式不必多打
+    // homeVideoContent/homeContent，把爬虫让给首屏分类请求，切站更快。
+    LaunchedEffect(currentSite?.key, loading, homeRec) {
         val site = currentSite ?: return@LaunchedEffect
         if (loading && categories.isEmpty()) return@LaunchedEffect
         folderEpoch++
         folderTrail = emptyList()
         folderItems = emptyList()
         folderLoading = false
+        if (homeRec != 1) {
+            homeFeed = emptyList()
+            container.homeFeedSiteKey = null
+            return@LaunchedEffect
+        }
         // 从详情页返回同样会重建组合，推荐位没必要每次重拉
         if (container.homeFeedSiteKey == site.key && homeFeed.isNotEmpty()) return@LaunchedEffect
         homeFeed = emptyList()
@@ -439,6 +505,12 @@ fun HomeScreen(
         onOpenItem(item)
     }
 
+    val loadingLabel = when {
+        switchingSiteKey != null && categories.isEmpty() -> "正在切换站点…"
+        selectedCategory != null -> "正在加载「${selectedCategory.name}」…"
+        else -> "正在加载片库…"
+    }
+
     CatClawScreen(
         topBar = {
             // 横屏也保留右上角入口：切站/筛选不能只存在于竖屏顶栏。
@@ -503,7 +575,9 @@ fun HomeScreen(
                             gridState = gridState,
                             items = items,
                             itemsLoading = itemsLoading,
+                            itemsFilling = itemsFilling,
                             loading = loading,
+                            loadingLabel = loadingLabel,
                             error = error,
                             history = history,
                             recommend = homeFeed,
@@ -540,24 +614,41 @@ fun HomeScreen(
             SitePickerSheet(
                 sites = sites,
                 currentKey = currentSite?.key,
+                switchingKey = switchingSiteKey,
                 onPick = { site ->
-                    showSitePicker = false
-                    if (site.key != currentSite?.key) {
-                        container.resetHomeState()
-                        homeFeed = emptyList()
-                        folderEpoch++
-                        folderTrail = emptyList()
-                        folderItems = emptyList()
-                        scope.launch { gridState.scrollToItem(0) }
-                        // 同样交给容器作用域：切完片源马上进详情也不会中断分类加载
-                        container.selectSiteAsync(site)
+                    if (switchingSiteKey == null) {
+                        if (site.key == currentSite?.key) {
+                            showSitePicker = false
+                        } else {
+                            switchingSiteKey = site.key
+                            container.resetHomeState()
+                            homeFeed = emptyList()
+                            folderEpoch++
+                            folderTrail = emptyList()
+                            folderItems = emptyList()
+                            scope.launch { gridState.scrollToItem(0) }
+                            // 同样交给容器作用域：切完片源马上进详情也不会中断分类加载
+                            container.selectSiteAsync(site)
+                            scope.launch {
+                                try {
+                                    container.awaitSiteSelected()
+                                    val err = container.error.value
+                                    if (err == null) snackbar.show("已切换到 ${site.name}")
+                                } finally {
+                                    if (switchingSiteKey == site.key) switchingSiteKey = null
+                                    showSitePicker = false
+                                }
+                            }
+                        }
                     }
                 },
                 onManageSources = {
-                    showSitePicker = false
-                    onOpenSources()
+                    if (switchingSiteKey == null) {
+                        showSitePicker = false
+                        onOpenSources()
+                    }
                 },
-                onDismiss = { showSitePicker = false },
+                onDismiss = { if (switchingSiteKey == null) showSitePicker = false },
             )
         }
 
@@ -753,7 +844,9 @@ private fun HomeGrid(
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     items: List<VodItem>,
     itemsLoading: Boolean,
+    itemsFilling: Boolean,
     loading: Boolean,
+    loadingLabel: String,
     error: String?,
     history: List<VideoDatabase.HistoryRow>,
     recommend: List<VodItem>,
@@ -880,7 +973,24 @@ private fun HomeGrid(
         when {
             itemsLoading || (loading && items.isEmpty()) -> {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "skeleton") {
-                    PosterGridSkeleton(columns = columns, rows = 3)
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = CatClaw.colors.brand,
+                            )
+                            Text(
+                                text = loadingLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CatClaw.colors.textSecondary,
+                            )
+                        }
+                        PosterGridSkeleton(columns = columns, rows = 3)
+                    }
                 }
             }
             items.isEmpty() && error != null -> {
@@ -908,14 +1018,19 @@ private fun HomeGrid(
             }
             else -> {
                 items(items.distinctBySourceKey(), key = { "${it.sourceKey}#${it.id}" }) { item ->
-                    PosterCard(item = item, onClick = { onOpenItem(item) })
+                    PosterCard(
+                        item = item,
+                        onClick = { onOpenItem(item) },
+                        // 新条目淡入、旧条目重排带过渡：一边填充数据一边有生长感
+                        modifier = Modifier.animateItem(),
+                    )
                 }
             }
         }
 
         if (items.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "footer") {
-                FooterStatus(loading = loadingMore, hasMore = hasMore)
+                FooterStatus(loading = loadingMore || itemsFilling, hasMore = hasMore)
             }
         }
     }

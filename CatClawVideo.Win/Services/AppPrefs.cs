@@ -131,10 +131,9 @@ public static class AppPrefs
     internal static PrefsData Clamp(PrefsData d)
     {
         d.Theme = string.IsNullOrWhiteSpace(d.Theme) ? "theater" : d.Theme.Trim().ToLowerInvariant();
-        if (d.Theme is not ("theater" or "black" or "warm"))
+        if (d.Theme is not ("theater" or "black" or "warm" or "light"))
         {
-            // 老版本可能写过 "dark"/"light" 这类别的键；不认识就回默认色板，
-            // 免得设置页三个主题按钮全不亮。
+            // 不认识就回默认色板，免得设置页四个主题按钮全不亮。
             d.Theme = "theater";
         }
         d.StartPage = string.IsNullOrWhiteSpace(d.StartPage) ? "home" : d.StartPage.Trim().ToLowerInvariant();
@@ -165,6 +164,10 @@ public static class AppPrefs
         d.DanmakuBlockWords = NormalizeBlockWords(d.DanmakuBlockWords);
         d.LiveApiUrl = (d.LiveApiUrl ?? "").Trim();
         d.LiveEpgUrl = (d.LiveEpgUrl ?? "").Trim();
+        d.TmdbApiKey = (d.TmdbApiKey ?? "").Trim();
+        d.WebDavUrl = (d.WebDavUrl ?? "").Trim();
+        d.WebDavUser = (d.WebDavUser ?? "").Trim();
+        d.WebDavPassword ??= "";
         // 老版本只有单条 LiveApiUrl → 迁移成列表；列表与活动源保持同步
         d.LiveApiUrls = (d.LiveApiUrls ?? new List<string>())
             .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -309,7 +312,7 @@ public static class AppPrefs
 public sealed class PrefsData
 {
     // ── 外观 / 启动 ───────────────────────────────────────────────
-    /// <summary>theater | black | warm（与 ThemeService 的色板键一致）</summary>
+    /// <summary>theater | black | warm | light（与 ThemeService 的色板键一致）</summary>
     public string Theme { get; set; } = "theater";
 
     /// <summary>启动默认页：home | search | live | library | settings（旧值 sources 读取时迁移为 settings）</summary>
@@ -354,6 +357,14 @@ public sealed class PrefsData
 
     /// <summary>自定义弹幕接口，空 = 用内置 danmaku 接口</summary>
     public string DanmakuApi { get; set; } = "";
+
+    /// <summary>可选 TMDB v3 API Key：填写后详情缺演职员/简介时回退 TMDB，留空继续只用豆瓣。</summary>
+    public string TmdbApiKey { get; set; } = "";
+
+    /// <summary>WebDAV 配置备份/恢复地址（如坚果云 / Nextcloud 的 WebDAV 根目录或完整文件地址）。</summary>
+    public string WebDavUrl { get; set; } = "";
+    public string WebDavUser { get; set; } = "";
+    public string WebDavPassword { get; set; } = "";
 
     /// <summary>弹幕屏蔽词：每行一条，命中的弹幕不显示；/正则/ 写法按正则匹配。</summary>
     public string DanmakuBlockWords { get; set; } = "";

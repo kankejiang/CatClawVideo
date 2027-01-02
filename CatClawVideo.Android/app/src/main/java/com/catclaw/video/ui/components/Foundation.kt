@@ -40,7 +40,11 @@ import com.catclaw.video.ui.theme.Motion
  */
 
 /** 无水波纹点击（大图/海报列表用，避免一层灰色涟漪破坏画面）。 */
-fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.clickable(
+fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
+    clickableNoRipple(enabled = true, onClick = onClick)
+
+fun Modifier.clickableNoRipple(enabled: Boolean, onClick: () -> Unit): Modifier = this.clickable(
+    enabled = enabled,
     interactionSource = null,
     indication = null,
     onClick = onClick,

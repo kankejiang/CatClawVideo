@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace CatClawVideo.Win.Services;
@@ -16,17 +17,28 @@ public static class PlaybackStore
         => AppServices.Core.CallAsync<List<HistoryItemDto>>(
             "history.list", new JsonObject { ["limit"] = Math.Clamp(limit, 1, 200) });
 
-    /// <summary>找「同一站点 + 同一影片」的上次观看记录。</summary>
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    /// <summary>找「同一站点 + 同一影片」的上次观看记录（Rust 侧精确查询，不再拉 200 条列表）。</summary>
     public static async Task<HistoryItemDto?> FindAsync(string sourceId, string itemId)
     {
         if (string.IsNullOrWhiteSpace(sourceId) || string.IsNullOrWhiteSpace(itemId))
         {
             return null;
         }
-        var all = await ListAsync(200).ConfigureAwait(false);
-        return all.FirstOrDefault(x =>
-            string.Equals(x.SourceId, sourceId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(x.ItemId, itemId, StringComparison.Ordinal));
+        var data = await AppServices.Core.CallAsync("history.get", new JsonObject
+        {
+            ["sourceId"] = sourceId,
+            ["itemId"] = itemId,
+        }).ConfigureAwait(false);
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        return JsonSerializer.Deserialize<HistoryItemDto>(data.GetRawText(), JsonOptions);
     }
 
     public static Task SaveAsync(

@@ -25,7 +25,7 @@ _Windows：WinUI 3 + Rust + libmpv · Android：Kotlin / Compose + Media3_
 ## 下载安装
 
 - **[最新发布（GitHub Releases）](https://github.com/kankejiang/CatClawVideo/releases/latest)**：每个版本同时附 Windows 安装包与 Android APK（64 位 / 32 位分开下载），更新说明见 [CHANGELOG.md](CHANGELOG.md)。
-- **Windows**（`catclaw.video-<版本>-Setup.exe`，主安装包不再内置虚拟机运行时）：Windows 10 1809 及以上 x64。首次启动会在向导里让你选运行方案：**轻量方案**（桌面 JVM + dex2jar，安装即用、不能解析 ftyguard 加固源）或**虚拟机方案**（Android 13 ART，兼容加固源；运行时即 [CatClaw.Qemu](https://github.com/kankejiang/CatClaw.Qemu) Release `vm-assets-v2` 的 `qemu-guest-win64.zip`（265.8 MB，解压后约 350 MB），在向导或「设置 → 运行方案」里按需下载，也可从本地 zip 安装；下载会自动经 gh-proxy / ghfast / ghproxy 镜像测速择优加速，失败自动换源）。建议安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带）用于 H5 播放页嗅探；虚拟机方案下开启 Windows 可选功能「Windows 虚拟机监控程序平台」（WHPX）可显著加速，不可用时自动回退 TCG 软件模拟（较慢）。
+- **Windows**（`catclaw.video-<版本>-Setup.exe`）：Windows 10 1809 及以上 x64。安装包内置 **Tinydroid 0.11.5**（约 50 MB 的 Android 兼容运行时），首次启动自动解压到用户数据目录，用于解析 spider jar 与加固源；也支持从本地 zip 安装。建议安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带）用于 H5 播放页嗅探。
 - **Android**（按 CPU 架构分开下载：`CatClawVideo-Android-v<版本>-arm64-v8a-release.apk` 64 位约 65 MB、`CatClawVideo-Android-v<版本>-armeabi-v7a-release.apk` 32 位约 63 MB）：Android 8.0 及以上（`minSdk 26`）；64 位手机 / 电视装 `arm64-v8a` 包，32 位电视盒子装 `armeabi-v7a` 包。两个包都带 Node.js 猫源运行时。
 
 首次使用：打开「源配置」添加订阅 / MacCMS 接口 / 猫爪源 → 等待片库加载 → 点海报进详情页（内嵌小窗自动起播）→ 点「全屏」进入全屏播放。点播只有**影片详情页**和**全屏播放页**两种形态；首页「继续观看」与「播放正片」都会先进详情页再自动起播。
@@ -40,12 +40,12 @@ Windows 与 Android 的功能大体对齐，差异项在下表中单独标出。
 |---|---|---|
 | TVBox / 影视仓订阅（明文、多仓选线、Basic 认证） | ✅ | ✅ |
 | 加密 / 伪装订阅（`sun.json` AES 信封、图片隐写等） | ✅ | ✅ |
-| MacCMS 接口 | JSON | JSON + XML |
+| MacCMS 接口 | JSON + XML | JSON + XML |
 | 猫爪源 v1（本地路径 / `file://` / HTTP JSON） | ✅ | ✅ |
 | 猫源 bundle（`index.js.md5`，内置 Node 24 运行时，多猫源共存） | ✅ | ✅ |
-| `type=3` spider jar、加固壳（FishGuard 等） | 双方案：轻量（桌面 JVM + dex2jar，普通 jar 源）；虚拟机（Android 13 ART / QEMU + WHPX，`libndk_translation` 跑 ARM64 加固壳；运行时按需下载） | 进程内 `DexClassLoader` |
+| `type=3` spider jar、加固壳（FishGuard 等） | 内置 Tinydroid 0.11.5（Android 兼容层） | 进程内 `DexClassLoader` |
 | 内置快映（`csp_AppFox`）/ 马猴（`csp_App3Q`） | ✅ | ✅ |
-| Python / JS 脚本源 | — | Chaquopy 3.11 / QuickJS |
+| Python / JS 脚本源 | Python（内置 CPython 3.12 embeddable，无需另装） / JS（Node 24） | Chaquopy 3.11 / QuickJS |
 | 网页播放页嗅探（`parse type=0` / `video://`） | 离屏 WebView2 监听媒体请求 | 静态正则嗅探（不执行 JS） |
 
 ### 点播与播放
@@ -65,24 +65,31 @@ Windows 与 Android 的功能大体对齐，差异项在下表中单独标出。
 | 继续观看 / 历史 / 收藏 | ✅（首页「水车五牌」继续观看） | ✅ |
 | **跨源找回 A–E**：别名持久化、进度迁移、自动兜底开关 | ✅ | ✅ |
 | 云盘扫码登录 / 站点设置卡片（`Spider.action`） | WinUI 对话框宿主 | 原生系统对话框 |
+| 磁力 / BT 边下边播 | ✅ MonoTorrent | ✅ 迅雷引擎（ThunderBridge） |
+| 离线下载队列（直链断点续传 / HLS 分片） | ✅（详情页「下载」→ 我的 / 离线下载） | ✅（播放页「下载」→ 设置 / 离线下载） |
+| TMDB 资料补全（可选 API Key，缺省回退豆瓣） | ✅ | ✅ |
+| 直播回看 / 多日节目单 / spider 直播源 | ✅ | ✅ |
+| DLNA 投屏 | ✅（播放器内「投屏」） | ✅ |
+| 局域网手机遥控 / 推送 Web UI（二维码） | ✅（设置页） | ✅ |
+| WebDAV 配置云备份 / 恢复 | ✅ | ✅ |
 
 ### 直播与周边
 
 | 能力 | Windows | Android |
 |---|---|---|
-| 直播源（TVBox 文本源 / M3U）、分组 / 收藏 / 搜索 | ✅ | ✅ |
-| EPG 今日节目单、回看 | 节目单 | 节目单 + 回看 + 列表静音预览 |
+| 直播源（TVBox 文本源 / M3U / spider / Python / JS）、分组 / 收藏 / 搜索 | ✅ | ✅ |
+| EPG 多日节目单、回看 | ✅ 前后 7 天 + 回看模板 | 节目单 + 回看 + 列表静音预览 |
 | 本地文件播放 | ✅ | ✅ |
 | 诊断日志 / 自检、配置备份与恢复 | ✅ | ✅ |
-| 演职员信息 / 演员资料弹窗 | ✅（豆瓣公开接口补头像/角色/导演） | ✅（豆瓣公开接口补头像/角色/导演） |
+| 演职员信息 / 演员资料弹窗 | ✅（豆瓣公开接口 + 可选 TMDB 回退） | ✅（豆瓣公开接口 + 可选 TMDB 回退） |
 | 遥控器 / D-pad 操作 | ✅ | ✅（详情页播放器、进度条、演职员与选集网格已适配） |
 | 检查更新、关于页、开源许可、打赏 | ✅ | ✅ |
-| 主题 / 缓存清理 / 打开数据目录 | ✅（三套色板） | ✅ |
-| 局域网扫码推送订阅（手机 ↔ 电视同 Wi-Fi） | — | ✅ |
+| 主题 / 缓存清理 / 打开数据目录 | ✅（放映厅 / 全黑 / 暖褐 / 浅色四套色板） | ✅（跟随系统 / 浅色 / 深色 + 主题色） |
+| 局域网扫码推送订阅 / 手机遥控（手机 ↔ 电脑同 Wi-Fi） | ✅（设置页地址 + 二维码） | ✅ |
 | 从本地文件导入订阅 | 输入框粘贴本地 JSON 路径 | 系统文件选择器导入（校验后复制到私有目录，支持 TVBox 配置 / 猫源 zip 智能识别） |
-| DLNA 投屏 | — | ✅ |
+| DLNA 投屏 | ✅ | ✅ |
 
-**目前都还没有**：TMDB 资料、WebDAV、画中画、下载 / 磁力 / BT、数据目录迁移 UI。Windows 端另无 DLNA 投屏与 Python 源执行。
+**功能对齐情况**：Windows 与 Android 均已补齐磁力 / BT（Windows 使用 MonoTorrent 边下边播，Android 使用内置迅雷 `ThunderBridge`）、离线下载队列（Windows 直链 / HLS，Android 直链断点续传 / HLS 分片）、Python 脚本源运行时（Windows 随包内置 CPython 3.12，Android Chaquopy）、直播回看 / 多日节目单 / spider 直播源、MacCMS XML、DLNA 投屏、手机遥控 / 推送、TMDB 可选资料补全、WebDAV 云备份与数据包迁移；Android 另支持画中画与局域网推送。
 
 ## 架构
 
@@ -108,8 +115,7 @@ CatClawVideo.Win 同时承载：
          · 1 主 + 2 副 ART 桥（TCP JSON 行协议）↔ JavaBridge（宿主 JRE + bridge.jar，Guard 解密 / UI 事件）
 ```
 
-- **双运行方案**：首次启动向导里选择 —— 轻量方案只启动 JavaBridge 宿主 JVM（dex2jar 产物直接跑）；虚拟机方案才在遇到加固源时按需拉起 `catclaw-art-host.exe` + 已下载的 QemuGuest 运行时（默认装在 `%LOCALAPPDATA%\CatClawVideo\runtime\QemuGuest`，旧版本随包的 `QemuGuest/` 仍兼容识别，开发环境可用 `CATCLAW_ART_RUNTIME` 指向仓库里的 `QemuGuest/`）。选定虚拟机方案且运行时已安装时，**应用启动即在后台预热虚拟机（即使还没添加订阅）**，向导/设置里切到虚拟机方案或运行时装好后也会立刻预热，后续导入/解析源不再等冷启动；切回轻量会立刻停掉 QEMU 释放内存。
-- **WHPX / TCG 自适应**（虚拟机方案）：启动前用 `WinHvPlatform.dll` 的 `WHvGetCapability` 探测；可用走 WHPX（默认 8 GB / 4 vCPU / 3 桥，Ryzen 5 5600 实测冷启到 3 桥就绪约 11 秒，见 [docs/ART-VM-性能优化.md](docs/ART-VM-性能优化.md)），不可用或启动失败自动回退 TCG（3 GB / 2 vCPU / 1 桥，等待上限 180 秒）。`CATCLAW_ART_ACCEL=whpx|tcg` 可强制指定，`CATCLAW_ART_MEM_MB` 改内存，`CATCLAW_ART_VERBOSE=1` 开 guest 串口日志。
+- **Windows 解析运行时**：内置 Tinydroid 0.11.5（单进程 Android 兼容层），由 `TvBoxRuntime` 负责启动、安装 `catclaw-bridge.apk` 与端口转发；加固 jar 源在 Tinydroid 中加载执行，普通源走 JVM / Node / Python。旧版轻量与 QEMU 虚拟机方案已在 0.6.5 移除。
 - **JSON 信封**：所有 `catclaw_core` 调用都走 `{ "ok": true, "data": ... }` / `{ "ok": false, "error": { "code", "message" } }`；Rust 导出 `catclaw_create` / `catclaw_call` / `catclaw_free_string` / `catclaw_destroy` / `catclaw_version`。
 - **Android 端**不走虚拟化：Kotlin + Compose + Media3 ExoPlayer，`DexClassLoader` 进程内跑 jar 源（含加固包初始化流程），Chaquopy Python 3.11 与 QuickJS 跑脚本源，OkHttp + Media3 播放。详见 [CatClawVideo.Android/README.md](CatClawVideo.Android/README.md)。
 

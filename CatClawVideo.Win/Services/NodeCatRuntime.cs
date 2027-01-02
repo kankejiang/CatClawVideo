@@ -411,18 +411,7 @@ public static class NodeCatRuntime
     private static void AppendNodeLog(string path, string text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        try
-        {
-            lock (LogGate)
-            {
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length > 2 * 1024 * 1024) File.WriteAllText(path, "");
-                File.AppendAllText(path, text + Environment.NewLine, Encoding.UTF8);
-            }
-        }
-        catch
-        {
-        }
+        RollingLog.Append(path, text + Environment.NewLine);
     }
 
     private static void KillSession(NodeSession session)

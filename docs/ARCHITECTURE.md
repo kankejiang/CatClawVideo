@@ -1,5 +1,7 @@
 # 猫爪影视 Windows 端架构（0.3.6）
 
+> ⚠️ 本文档部分章节停留在 0.3.6（描述轻量方案 / QEMU 多桥 ART）。0.6.5 起 Windows 统一使用 Tinydroid 运行时，0.6.6 起支持本地 Python 脚本源与追更提醒。最新行为以 [CHANGELOG.md](../CHANGELOG.md) 与当前代码为准。
+>
 > 目标：把 Android 端（TVBox 移植参考实现）里的能力在 WinUI 3 端对齐。
 > 本文只写**当前实现**，不写计划；未实现的功能单独列在 §9。
 
@@ -304,15 +306,16 @@ RAR 包明确提示手动挂载；本地挂载始终可用。
   favorites.json, sources/*.json}` + `manifest.json` 打 zip；恢复前把旧文件挪到
   `backups/restore-undo-*`，并做目录穿越校验。
 
-## 9. 明确未实现
+## 9. 已补齐能力说明
 
-| 能力 | 原因 |
-| --- | --- |
-| DLNA 投屏 | 需要 SSDP + DIDL-Lite 渲染控制 |
-| 手机遥控 / 远程推送 | 需要局域网配对与鉴权 |
-| 豆瓣热播 | 需要第三方页面解析，稳定性差 |
-| Python 源执行 | 需要 CPython 运行时 |
-| spider 型直播源 | 需要 jar 里的 liveContent 类，需单独运行时 |
+- **磁力 / BT**：Windows 使用 MonoTorrent `ClientEngine` 流式播放（`Services/MagnetEngine.cs`，本地 HTTP Range 端点交给 mpv）；Android 使用内置迅雷 `ThunderBridge`（`VodRepository.resolveMagnet`）。
+- **离线下载**：Windows `OfflineDownloadService` 支持直链断点续传与 HLS 分片本地化，详情页「下载」入队、我的页查看；Android `OfflineDownloadManager` 支持直链 Range 续传与 HLS 分片，播放页「下载」入队、设置页管理。
+- **直播回看 / 多日节目单 / spider 直播源**：Windows `LiveCatchup` + `LiveService`，Android `Live` 模块已具备。
+- **DLNA 投屏 / 手机遥控 / 推送**：Windows `DlnaCastService` 与 `RemotePushServer`（设置页显示地址与二维码），Android 已有 `DlnaCast` / `PushServer`。
+- **Python 运行时**：Windows 随包内置 CPython 3.12 embeddable（`PythonBridge/python`），Android Chaquopy 3.11。
+- **TMDB / WebDAV / 数据迁移**：双端可选 TMDB API Key 资料补全；双端 WebDAV 配置备份/恢复；Windows 设置页数据包导出/导入。
+
+> 0.6.7 周期还补齐了 MacCMS XML、缓存 TTL+LRU、日志轮转、追更节流与数据目录导出迁移。
 
 ## 10. 构建
 

@@ -23,14 +23,14 @@ public sealed record TinydroidRuntimeStatus(
 /// <summary>
 /// 片源运行方案「Tinydroid」的运行时与桥 APK 管理。
 /// <para>Tinydroid 是单进程 Android 11 (API 30) 兼容层（arm64-v8a），加固壳的 ARM64 so
-/// 可直接运行；本服务负责：运行时 zip（tinydroid-v0.11.4.zip，约 50 MB）的下载/解压/
+/// 可直接运行；本服务负责：运行时 zip（tinydroid-v0.11.5.zip，约 50 MB）的下载/解压/
 /// 校验/删除，以及随包 bridge APK（tinydroid\catclaw-bridge.apk）的定位。</para>
 /// <para>安装位置：<c>%LOCALAPPDATA%\CatClawVideo\runtime\Tinydroid</c>，可由
 /// <c>CATCLAW_RUNTIME_ROOT</c> 覆盖；<c>CATCLAW_TINYDROID_DIR</c> 可直接指向已有目录（排障用）。</para>
 /// </summary>
 public static class TinydroidRuntimeService
 {
-    public const string Version = "v0.11.4";
+    public const string Version = "v0.11.5";
 
     /// <summary>
     /// Tinydroid 内置 adb 的监听端口（启动参数 <c>--adb PORT</c>）。
@@ -98,7 +98,7 @@ public static class TinydroidRuntimeService
     /// <summary>随程序目录放置的运行时（可选，绿色版）。</summary>
     private static string BundledDir => Path.Combine(AppContext.BaseDirectory, "Tinydroid");
 
-    /// <summary>安装包内置的运行时压缩包（tinydroid\tinydroid-v0.11.4.zip），首次启动自动解压到用户数据目录。</summary>
+    /// <summary>安装包内置的运行时压缩包（tinydroid\tinydroid-v0.11.5.zip），首次启动自动解压到用户数据目录。</summary>
     public static string? BundledZipPath
     {
         get
@@ -153,6 +153,53 @@ public static class TinydroidRuntimeService
     public static bool IsInstalled => ResolveRuntimeDir() is not null;
 
     public static bool IsInstalledInAppData => ValidateDir(InstallDir);
+
+    /// <summary>
+    /// 当前已安装的运行时版本（例如 `v0.11.5`）。
+    ///
+    /// <p>优先读安装时写入的 `.catclaw-version`；旧版本没有这个标记，就从
+    /// `tinydroid-v*.exe` 的文件名推断。推断失败返回 null，调用方按「需要升级」处理。</p>
+    /// </summary>
+    public static string? InstalledVersion
+    {
+        get
+        {
+            var dir = ResolveRuntimeDir();
+            if (dir is null)
+            {
+                return null;
+            }
+            try
+            {
+                var marker = Path.Combine(dir, ".catclaw-version");
+                if (File.Exists(marker))
+                {
+                    var text = File.ReadAllText(marker).Trim();
+                    if (text.Length > 0)
+                    {
+                        return text;
+                    }
+                }
+                var exe = Directory.EnumerateFiles(dir, "tinydroid-v*.exe", SearchOption.TopDirectoryOnly)
+                    .Select(Path.GetFileNameWithoutExtension)
+                    .FirstOrDefault(name => !string.IsNullOrEmpty(name));
+                if (exe is null)
+                {
+                    return null;
+                }
+                var idx = exe.IndexOf("-v", StringComparison.OrdinalIgnoreCase);
+                return idx >= 0 ? exe[(idx + 1)..] : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>已安装的运行时是否就是当前内置版本（决定能否安全使用新版命令行参数）。</summary>
+    public static bool IsCurrentVersion =>
+        string.Equals(InstalledVersion, Version, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>运行时目录里的 Tinydroid 可执行文件（tinydroid-v*.exe）。</summary>
     public static string? ResolveExe()
@@ -396,11 +443,20 @@ public static class TinydroidRuntimeService
 
     /// <summary>
     /// 安装包内置了运行时压缩包时，启动后后台静默解压到用户数据目录（不联网）。
-    /// 已安装 / 无内置包时直接返回；正在下载或解压时复用同一任务。
+    /// 已是当前版本 / 无内置包时直接返回；旧版本会覆盖升级（保留 Tinydroid 的应用数据）。
     /// </summary>
     public static Task EnsureBundledInstalledAsync()
     {
-        if (IsInstalled || BundledZipPath is null)
+        if (BundledZipPath is null)
+        {
+            return Task.CompletedTask;
+        }
+        // CATCLAW_TINYDROID_DIR 是排障用的自定义目录，不自动替换
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CATCLAW_TINYDROID_DIR")))
+        {
+            return Task.CompletedTask;
+        }
+        if (IsInstalled && IsCurrentVersion)
         {
             return Task.CompletedTask;
         }
@@ -411,7 +467,7 @@ public static class TinydroidRuntimeService
     {
         try
         {
-            if (IsInstalledInAppData)
+            if (IsInstalledInAppData && IsCurrentVersion)
             {
                 UpdateStatus("idle", 0, 0, "");
                 return;
@@ -629,6 +685,27 @@ public static class TinydroidRuntimeService
         }
     }
 
+    /// <summary>
+    /// 把 <paramref name="sourceDir"/> 下的文件覆盖复制到 <paramref name="targetDir"/>，
+    /// target 里多出来的文件（Tinydroid 的 apps / data 等）保持不动。
+    /// </summary>
+    private static void CopyDirectoryOverlay(string sourceDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        foreach (var dir in Directory.EnumerateDirectories(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(sourceDir, dir);
+            Directory.CreateDirectory(Path.Combine(targetDir, rel));
+        }
+        foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(sourceDir, file);
+            var target = Path.Combine(targetDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+    }
+
     private static async Task InstallZipCoreAsync(string zipPath, bool deleteZipAfter, CancellationToken ct,
         string extractingMessage = "正在解压 Tinydroid 运行时…")
     {
@@ -715,28 +792,39 @@ public static class TinydroidRuntimeService
             }
             ct.ThrowIfCancellationRequested();
 
-            var old = InstallDir + ".old-" + Guid.NewGuid().ToString("N")[..8];
-            var movedOld = false;
             if (Directory.Exists(InstallDir))
             {
-                Directory.Move(InstallDir, old);
-                movedOld = true;
+                // 已安装：覆盖复制，保留 apps / accounts / settings 等运行时数据。
+                // 整目录替换会把用户在 Tinydroid 里的应用和数据一起清掉。
+                CopyDirectoryOverlay(staging, InstallDir);
             }
-            try
+            else
             {
                 Directory.Move(staging, InstallDir);
             }
+            try
+            {
+                File.WriteAllText(Path.Combine(InstallDir, ".catclaw-version"), Version);
+            }
             catch
             {
-                if (movedOld && !Directory.Exists(InstallDir) && Directory.Exists(old))
-                {
-                    try { Directory.Move(old, InstallDir); } catch { }
-                }
-                throw;
+                // 标记写不进去只影响下次重复覆盖，不影响启动
             }
-            if (movedOld)
+            try
             {
-                try { Directory.Delete(old, recursive: true); } catch { }
+                // 升级后清掉旧版 exe，避免目录里同时躺着 v0.11.4 / v0.11.5
+                foreach (var exe in Directory.EnumerateFiles(InstallDir, "tinydroid-v*.exe",
+                             SearchOption.TopDirectoryOnly))
+                {
+                    if (!string.Equals(Path.GetFileName(exe), "tinydroid-" + Version + ".exe",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Delete(exe);
+                    }
+                }
+            }
+            catch
+            {
             }
             if (deleteZipAfter)
             {

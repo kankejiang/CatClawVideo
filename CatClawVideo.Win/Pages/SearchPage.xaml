@@ -3,24 +3,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CatClawVideo.Win.Controls"
-    Background="#07080C">
+    Background="{StaticResource AndroidBgBrush}">
 
     <Page.Resources>
-        <!-- 安卓 CatClaw 主题：冷黑蓝底 + surface/hairline/橙色 brand，搜索页整页对齐实机配色 -->
-        <SolidColorBrush x:Key="AndroidBgBrush" Color="#07080C" />
-        <SolidColorBrush x:Key="AndroidSurfaceBrush" Color="#12151D" />
-        <SolidColorBrush x:Key="AndroidSurfaceElevatedBrush" Color="#181C26" />
-        <SolidColorBrush x:Key="AndroidSurfaceSunkenBrush" Color="#0B0D13" />
-        <SolidColorBrush x:Key="AndroidHairlineBrush" Color="#14FFFFFF" />
-        <SolidColorBrush x:Key="AndroidHairlineStrongBrush" Color="#24FFFFFF" />
-        <SolidColorBrush x:Key="AndroidTextPrimaryBrush" Color="#F3F5F9" />
-        <SolidColorBrush x:Key="AndroidTextSecondaryBrush" Color="#98A1B3" />
-        <SolidColorBrush x:Key="AndroidTextTertiaryBrush" Color="#6B7487" />
-        <SolidColorBrush x:Key="AndroidBrandBrush" Color="#FF6B35" />
-        <SolidColorBrush x:Key="AndroidBrandSoftBrush" Color="#2A1912" />
-        <SolidColorBrush x:Key="AndroidOnBrandBrush" Color="#1A0B03" />
-        <SolidColorBrush x:Key="AndroidBadBrush" Color="#FF6B6B" />
-
+        <!-- 搜索页对齐 Android CatClaw 配色：Android*Brush 定义在 ThemeResources.xaml，
+             由 ThemeService 按色板切换深色冷黑 / 浅色雾白（页面内只用样式与模板）。 -->
         <Style x:Key="SearchInputStyle" TargetType="TextBox" BasedOn="{StaticResource SearchTextBoxStyle}">
             <Setter Property="Height" Value="48" />
             <Setter Property="Background" Value="Transparent" />

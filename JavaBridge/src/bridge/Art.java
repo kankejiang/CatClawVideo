@@ -47,6 +47,11 @@ public final class Art {
         System.err.println("[art] 真 Android Context 已接入: " + sRealContext.getClass().getName());
     }
 
+    /** 真 Android Context（仅 Tinydroid/真 Android 存在；QEMU guest/桌面 JVM 为 null）。 */
+    public static Context getAndroidContext() {
+        return sRealContext;
+    }
+
     public static boolean onRealAndroid() {
         return sRealContext != null;
     }

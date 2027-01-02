@@ -29,6 +29,8 @@ import com.catclaw.video.data.subscription.LocalZipImportResult
 import com.catclaw.video.data.subscription.LocalZipImporter
 import com.catclaw.video.data.subscription.LocalSubscriptionStore
 import com.catclaw.video.data.subscription.LocalZipReader
+import com.catclaw.video.data.subscription.PythonSource
+import com.catclaw.video.data.subscription.PythonSourceStore
 import com.catclaw.video.data.subscription.SubscriptionDecoder
 import com.catclaw.video.data.subscription.SubscriptionRef
 import com.catclaw.video.data.subscription.TvBoxConfigParser
@@ -111,6 +113,14 @@ data class LiveApiRequest(
     val id: Long = System.nanoTime(),
 )
 
+/** 首页某个「站点 + 分类 + 筛选」已加载的列表快照（内存 LRU 缓存，切回时秒开）。 */
+data class HomeListSnapshot(
+    val items: List<VodItem>,
+    val page: Int,
+    val hasMore: Boolean,
+    val savedAtMs: Long = SystemClock.elapsedRealtime(),
+)
+
 /**
  * 详情页内嵌预览 ↔ 全屏播放页的双向「播放器交接」。
  *
@@ -169,6 +179,11 @@ class AppContainer(context: Context) {
     val db: VideoDatabase = VideoDatabase.get(context)
     val repo: VodRepository = VodRepository(context)
 
+    /** 收藏/历史影片的更新提醒（启动自动扫描 + 角标计数）。 */
+    val videoUpdates: com.catclaw.video.data.update.VideoUpdateTracker by lazy {
+        com.catclaw.video.data.update.VideoUpdateTracker(appContext, db, repo) { _sites.value }
+    }
+
     /** 本地代理（爬虫 /proxy 回调、网盘配置页、防盗链取流都依赖它）。 */
     val proxy: com.catclaw.video.data.provider.LocalProxyServer =
         com.catclaw.video.data.provider.LocalProxyServer(repo.spiderRuntime)
@@ -195,6 +210,15 @@ class AppContainer(context: Context) {
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    /** 本地 Python 脚本源独立列表（与订阅分开管理，可同时启用多个）。 */
+    private val _pythonSources = MutableStateFlow<List<PythonSource>>(emptyList())
+    val pythonSources: StateFlow<List<PythonSource>> = _pythonSources.asStateFlow()
+
+    /** 当前订阅解析出的基础站点；最终对外的 [sites] = 基础站点 + 已启用的 Python 脚本站点。 */
+    @Volatile
+    private var baseSites: List<VodSite> = emptyList()
+    private val sitesMergeLock = Any()
 
     /** 豆瓣热门 / 外部入口发起的搜索请求；搜索页消费后清空。 */
     private val _pendingSearch = MutableStateFlow<SearchRequest?>(null)
@@ -629,7 +653,111 @@ class AppContainer(context: Context) {
     /** 每次加载订阅递增；旧的启动恢复结果不能覆盖用户刚发起的新订阅。 */
     private val subscriptionLoadEpoch = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /** 调用方需持有 [sitesMergeLock]。合并顺序：订阅站点在前，已启用 Python 脚本站点在后。 */
+    private fun publishEffectiveSitesLocked(): List<VodSite> {
+        val pythonSites = _pythonSources.value
+            .filter { it.enabled }
+            .mapNotNull { runCatching { PythonSourceStore.toSite(it) }.getOrNull() }
+        val seen = HashSet<String>()
+        val merged = ArrayList<VodSite>(baseSites.size + pythonSites.size)
+        for (site in baseSites + pythonSites) {
+            if (seen.add(site.key)) merged.add(site)
+        }
+        _sites.value = merged
+        return merged
+    }
+
+    /** 重新读盘并刷新可观察的 Python 列表与合并站点列表。 */
+    private fun reloadPythonSources(): List<VodSite> = synchronized(sitesMergeLock) {
+        _pythonSources.value = runCatching { PythonSourceStore.load(appContext.filesDir) }
+            .getOrDefault(emptyList())
+        publishEffectiveSitesLocked()
+    }
+
+    /**
+     * 旧版本把独立 .py 包装成「单站订阅」和普通订阅混在一起，一次只能用一个。
+     * 启动时把这些本地单站 Python 配置迁到独立列表并清出订阅表。
+     */
+    private fun migrateLegacyPythonSubscriptions(): Boolean {
+        val rows = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
+        var changed = false
+        for (row in rows) {
+            val source = legacyPythonSource(row) ?: continue
+            PythonSourceStore.upsert(appContext.filesDir, source)
+            runCatching { db.removeSubscription(row.url) }
+            LocalSubscriptionStore.deleteOwnedCopy(appContext.filesDir, row.url)
+            changed = true
+        }
+        return changed
+    }
+
+    private fun legacyPythonSource(row: VideoDatabase.SubscriptionRow): PythonSource? {
+        if (!LocalSubscriptionStore.isLocalUrl(row.url)) return null
+        val file = LocalSubscriptionStore.localFile(row.url) ?: return null
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        val root = runCatching { com.google.gson.JsonParser.parseString(text) }.getOrNull()
+            ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val sites = root.getAsJsonArray("sites") ?: return null
+        if (sites.size() != 1) return null
+        val site = sites[0].takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val type = runCatching { site.get("type")?.asInt }.getOrNull() ?: return null
+        if (type != 3) return null
+        val api = site.get("api")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().trim()
+        if (!api.endsWith(".py", ignoreCase = true) && !api.contains(".py?", ignoreCase = true)) {
+            return null
+        }
+        val path = if (LocalSubscriptionStore.isLocalUrl(api)) {
+            LocalSubscriptionStore.localPath(api)
+        } else {
+            api
+        } ?: return null
+        if (!java.io.File(path).isFile) return null
+        val key = site.get("key")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val id = key.removePrefix("local_py_")
+            .takeIf { key.startsWith("local_py_") && it.length in 4..24 }
+            ?: LocalSubscriptionStore.sha256Hex(path.toByteArray()).take(10)
+        val siteName = site.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val name = row.name.ifBlank { siteName }
+            .ifBlank { java.io.File(path).nameWithoutExtension }
+            .take(60)
+        return PythonSource(
+            id = id,
+            name = name,
+            scriptPath = java.io.File(path).absolutePath,
+            enabled = true,
+            addedAt = System.currentTimeMillis(),
+        )
+    }
+
+    /** Python 脚本启用/停用/删除后，若当前站点已不在列表里就换到第一个可用站点。 */
+    private fun reconcileSelectionAfterPythonChange() {
+        val merged = _sites.value
+        val current = _currentSite.value
+        if (current != null) {
+            val match = merged.firstOrNull { it.key == current.key }
+            if (match != null) {
+                if (match.playable) {
+                    if (match != current) _currentSite.value = match
+                    return
+                }
+            }
+        }
+        val next = merged.firstOrNull { it.playable }
+        if (next != null) {
+            selectSiteAsync(next)
+        } else {
+            _currentSite.value = null
+            _categories.value = emptyList()
+            _error.value = null
+        }
+    }
+
     private fun restoreLastSubscription() {
+        // 先把旧版混在订阅里的本地 Python 脚本迁到独立列表（迁移后订阅表只剩普通订阅）
+        val migrated = runCatching { migrateLegacyPythonSubscriptions() }.getOrDefault(false)
+        if (migrated || _pythonSources.value.isEmpty()) {
+            reloadPythonSources()
+        }
         // 上次加载订阅中途进程被杀：先跳过自动恢复，保证能进设置删除问题源。
         // 只跳过一次并清掉守卫；修好/删掉源后下次启动会正常恢复。
         val loadGuard = com.catclaw.video.data.prefs.Prefs.subscriptionLoadGuard(appContext)
@@ -653,7 +781,16 @@ class AppContainer(context: Context) {
         }
         // 列表按 added_at DESC，第一条就是最近加载的那条
         val saved = runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
-        val latest = saved.firstOrNull() ?: return
+        val latest = saved.firstOrNull()
+        if (latest == null) {
+            // 没有普通订阅时，只要启用了 Python 脚本源也能直接进入首页并自由切站
+            val merged = synchronized(sitesMergeLock) { publishEffectiveSitesLocked() }
+            val savedKey = com.catclaw.video.data.prefs.Prefs.siteKey(appContext)
+            val target = merged.firstOrNull { it.playable && it.key == savedKey }
+                ?: merged.firstOrNull { it.playable }
+            if (target != null) selectSiteAsync(target)
+            return
+        }
         BootTrace.mark("subscription.restore.begin", "url=${latest.url.take(160)}")
         // 先置 loading：首页首帧就不会先闪一下「还没有片源」再跳成骨架
         _loading.value = true
@@ -704,6 +841,36 @@ class AppContainer(context: Context) {
     var homeFeed by homeFeedState
     var homeFeedSiteKey: String? = null
 
+    /**
+     * 分类列表内存缓存（LRU，最多 12 个指纹，10 分钟有效）。
+     *
+     * <p>以前只有单个 [homeCacheKey]：切到别的分类再切回来就得重新打站点接口。
+     * 现在按「站点 + 分类 + 筛选」缓存已加载的整页列表，切回看过的分类直接命中本地缓存，
+     * 真正做到按需加载 + 回头秒开；切站 / 换订阅时统一清空。</p>
+     */
+    private val homeListCache = object : LinkedHashMap<String, HomeListSnapshot>(0, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HomeListSnapshot>?): Boolean =
+            size > 12
+    }
+    private val homeListCacheLock = Any()
+    private val homeListCacheTtlMs = 10 * 60 * 1000L
+
+    fun cachedHomeList(key: String): HomeListSnapshot? = synchronized(homeListCacheLock) {
+        val entry = homeListCache[key] ?: return@synchronized null
+        if (SystemClock.elapsedRealtime() - entry.savedAtMs > homeListCacheTtlMs) {
+            homeListCache.remove(key)
+            null
+        } else {
+            entry
+        }
+    }
+
+    fun cacheHomeList(key: String, items: List<VodItem>, page: Int, hasMore: Boolean) {
+        synchronized(homeListCacheLock) {
+            homeListCache[key] = HomeListSnapshot(items, page, hasMore)
+        }
+    }
+
     /** 切站/换订阅时清空首页缓存。 */
     fun resetHomeState() {
         homeSiteKey = null
@@ -716,6 +883,7 @@ class AppContainer(context: Context) {
         homeCacheKey = null
         homeFeed = emptyList()
         homeFeedSiteKey = null
+        synchronized(homeListCacheLock) { homeListCache.clear() }
     }
 
     fun findItem(sourceKey: String, itemId: String): VodItem? = itemIndex["$sourceKey#$itemId"]
@@ -755,7 +923,10 @@ class AppContainer(context: Context) {
                 BootTrace.mark("subscription.load.result", "success=${result.isSuccess} sites=${result.getOrNull()?.size ?: -1}")
                 result.fold(
                     onSuccess = { sites ->
-                        _sites.value = sites
+                        synchronized(sitesMergeLock) {
+                            baseSites = sites
+                            publishEffectiveSitesLocked()
+                        }
                         // 先落库并广播：站点分类可能很慢，保存状态不该跟着等
                         val stored = SubscriptionRef.withLine(ref.url, index)
                         val storedName = displayName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
@@ -770,9 +941,11 @@ class AppContainer(context: Context) {
                         refreshSavedSubscriptions()
                         // 再拉分类（首页依赖它出内容）
                         // 恢复上次选中的站点；找不到（换订阅/站点下线）再退回第一个可用
+                        // 目标从「订阅 + 已启用 Python 脚本」的完整站点列表里找，切站不受订阅边界限制
+                        val mergedSites = _sites.value
                         val savedKey = com.catclaw.video.data.prefs.Prefs.siteKey(appContext)
-                        val target = sites.firstOrNull { it.playable && it.key == savedKey }
-                            ?: sites.firstOrNull { it.playable }
+                        val target = mergedSites.firstOrNull { it.playable && it.key == savedKey }
+                            ?: mergedSites.firstOrNull { it.playable }
                         target?.let { selectSite(it) }
                         Result.success(sites)
                     },
@@ -960,25 +1133,21 @@ class AppContainer(context: Context) {
                     }
                 }
 
-                // 独立 Python 爬虫（TVBox hipy / .py）不是订阅配置；包装成单站 TVBox 配置
-                // 后再走同一套导入和 PythonLoader。api 用 file:// 让 PythonPlugin 直接读本地脚本。
+                // 独立 Python 爬虫（TVBox hipy / .py）不再包装成订阅，进入独立的
+                // Python 脚本源列表，默认启用并立即并入当前站点列表（可与其它脚本同时启用）。
                 if (originalName?.endsWith(".py", ignoreCase = true) == true ||
                     looksLikePythonSource(bytes)
                 ) {
                     val script = saveLocalPythonScript(bytes, displayName)
-                    val config = buildPythonSourceConfig(script, displayName)
-                    val saved = saveLocalSubscription(config.toByteArray(Charsets.UTF_8), displayName)
-                    return@withContext saved.fold(
-                        onSuccess = { file ->
-                            Result.success(
-                                LocalImportedSubscription(
-                                    url = LocalSubscriptionStore.toUrl(file),
-                                    displayName = displayName,
-                                    kind = LocalImportKind.PythonSource,
-                                ),
-                            )
-                        },
-                        onFailure = { Result.failure(it) },
+                    val source = PythonSourceStore.add(appContext.filesDir, script, displayName)
+                    reloadPythonSources()
+                    reconcileSelectionAfterPythonChange()
+                    return@withContext Result.success(
+                        LocalImportedSubscription(
+                            url = "python:${source.id}",
+                            displayName = source.name,
+                            kind = LocalImportKind.PythonSource,
+                        )
                     )
                 }
 
@@ -1047,21 +1216,6 @@ class AppContainer(context: Context) {
         return file
     }
 
-    private fun buildPythonSourceConfig(script: java.io.File, displayName: String): String {
-        val key = "local_py_" + LocalSubscriptionStore.sha256Hex(script.absolutePath.toByteArray())
-            .take(10)
-        val site = JsonObject().apply {
-            addProperty("key", key)
-            addProperty("name", displayName)
-            addProperty("type", 3)
-            addProperty("api", LocalSubscriptionStore.toUrl(script))
-            addProperty("searchable", 1)
-            addProperty("quickSearch", 1)
-        }
-        val sites = JsonArray().apply { add(site) }
-        return JsonObject().apply { add("sites", sites) }.toString()
-    }
-
     private fun looksLikePythonSource(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
         val text = runCatching {
@@ -1110,10 +1264,43 @@ class AppContainer(context: Context) {
             }
         }
 
-    /** 已保存/加载过的订阅（源配置页的订阅管理列表）。 */
+    /** 已保存/加载过的订阅（源配置页的订阅管理列表；本地 Python 脚本已单列）。 */
     suspend fun refreshSavedSubscriptions() {
         _savedSubscriptions.value = withContext(Dispatchers.IO) {
+            val migrated = runCatching { migrateLegacyPythonSubscriptions() }.getOrDefault(false)
+            if (migrated) {
+                reloadPythonSources()
+                reconcileSelectionAfterPythonChange()
+            }
             runCatching { db.listSubscriptionRows() }.getOrDefault(emptyList())
+        }
+    }
+
+    /** 启用/停用一条 Python 脚本源；可同时启用多个，启用后的站点立即并入站点列表。 */
+    suspend fun setPythonSourceEnabled(id: String, enabled: Boolean) {
+        withContext(Dispatchers.IO) {
+            runCatching { PythonSourceStore.setEnabled(appContext.filesDir, id, enabled) }
+            reloadPythonSources()
+            reconcileSelectionAfterPythonChange()
+        }
+    }
+
+    /** 从独立列表移除 Python 脚本源，并只清理应用私有目录里的脚本副本。 */
+    suspend fun removePythonSource(id: String) {
+        withContext(Dispatchers.IO) {
+            val removed = _pythonSources.value.firstOrNull { it.id == id }
+            runCatching { PythonSourceStore.remove(appContext.filesDir, id) }
+            if (removed != null) {
+                val ownedDir = runCatching {
+                    java.io.File(appContext.filesDir, "local-python").canonicalFile
+                }.getOrNull()
+                val script = runCatching { java.io.File(removed.scriptPath).canonicalFile }.getOrNull()
+                if (ownedDir != null && script != null && script.parentFile == ownedDir) {
+                    runCatching { script.delete() }
+                }
+            }
+            reloadPythonSources()
+            reconcileSelectionAfterPythonChange()
         }
     }
 

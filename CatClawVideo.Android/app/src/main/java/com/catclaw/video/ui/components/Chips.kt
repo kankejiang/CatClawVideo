@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,9 +50,12 @@ fun CatClawChip(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     trailingText: String? = null,
+    loading: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val colors = CatClaw.colors
     val shape = RoundedCornerShape(Radius.pill)
+    val active = enabled && !loading
     val container by animateColorAsState(
         targetValue = if (selected) Color.Transparent else colors.surface,
         animationSpec = tween(Motion.fast),
@@ -74,12 +78,18 @@ fun CatClawChip(
                 }
             )
             .focusRing(shape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = active, onClick = onClick)
             .padding(horizontal = Space.md),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        if (leadingIcon != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.6.dp,
+                color = content,
+            )
+        } else if (leadingIcon != null) {
             Icon(leadingIcon, contentDescription = null, tint = content, modifier = Modifier.size(14.dp))
         }
         Text(

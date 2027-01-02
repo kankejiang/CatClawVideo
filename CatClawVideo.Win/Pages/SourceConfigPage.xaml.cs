@@ -3,6 +3,7 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using System.Collections.ObjectModel;
 using System.IO;
 
@@ -11,10 +12,13 @@ namespace CatClawVideo.Win.Pages;
 public sealed partial class SourceConfigPage : Page
 {
     private readonly ObservableCollection<SourceConfigRow> _sources = new();
+    private readonly ObservableCollection<PythonSourceRow> _pythonRows = new();
     private List<SiteChoice> _allSites = new();
     private SiteChoice? _selectedSite;
     private bool _siteFiltering;
+    private bool _siteBusy;
     private SourceConfigRow? _pendingDelete;
+    private PythonSourceRow? _pendingPythonDelete;
     private SourceConfigRow? _pendingRename;
     private SourceConfigRow? _activeSourceRow;
     private string _selectedType = "auto";
@@ -28,13 +32,16 @@ public sealed partial class SourceConfigPage : Page
         // 不再内置任何片源：片源页只显示用户自己接入的订阅。
         // （之前硬塞过一条内置源，删了换 tab 又长回来，纯属噪音。）
         SourceRepeater.ItemsSource = _sources;
+        PythonRepeater.ItemsSource = _pythonRows;
         LiveRepeater.ItemsSource = _liveRows;
         Loaded += SourceConfigPage_Loaded;
     }
 
     private void SourceConfigPage_Loaded(object sender, RoutedEventArgs e)
     {
+        TvBoxConfigService.EnsurePythonImportsMigrated();
         RestoreImportedSources();
+        RefreshPythonUi();
         RefreshUi();
         SetTypeActive(TypeAuto, true);
         RefreshLiveUi();
@@ -46,7 +53,7 @@ public sealed partial class SourceConfigPage : Page
     {
         if (Frame.CanGoBack)
         {
-            Frame.GoBack();
+            Frame.GoBack(new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft });
         }
         else
         {
@@ -60,8 +67,14 @@ public sealed partial class SourceConfigPage : Page
     /// </summary>
     private void RestoreImportedSources()
     {
+        TvBoxConfigService.EnsurePythonImportsMigrated();
         foreach (var item in TvBoxConfigService.LoadImports())
         {
+            if (item.Url.EndsWith(".py", StringComparison.OrdinalIgnoreCase))
+            {
+                // 单站 Python 导入已迁出订阅列表；遗漏时也不让它混进普通订阅表
+                continue;
+            }
             if (_sources.Any(x => string.Equals(x.Address, item.Url, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
@@ -104,14 +117,15 @@ public sealed partial class SourceConfigPage : Page
                          string.Equals(row.CachePath, activePath, StringComparison.OrdinalIgnoreCase);
             if (row.IsActive != active)
             {
-                _sources[i] = row.WithStatus(row.StatusLabel, row.IsHealthy, isActive: active);
+                _sources[i] = row.WithStatus(row.StatusLabel, row.IsHealthy, isActive: active,
+                    pending: row.IsPending);
             }
         }
 
         var real = CatalogStore.Films.FirstOrDefault(x => x.IsReal);
         // 只刷新「当前正在用」的源状态。之前取第一条可切换源，会把别的源的
         // “启用失败”覆盖成当前站点名，看起来像开关状态和状态文案对不上。
-        var switchable = _sources.FirstOrDefault(x => x.IsActive && x.CanSwitchSite &&
+        var switchable = _sources.FirstOrDefault(x => x.IsActive && x.CanSwitchSite && !x.IsPending &&
                                                       !string.IsNullOrWhiteSpace(x.CachePath));
         if (real is not null && switchable is not null)
         {
@@ -121,17 +135,21 @@ public sealed partial class SourceConfigPage : Page
                 var index = _sources.IndexOf(switchable);
                 if (index >= 0)
                 {
-                    _sources[index] = switchable.WithStatus(expected, true);
+                    _sources[index] = switchable.WithStatus(expected, true,
+                        pending: switchable.IsPending);
                 }
             }
         }
 
         var bad = _sources.Count(x => !x.IsHealthy);
+        var pythonEnabled = _pythonRows.Count(x => x.Enabled);
         SourceCountText.Text = _sources.Count == 0
-            ? "0 个片源"
-            : $"{_sources.Count} 个片源 · {bad} 个异常";
+            ? (pythonEnabled > 0 ? $"0 个订阅 · {pythonEnabled} 个 Python 源已启用" : "0 个片源")
+            : $"{_sources.Count} 个片源 · {bad} 个异常 · {pythonEnabled} 个 Python 源已启用";
         SourceTable.Visibility = _sources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SourceEmpty.Visibility = _sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SourceEmpty.Visibility = _sources.Count == 0 && pythonEnabled == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         var total = CatalogStore.Films.Count > 0
             ? CatalogStore.Films.Count
             : _sources.Where(x => x.CountUnit != "站").Sum(x => x.Count);
@@ -139,6 +157,92 @@ public sealed partial class SourceConfigPage : Page
         RuntimeIndexText.Text = $"{total} 部 · {stations} 站点";
         SourceRepeater.ItemsSource = null;
         SourceRepeater.ItemsSource = _sources;
+    }
+
+    /// <summary>刷新独立的 Python 脚本源列表（可同时启用多个，与订阅分开管理）。</summary>
+    private void RefreshPythonUi()
+    {
+        _pythonRows.Clear();
+        foreach (var record in TvBoxConfigService.LoadPythonSources())
+        {
+            _pythonRows.Add(PythonSourceRow.Create(record));
+        }
+        var total = _pythonRows.Count;
+        var enabled = _pythonRows.Count(x => x.Enabled);
+        PythonCountText.Text = total == 0
+            ? "独立列表 · 不占用订阅位，可同时启用多个"
+            : $"共 {total} 个 · 已启用 {enabled} 个，可同时启用并在站点列表自由切换";
+        PythonTable.Visibility = total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PythonEmpty.Visibility = total > 0 ? Visibility.Collapsed : Visibility.Visible;
+        PythonRepeater.ItemsSource = null;
+        PythonRepeater.ItemsSource = _pythonRows;
+    }
+
+    private async void PythonToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase button ||
+            button.CommandParameter is not PythonSourceRow row)
+        {
+            return;
+        }
+        var next = !row.Enabled;
+        if (!TvBoxConfigService.SetPythonSourceEnabled(row.Id, next))
+        {
+            return;
+        }
+        RefreshPythonUi();
+        RefreshUi();
+        if (!next && string.Equals(TvBoxConfigService.SelectedKey, row.SiteKey,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            // 停用的是当前正在看的站点：自动换到剩余可用节点，别让首页挂在已停用的站点上
+            await ReloadCatalogAfterPythonDisabledAsync();
+        }
+        App.MainWindow?.ShowStatus(next
+            ? $"已启用 Python 源：{row.Name}，可在首页「切换站点」自由切换"
+            : $"已停用 Python 源：{row.Name}");
+    }
+
+    private void PythonDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.CommandParameter is not PythonSourceRow row)
+        {
+            return;
+        }
+        _pendingPythonDelete = row;
+        _pendingDelete = null;
+        DeleteMessageText.Text = $"确定移除 Python 脚本源「{row.Name}」？只清理应用内保存的脚本副本，不影响订阅和其它脚本。";
+        DeleteModal.Visibility = Visibility.Visible;
+    }
+
+    private async Task ReloadCatalogAfterPythonDisabledAsync()
+    {
+        TvBoxRuntime.Instance.CancelActiveJvmWork("停用 Python 脚本源");
+        try
+        {
+            if (!TvBoxConfigService.HasUsableSource())
+            {
+                CatalogStore.Reset();
+                RefreshUi();
+                return;
+            }
+            var merged = await TvBoxConfigService.LoadAsync();
+            var target = merged.Sites.FirstOrDefault();
+            if (target is null)
+            {
+                CatalogStore.Reset();
+                RefreshUi();
+                return;
+            }
+            var result = await RealCatalogService.LoadHomeAsync(target.Key);
+            CatalogStore.Replace(result.Films, result.Categories, result.ActiveCategoryId,
+                result.SiteKey, result.SiteName);
+        }
+        catch
+        {
+            CatalogStore.Reset();
+        }
+        RefreshUi();
     }
 
     private void OpenAdd_Click(object sender, RoutedEventArgs e)
@@ -201,11 +305,12 @@ public sealed partial class SourceConfigPage : Page
 
         _selectedSite = null;
         _activeSourceRow = row;
+        _siteBusy = true;
         SiteSearchBox.Text = "";
         SiteStatusText.Text = "正在读取站点列表…";
-        SiteProgress.IsActive = true;
-        SwitchSiteButton.IsEnabled = false;
         SiteList.ItemsSource = null;
+        SiteList.IsEnabled = false;
+        UpdateSwitchSiteButtonState();
         SiteModal.Visibility = Visibility.Visible;
 
         try
@@ -216,7 +321,7 @@ public sealed partial class SourceConfigPage : Page
                 ? await TvBoxConfigService.LoadAsync()
                 : await TvBoxConfigService.LoadFromCacheAsync(row.CachePath);
             var currentKey = TvBoxConfigService.SelectedKey;
-            _allSites = config.Sites
+            var choices = config.Sites
                 .Select(site => new SiteChoice
                 {
                     Key = site.Key,
@@ -224,6 +329,21 @@ public sealed partial class SourceConfigPage : Page
                     Subtitle = $"{site.Key} · {site.ClassName}",
                     IsCurrent = string.Equals(site.Key, currentKey, StringComparison.OrdinalIgnoreCase),
                 })
+                .ToList();
+            // 已启用的 Python 脚本同样并入可切换站点：选站时不需要先找对应订阅
+            var seenKeys = new HashSet<string>(choices.Select(x => x.Key), StringComparer.OrdinalIgnoreCase);
+            foreach (var py in TvBoxConfigService.EnabledPythonSiteConfigs())
+            {
+                if (!seenKeys.Add(py.Key)) continue;
+                choices.Add(new SiteChoice
+                {
+                    Key = py.Key,
+                    DisplayName = string.IsNullOrWhiteSpace(py.CleanName) ? py.Key : py.CleanName,
+                    Subtitle = $"{py.Key} · Python 脚本",
+                    IsCurrent = string.Equals(py.Key, currentKey, StringComparison.OrdinalIgnoreCase),
+                });
+            }
+            _allSites = choices
                 .OrderByDescending(x => x.IsCurrent)
                 .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -232,23 +352,37 @@ public sealed partial class SourceConfigPage : Page
             SiteCurrentText.Text = current is null
                 ? $"当前未启用这条订阅 · 共 {_allSites.Count} 个站点"
                 : $"当前站点：{current.DisplayName} · 共 {_allSites.Count} 个";
+            SiteList.IsEnabled = true;
             ApplySiteFilter("");
         }
         catch (Exception ex)
         {
             SiteStatusText.Text = $"读取站点列表失败：{Short(ex.Message)}";
+            SiteList.IsEnabled = true;
         }
         finally
         {
-            SiteProgress.IsActive = false;
+            _siteBusy = false;
+            UpdateSwitchSiteButtonState();
         }
     }
 
     private void CloseSite_Click(object sender, RoutedEventArgs e)
     {
+        _siteBusy = false;
         SiteModal.Visibility = Visibility.Collapsed;
         SiteProgress.IsActive = false;
+        SiteLoadingBar.Visibility = Visibility.Collapsed;
+        SiteList.IsEnabled = true;
+        SiteSearchBox.IsEnabled = true;
         _selectedSite = null;
+    }
+
+    private void UpdateSwitchSiteButtonState()
+    {
+        SiteProgress.IsActive = _siteBusy;
+        SiteLoadingBar.Visibility = _siteBusy ? Visibility.Visible : Visibility.Collapsed;
+        SwitchSiteButton.IsEnabled = !_siteBusy && _selectedSite is not null && !_selectedSite.IsCurrent;
     }
 
     private void SiteSearch_TextChanged(object sender, TextChangedEventArgs e)
@@ -284,7 +418,7 @@ public sealed partial class SourceConfigPage : Page
                 SiteList.ScrollIntoView(initial);
             }
             _selectedSite = initial;
-            SwitchSiteButton.IsEnabled = initial is not null && !initial.IsCurrent;
+            UpdateSwitchSiteButtonState();
             SiteStatusText.Text = filtered.Count == 0
                 ? "没有匹配的站点，换个关键词试试。"
                 : initial is null
@@ -308,11 +442,11 @@ public sealed partial class SourceConfigPage : Page
         _selectedSite = SiteList.SelectedItem as SiteChoice;
         if (_selectedSite is null)
         {
-            SwitchSiteButton.IsEnabled = false;
+            UpdateSwitchSiteButtonState();
             SiteStatusText.Text = "请选择一个站点。";
             return;
         }
-        SwitchSiteButton.IsEnabled = !_selectedSite.IsCurrent;
+        UpdateSwitchSiteButtonState();
         SiteStatusText.Text = _selectedSite.IsCurrent
             ? "当前已是该站点；选择其它站点后切换。"
             : $"将切换到 {_selectedSite.DisplayName}。";
@@ -326,9 +460,15 @@ public sealed partial class SourceConfigPage : Page
         }
 
         var choice = _selectedSite;
+        if (_siteBusy)
+        {
+            return;
+        }
         var previousConfig = TvBoxConfigService.CurrentImportPath;
-        SwitchSiteButton.IsEnabled = false;
-        SiteProgress.IsActive = true;
+        _siteBusy = true;
+        SiteList.IsEnabled = false;
+        SiteSearchBox.IsEnabled = false;
+        UpdateSwitchSiteButtonState();
         SiteStatusText.Text = $"正在加载 {choice.DisplayName}…";
         TvBoxRuntime.Instance.CancelActiveJvmWork("切换站点");
 
@@ -365,7 +505,6 @@ public sealed partial class SourceConfigPage : Page
         catch (Exception ex)
         {
             SiteStatusText.Text = $"切换失败：{Short(ex.Message)}";
-            SwitchSiteButton.IsEnabled = true;
             // 切换失败就把当前片源还原，别把首页钉在一个装不起来的源上。
             try
             {
@@ -384,7 +523,10 @@ public sealed partial class SourceConfigPage : Page
         }
         finally
         {
-            SiteProgress.IsActive = false;
+            _siteBusy = false;
+            SiteList.IsEnabled = true;
+            SiteSearchBox.IsEnabled = true;
+            UpdateSwitchSiteButtonState();
         }
     }
 
@@ -403,11 +545,11 @@ public sealed partial class SourceConfigPage : Page
 
     private void SetTypeActive(Button button, bool active)
     {
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var selected = (Brush)Application.Current.Resources["SelectedBrush"];
+        var selectedText = (Brush)Application.Current.Resources["SelectedTextBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        button.Background = active ? paper : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
-        button.Foreground = active ? darkInk : muted;
+        button.Background = active ? selected : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
+        button.Foreground = active ? selectedText : muted;
     }
 
     // ── 点播源 / 直播源分区 ──────────────────────────────────────
@@ -602,6 +744,21 @@ public sealed partial class SourceConfigPage : Page
         try
         {
             var config = await TvBoxConfigService.LoadFromUrlAsync(address, name);
+            if (config.Sites.Count == 1 && PythonSpiderRuntime.IsPythonSite(config.Sites[0]) &&
+                TvBoxConfigService.TryMigrateImportedPythonSource(address))
+            {
+                // 独立 Python 脚本走单独列表，不再作为一条订阅留在片源表里
+                var pendingRow = _sources.FirstOrDefault(x =>
+                    string.Equals(x.Address, address, StringComparison.OrdinalIgnoreCase));
+                if (pendingRow is not null)
+                {
+                    _sources.Remove(pendingRow);
+                }
+                RefreshPythonUi();
+                RefreshUi();
+                App.MainWindow?.ShowStatus($"已添加并启用 Python 脚本源：{name}，可在站点列表自由切换");
+                return;
+            }
             var usability = TvBoxConfigService.GuardBlockedReason(config);
             var label = $"已导入 · {config.Sites.Count} 个站点";
             var saved = TvBoxConfigService.LoadImports()
@@ -640,6 +797,15 @@ public sealed partial class SourceConfigPage : Page
         {
             // 订阅可能是「封面图 + 图片尾部 base64 配置」，不能只按纯 JSON 判断，必须走 decoder。
             var config = await TvBoxConfigService.LoadFromUrlAsync(row.Address, row.Name);
+            if (config.Sites.Count == 1 && PythonSpiderRuntime.IsPythonSite(config.Sites[0]) &&
+                TvBoxConfigService.TryMigrateImportedPythonSource(row.Address))
+            {
+                _sources.Remove(row);
+                RefreshPythonUi();
+                RefreshUi();
+                App.MainWindow?.ShowStatus($"已添加并启用 Python 脚本源：{row.Name}");
+                return;
+            }
             var saved = TvBoxConfigService.LoadImports()
                 .FirstOrDefault(x => string.Equals(x.Url, row.Address, StringComparison.OrdinalIgnoreCase));
             var usability = TvBoxConfigService.GuardBlockedReason(config);
@@ -708,7 +874,8 @@ public sealed partial class SourceConfigPage : Page
         var index = _sources.IndexOf(target);
         if (index >= 0)
         {
-            _sources[index] = target.WithStatus(target.StatusLabel, target.IsHealthy, name: name);
+            _sources[index] = target.WithStatus(target.StatusLabel, target.IsHealthy, name: name,
+                pending: target.IsPending);
         }
         _pendingRename = null;
         RenameModal.Visibility = Visibility.Collapsed;
@@ -731,10 +898,28 @@ public sealed partial class SourceConfigPage : Page
     {
         DeleteModal.Visibility = Visibility.Collapsed;
         _pendingDelete = null;
+        _pendingPythonDelete = null;
     }
 
     private void ConfirmDelete_Click(object sender, RoutedEventArgs e)
     {
+        if (_pendingPythonDelete is not null)
+        {
+            var py = _pendingPythonDelete;
+            _pendingPythonDelete = null;
+            var wasCurrent = string.Equals(TvBoxConfigService.SelectedKey, py.SiteKey,
+                StringComparison.OrdinalIgnoreCase);
+            TvBoxConfigService.RemovePythonSource(py.Id);
+            DeleteModal.Visibility = Visibility.Collapsed;
+            RefreshPythonUi();
+            RefreshUi();
+            if (wasCurrent)
+            {
+                _ = ReloadCatalogAfterPythonDisabledAsync();
+            }
+            App.MainWindow?.ShowStatus($"已移除 Python 源：{py.Name}");
+            return;
+        }
         if (_pendingDelete is not null)
         {
             // 行对象会在每次刷新状态时被换成一个新副本，这里不能只按引用删，
@@ -804,6 +989,10 @@ public sealed partial class SourceConfigPage : Page
         {
             return;
         }
+        if (row.IsPending || _sources.Any(x => x.IsPending))
+        {
+            return;
+        }
         // 开关已经是「开」的那一行：再次点击表示关闭当前片源。
         if (row.IsActive)
         {
@@ -818,6 +1007,10 @@ public sealed partial class SourceConfigPage : Page
     /// </summary>
     private void DeactivateRow(SourceConfigRow row)
     {
+        if (row.IsPending)
+        {
+            return;
+        }
         var index = _sources.IndexOf(row);
         if (index < 0)
         {
@@ -863,10 +1056,13 @@ public sealed partial class SourceConfigPage : Page
             else
             {
                 var doc = await TvBoxConfigService.LoadFromCacheAsync(row.CachePath, activate: true);
-                var key = doc.Sites.Any(x => string.Equals(x.Key, TvBoxConfigService.SelectedKey,
+                // 必须在含已启用 Python 脚本站点的合并配置里找当前选中项，
+                // 否则当前正好是 Python 站点时会被误判成不存在而重置成第一个订阅站点。
+                var merged = await TvBoxConfigService.LoadAsync();
+                var key = merged.Sites.Any(x => string.Equals(x.Key, TvBoxConfigService.SelectedKey,
                               StringComparison.OrdinalIgnoreCase))
                     ? TvBoxConfigService.SelectedKey
-                    : doc.Sites[0].Key;
+                    : merged.Sites.FirstOrDefault()?.Key ?? doc.Sites[0].Key;
                 TvBoxConfigService.SelectedKey = key;
                 result = await RealCatalogService.LoadHomeAsync(key);
             }
@@ -926,10 +1122,15 @@ public sealed class SourceConfigRow
     public bool IsHealthy { get; private set; }
     /// <summary>这份订阅是不是当前正在用的片源（对比当前活动快照路径）。</summary>
     public bool IsActive { get; private set; }
-    public string ActivateLabel => IsActive ? "使用中" : "启用";
-    public Brush ActivateBrush => IsActive
+    /// <summary>正在启用 / 检测 / 导入（行内显示等待转圈）。</summary>
+    public bool IsPending { get; private set; }
+    public string ActivateLabel => IsPending ? "启用中…" : IsActive ? "使用中" : "启用";
+    public Brush ActivateBrush => IsPending || IsActive
         ? (Brush)Application.Current.Resources["AccentBrush"]
         : (Brush)Application.Current.Resources["MutedBrush"];
+    public Visibility PendingVisibility => IsPending ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SwitchVisibility => IsPending ? Visibility.Collapsed : Visibility.Visible;
+    public bool CanActivate => !IsPending;
     public Brush ToggleTrackBrush => IsActive
         ? (Brush)Application.Current.Resources["AccentBrush"]
         : (Brush)Application.Current.Resources["Surface2Brush"];
@@ -982,6 +1183,7 @@ public sealed class SourceConfigRow
             CanSwitchSite = canSwitchSite ?? CanSwitchSite,
             CachePath = cachePath ?? CachePath,
             IsActive = isActive ?? IsActive,
+            IsPending = IsPending,
         };
         copy.SetStatus(label, healthy, pending);
         return copy;
@@ -991,6 +1193,7 @@ public sealed class SourceConfigRow
     {
         StatusLabel = label;
         IsHealthy = healthy;
+        IsPending = pending;
         StatusBrush = pending
             ? (Brush)Application.Current.Resources["AccentBrush"]
             : healthy
@@ -1000,6 +1203,30 @@ public sealed class SourceConfigRow
 }
 
 /// <summary>直播源列表的一行（对齐 Android 的直播源条目：地址 + 是否使用中）。</summary>
+/// <summary>源配置页「Python 脚本源」独立列表的一行。</summary>
+public sealed class PythonSourceRow
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string ScriptPath { get; init; } = "";
+    public string SiteKey { get; init; } = "";
+    public bool Enabled { get; init; }
+    public string PathText => ScriptPath;
+    public string ToggleLabel => Enabled ? "已启用" : "启用";
+    public Brush ToggleBrush => Enabled
+        ? (Brush)Application.Current.Resources["AccentBrush"]
+        : (Brush)Application.Current.Resources["MutedBrush"];
+
+    public static PythonSourceRow Create(TvBoxConfigService.PythonSourceRecord record) => new()
+    {
+        Id = record.Id,
+        Name = record.Name,
+        ScriptPath = record.ScriptPath,
+        SiteKey = "local_py_" + record.Id,
+        Enabled = record.Enabled,
+    };
+}
+
 public sealed class LiveSourceRow
 {
     private LiveSourceRow()

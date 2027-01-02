@@ -16,6 +16,16 @@ public static class TvBoxSubscriptionDecoder
     private const string UserAgent = "okhttp/4.x";
     private const string DecryptEndpoint = "http://www.xn--sss604efuw.net/jm/jiemi.php?url=";
 
+    // 共享连接池：以前每次重试都 new HttpClient + new handler，会反复 TCP/TLS 握手并占端口。
+    private static readonly HttpClient SharedHttp = new(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+    private static readonly HttpClient DecryptHttp = new(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
+    {
+        Timeout = TimeSpan.FromSeconds(20),
+    };
+
     public sealed record Payload(string Text, string FinalUrl, string ContentType);
 
     public static async Task<Payload> FetchAsync(string rawUrl, CancellationToken cancellationToken = default)
@@ -44,17 +54,13 @@ public static class TvBoxSubscriptionDecoder
             {
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeoutCts.CancelAfter(perAttempt);
-                using var client = new HttpClient(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
-                {
-                    Timeout = Timeout.InfiniteTimeSpan,
-                };
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                 request.Version = HttpVersion.Version20;
                 request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
                 // 饭太硬/影视仓的防直连会看 UA；okhttp/4.x 才会放行订阅内容。
                 request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                 request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-                using var response = await client.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                using var response = await SharedHttp.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
                 if (status is 408 or 429 or >= 500)
                 {
@@ -128,8 +134,7 @@ public static class TvBoxSubscriptionDecoder
             var dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CatClawVideo", "tvbox");
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(
+            RollingLog.Append(
                 Path.Combine(dir, "load-errors.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
         }
@@ -322,14 +327,10 @@ public static class TvBoxSubscriptionDecoder
     {
         try
         {
-            using var client = new HttpClient(Ipv4FirstHttp.CreateHandler(), disposeHandler: true)
-            {
-                Timeout = TimeSpan.FromSeconds(20),
-            };
             var url = DecryptEndpoint + Uri.EscapeDataString(subscriptionUrl);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-            using var response = await client.SendAsync(request, cancellationToken);
+            using var response = await DecryptHttp.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;

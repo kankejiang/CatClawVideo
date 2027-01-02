@@ -4,6 +4,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace CatClawVideo.Win.Pages;
 
@@ -19,12 +20,42 @@ public sealed partial class LibraryPage : Page
     {
         InitializeComponent();
         Loaded += LibraryPage_Loaded;
+        Unloaded += (_, _) =>
+        {
+            UpdateReminderService.Changed -= OnUpdatesChanged;
+            OfflineDownloadService.Changed -= OnDownloadsChanged;
+        };
     }
 
     private async void LibraryPage_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateReminderService.Changed -= OnUpdatesChanged;
+        UpdateReminderService.Changed += OnUpdatesChanged;
+        OfflineDownloadService.Changed -= OnDownloadsChanged;
+        OfflineDownloadService.Changed += OnDownloadsChanged;
         ApplyTabVisual();
         await ReloadAsync();
+    }
+
+    private void OnDownloadsChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_tab == "downloads")
+            {
+                Render();
+            }
+        });
+    }
+
+    private void OnUpdatesChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_loading) return;
+            UpdateStats();
+            Render();
+        });
     }
 
     private async Task ReloadAsync()
@@ -73,6 +104,17 @@ public sealed partial class LibraryPage : Page
         LibraryIntro.Text = _history.Count == 0 && _favorites.Count == 0
             ? "播放历史与收藏都落在本机；看过什么会自动记下来。"
             : $"{_history.Count} 条记录 · {_favorites.Count} 个收藏 · 共 {sites} 个来源站点";
+        var updateTotal = UpdateReminderService.TotalNewEpisodes;
+        var updatedFilms = UpdateReminderService.UpdatedFilmCount;
+        if (updateTotal > 0)
+        {
+            UpdateNoticeText.Text = $"● {updatedFilms} 部影片有更新 · 共 {updateTotal} 集待看（打开详情查看后清除提醒）";
+            UpdateNoticeText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateNoticeText.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void Tab_Click(object sender, RoutedEventArgs e)
@@ -88,15 +130,20 @@ public sealed partial class LibraryPage : Page
 
     private void ApplyTabVisual()
     {
-        var paper = (Brush)Application.Current.Resources["PaperBrush"];
-        var darkInk = (Brush)Application.Current.Resources["DarkInkBrush"];
+        var selected = (Brush)Application.Current.Resources["SelectedBrush"];
+        var selectedText = (Brush)Application.Current.Resources["SelectedTextBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
         var transparent = new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
         var historyActive = _tab == "history";
-        TabHistory.Background = historyActive ? paper : transparent;
-        TabHistory.Foreground = historyActive ? darkInk : muted;
-        TabFavorites.Background = historyActive ? transparent : paper;
-        TabFavorites.Foreground = historyActive ? muted : darkInk;
+        var favoritesActive = _tab == "favorites";
+        var downloadsActive = _tab == "downloads";
+        TabHistory.Background = historyActive ? selected : transparent;
+        TabHistory.Foreground = historyActive ? selectedText : muted;
+        TabFavorites.Background = favoritesActive ? selected : transparent;
+        TabFavorites.Foreground = favoritesActive ? selectedText : muted;
+        TabDownloads.Background = downloadsActive ? selected : transparent;
+        TabDownloads.Foreground = downloadsActive ? selectedText : muted;
+        ClearButton.Visibility = downloadsActive ? Visibility.Collapsed : Visibility.Visible;
         ClearText.Text = historyActive ? "清空历史" : "清空收藏";
     }
 
@@ -107,10 +154,150 @@ public sealed partial class LibraryPage : Page
         {
             RenderHistory();
         }
-        else
+        else if (_tab == "favorites")
         {
             RenderFavorites();
         }
+        else
+        {
+            RenderDownloads();
+        }
+    }
+
+    private void RenderDownloads()
+    {
+        var tasks = OfflineDownloadService.Snapshot();
+        EmptyState.Visibility = tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyTitle.Text = "还没有离线下载";
+        EmptyHint.Text = "在影片详情页点「下载」，即可把当前线路的当前集加入离线下载队列。";
+        foreach (var task in tasks)
+        {
+            var title = new TextBlock
+            {
+                Text = task.Title,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = (Brush)Application.Current.Resources["PaperBrush"],
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var statusText = task.Status switch
+            {
+                OfflineDownloadStatus.Queued => "排队中",
+                OfflineDownloadStatus.Downloading => FormatDownloadProgress(task),
+                OfflineDownloadStatus.Completed => "已完成" + (task.IsHls ? "（HLS 分片）" : ""),
+                _ => "失败：" + (string.IsNullOrWhiteSpace(task.Error) ? "未知错误" : task.Error),
+            };
+            var status = new TextBlock
+            {
+                Text = statusText,
+                FontSize = 11.5,
+                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var info = new StackPanel { Spacing = 4 };
+            info.Children.Add(title);
+            info.Children.Add(status);
+            if (task.Status == OfflineDownloadStatus.Downloading && task.TotalBytes > 0)
+            {
+                var bar = new ProgressBar
+                {
+                    Minimum = 0,
+                    Maximum = 1,
+                    Value = Math.Clamp((double)task.DownloadedBytes / task.TotalBytes, 0, 1),
+                    Height = 4,
+                    Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+                };
+                info.Children.Add(bar);
+            }
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (task.Status == OfflineDownloadStatus.Completed && File.Exists(task.FilePath))
+            {
+                var play = new Button
+                {
+                    Content = "播放",
+                    Style = Application.Current.Resources["SmallGhostButtonStyle"] as Style,
+                    Height = 30,
+                };
+                var id = task.Id;
+                play.Click += (_, _) =>
+                {
+                    var current = OfflineDownloadService.Snapshot().FirstOrDefault(t => t.Id == id);
+                    if (current is not null)
+                    {
+                        DirectPlayback.PlayFile(current.FilePath, current.Title);
+                    }
+                };
+                actions.Children.Add(play);
+            }
+            if (task.Status == OfflineDownloadStatus.Failed)
+            {
+                var retry = new Button
+                {
+                    Content = "重试",
+                    Style = Application.Current.Resources["SmallGhostButtonStyle"] as Style,
+                    Height = 30,
+                };
+                var id = task.Id;
+                retry.Click += (_, _) => OfflineDownloadService.Retry(id);
+                actions.Children.Add(retry);
+            }
+            var delete = new Button
+            {
+                Content = "删除",
+                Style = Application.Current.Resources["SmallGhostButtonStyle"] as Style,
+                Height = 30,
+            };
+            var deleteId = task.Id;
+            delete.Click += (_, _) => OfflineDownloadService.Remove(deleteId);
+            actions.Children.Add(delete);
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(info, 0);
+            Grid.SetColumn(actions, 1);
+            grid.Children.Add(info);
+            grid.Children.Add(actions);
+            var border = new Border
+            {
+                Background = (Brush)Application.Current.Resources["SurfaceBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["LineBrush"],
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(16, 12, 16, 12),
+                Child = grid,
+            };
+            RowList.Children.Add(border);
+        }
+    }
+
+    private static string FormatDownloadProgress(OfflineDownloadTask task)
+    {
+        if (task.IsHls)
+        {
+            return task.TotalBytes > 0
+                ? $"下载中 · 分片 {task.DownloadedBytes}/{task.TotalBytes}"
+                : $"下载中 · 已下载 {task.DownloadedBytes} 个分片";
+        }
+        if (task.TotalBytes > 0)
+        {
+            var pct = Math.Clamp(task.DownloadedBytes * 100.0 / task.TotalBytes, 0, 100);
+            return $"下载中 · {pct:0}% · {FormatSize(task.DownloadedBytes)} / {FormatSize(task.TotalBytes)}";
+        }
+        return $"下载中 · {FormatSize(task.DownloadedBytes)}";
+    }
+
+    private static string FormatSize(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024) return $"{bytes / 1024.0 / 1024 / 1024:0.00} GB";
+        if (bytes >= 1024L * 1024) return $"{bytes / 1024.0 / 1024:0.0} MB";
+        if (bytes >= 1024) return $"{bytes / 1024.0:0} KB";
+        return $"{bytes} B";
     }
 
     private void RenderHistory()
@@ -146,6 +333,7 @@ public sealed partial class LibraryPage : Page
         {
             await PlaybackStore.RemoveAsync(entry.SourceId, entry.ItemId);
             _history.RemoveAll(x => x.SourceId == entry.SourceId && x.ItemId == entry.ItemId);
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }
@@ -161,6 +349,7 @@ public sealed partial class LibraryPage : Page
         {
             await PlaybackStore.RemoveFavoriteAsync(entry.SourceId, entry.ItemId);
             _favorites.RemoveAll(x => x.SourceId == entry.SourceId && x.ItemId == entry.ItemId);
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }
@@ -199,6 +388,7 @@ public sealed partial class LibraryPage : Page
                 await PlaybackStore.ClearFavoritesAsync();
                 _favorites.Clear();
             }
+            await UpdateReminderService.PruneAsync();
             UpdateStats();
             Render();
         }
@@ -208,11 +398,16 @@ public sealed partial class LibraryPage : Page
         }
     }
 
+    private static SlideNavigationTransitionInfo SlideInFromRight() => new()
+    {
+        Effect = SlideNavigationTransitionEffect.FromRight,
+    };
+
     private void LocalFiles_Click(object sender, RoutedEventArgs e)
-        => Frame.Navigate(typeof(LocalFilesPage));
+        => Frame.Navigate(typeof(LocalFilesPage), null, SlideInFromRight());
 
     private void Diagnostic_Click(object sender, RoutedEventArgs e)
-        => Frame.Navigate(typeof(DiagnosticPage));
+        => Frame.Navigate(typeof(DiagnosticPage), null, SlideInFromRight());
 
     private async void Backup_Click(object sender, RoutedEventArgs e)
     {

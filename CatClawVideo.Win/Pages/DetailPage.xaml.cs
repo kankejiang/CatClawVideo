@@ -189,22 +189,59 @@ public sealed partial class DetailPage : Page
         }
     }
 
-    /// <summary>订阅详情缺演职员时，用豆瓣公开接口异步补姓名/头像/角色；失败不影响页面。</summary>
+    /// <summary>订阅详情缺演职员时，用豆瓣公开接口异步补姓名/头像/角色；配置了 TMDB Key 时缺失字段回退 TMDB。</summary>
     private async Task EnrichCreditsAsync(Film film)
     {
         var credits = await DoubanCreditsService.LookupAsync(film.Title, film.Year);
-        if (credits is null || !ReferenceEquals(_film, film)) return;
-        if (credits.Actors.Count > 0)
+        TmdbDetails? tmdb = null;
+        if (TmdbService.CurrentKey.Length > 0 &&
+            (credits is null || credits.Actors.Count == 0 || string.IsNullOrWhiteSpace(credits.Director)))
         {
-            _film.CastCredits = credits.Actors.ToList();
-            _film.Cast = string.Join(" / ", credits.Actors.Select(a => a.Name));
+            tmdb = await TmdbService.LookupAsync(film.Title, film.Year);
         }
-        if (string.IsNullOrWhiteSpace(_film.Director) && !string.IsNullOrWhiteSpace(credits.Director))
+        if (!ReferenceEquals(_film, film)) return;
+        var changed = false;
+        if (tmdb is not null)
         {
-            _film.Director = credits.Director;
+            if (tmdb.Actors.Count > 0 && (credits is null || credits.Actors.Count == 0))
+            {
+                _film.CastCredits = tmdb.Actors.ToList();
+                _film.Cast = string.Join(" / ", tmdb.Actors.Select(a => a.Name));
+            }
+            if (string.IsNullOrWhiteSpace(_film.Director) && !string.IsNullOrWhiteSpace(tmdb.Director))
+            {
+                _film.Director = tmdb.Director;
+            }
+            if (string.IsNullOrWhiteSpace(_film.Description) && !string.IsNullOrWhiteSpace(tmdb.Overview))
+            {
+                _film.Description = tmdb.Overview;
+            }
+            changed = true;
+        }
+        if (credits is not null)
+        {
+            if (credits.Actors.Count > 0)
+            {
+                _film.CastCredits = credits.Actors.ToList();
+                _film.Cast = string.Join(" / ", credits.Actors.Select(a => a.Name));
+            }
+            if (string.IsNullOrWhiteSpace(_film.Director) && !string.IsNullOrWhiteSpace(credits.Director))
+            {
+                _film.Director = credits.Director;
+            }
+            changed = true;
+        }
+        if (!changed)
+        {
+            return;
         }
         BuildCastPanel(_film.Cast, _film.CastCredits);
         DirectorText.Text = string.IsNullOrWhiteSpace(_film.Director) ? "—" : _film.Director;
+        if (!string.IsNullOrWhiteSpace(_film.Description))
+        {
+            DescriptionText.Text = _film.Description;
+            DescriptionText.Visibility = Visibility.Visible;
+        }
     }
 
     private void ShowFilm()
@@ -258,10 +295,26 @@ public sealed partial class DetailPage : Page
                 ? _film.PlayLines[Math.Min(_lineIndex, _film.PlayLines.Count - 1)].Name
                 : _film.PlayNote ?? "订阅源没有返回播放线路";
         UpdateLineMenu();
+        UpdatePlaybackButtonsAvailability();
         var siteName = string.IsNullOrWhiteSpace(_film.SourceName) ? "未知订阅源" : _film.SourceName;
         SourceLineText.Text = _film.IsReal ? siteName : $"{siteName} · {LineText.Text}";
         BuildEpisodes();
         BuildRelated();
+        // 打开详情即视为已查看更新：清掉该片的待更新数（同时刷新「我的」入口和列表红点）。
+        if (_film.IsReal && _film.PlayLines.Count > 0)
+        {
+            var latestLine = _film.PlayLines.OrderByDescending(x => x.Episodes.Count).FirstOrDefault();
+            if (latestLine is { Episodes.Count: > 0 })
+            {
+                UpdateReminderService.MarkSeen(
+                    _film.RealSiteKey,
+                    _film.RealItemId,
+                    _film.Title,
+                    _film.RemotePosterUrl,
+                    latestLine.Episodes.Count,
+                    latestLine.Episodes[^1].Name);
+            }
+        }
         OnFilmShownForPreview();
     }
 
@@ -619,8 +672,8 @@ public sealed partial class DetailPage : Page
             };
             if (number == _episodePage)
             {
-                button.Background = (Brush)Application.Current.Resources["PaperBrush"];
-                button.Foreground = (Brush)Application.Current.Resources["DarkInkBrush"];
+                button.Background = (Brush)Application.Current.Resources["SelectedBrush"];
+                button.Foreground = (Brush)Application.Current.Resources["SelectedTextBrush"];
             }
             else
             {
@@ -745,6 +798,44 @@ public sealed partial class DetailPage : Page
         App.MainWindow?.OpenPlayer(AppServices.PendingPlayer);
     }
 
+    private async void Download_Click(object sender, RoutedEventArgs e)
+    {
+        if (_film.PlayLines.Count == 0)
+        {
+            App.MainWindow?.ShowStatus("还没有可用播放线路，无法下载");
+            return;
+        }
+        if (_film.IsReal && !_film.PlayLines[Math.Min(_lineIndex, _film.PlayLines.Count - 1)].Episodes.Any())
+        {
+            App.MainWindow?.ShowStatus("当前线路没有可下载的选集");
+            return;
+        }
+        var line = _film.PlayLines[Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)];
+        var epIndex = Math.Max(0, _episode - 1);
+        var epName = epIndex < line.Episodes.Count ? line.Episodes[epIndex].Name
+            : _film.Episodes > 0 ? $"第 {_episode} 集" : "正片";
+        App.MainWindow?.ShowStatus("正在解析下载地址…");
+        try
+        {
+            var info = await RealCatalogService.ResolvePlayAsync(_film, _lineIndex, epIndex);
+            if (string.IsNullOrWhiteSpace(info.Url))
+            {
+                App.MainWindow?.ShowStatus("这条线路没有返回可下载地址");
+                return;
+            }
+            if (!OfflineDownloadService.Enqueue($"{_film.Title} · {epName}", info.Url, info.Headers))
+            {
+                App.MainWindow?.ShowStatus("下载地址无效（仅支持 http/https）");
+                return;
+            }
+            App.MainWindow?.ShowStatus("已加入离线下载队列 · 在「我的 → 离线下载」查看");
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowStatus("加入下载失败：" + ex.Message);
+        }
+    }
+
     private void Episode_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || button.CommandParameter is not EpisodeVm vm)
@@ -808,6 +899,10 @@ public sealed partial class DetailPage : Page
             }
             ApplyFavoriteVisual(favorited);
             await SyncFavoriteAsync();
+            if (!favorited)
+            {
+                await UpdateReminderService.PruneAsync();
+            }
             App.MainWindow?.ShowStatus(favorited ? "已加入片单" : "已从片单移除");
         }
         catch (Exception ex)
@@ -901,13 +996,13 @@ public sealed class EpisodeVm
         LineIndex = lineIndex;
         EpisodeNumber = episodeNumber;
         Background = current
-            ? (Brush)Application.Current.Resources["PaperBrush"]
+            ? (Brush)Application.Current.Resources["SelectedBrush"]
             : new SolidColorBrush(ColorHelper.FromArgb(0, 0, 0, 0));
         Foreground = current
-            ? (Brush)Application.Current.Resources["DarkInkBrush"]
+            ? (Brush)Application.Current.Resources["SelectedTextBrush"]
             : (Brush)Application.Current.Resources["MutedBrush"];
         BorderBrush = current
-            ? (Brush)Application.Current.Resources["PaperBrush"]
+            ? (Brush)Application.Current.Resources["SelectedBrush"]
             : (Brush)Application.Current.Resources["LineBrush"];
     }
 

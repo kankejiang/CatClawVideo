@@ -10,13 +10,13 @@ public static class DirectPlayback
     private static readonly string[] VideoExtensions =
     {
         ".mp4", ".m4v", ".mkv", ".avi", ".rmvb", ".rm", ".wmv", ".mov", ".webm", ".flv",
-        ".ts", ".m2ts", ".mpg", ".mpeg", ".iso",
+        ".ts", ".m2ts", ".mpg", ".mpeg", ".iso", ".m3u8",
     };
 
     public static bool IsVideoFile(string path) =>
         VideoExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
-    public static bool PlayFile(string path)
+    public static bool PlayFile(string path, string? titleOverride = null)
     {
         FileInfo info;
         try
@@ -37,7 +37,9 @@ public static class DirectPlayback
             App.MainWindow?.ShowStatus("不是支持的视频文件：" + Path.GetFileName(path));
             return false;
         }
-        var title = Path.GetFileNameWithoutExtension(path);
+        var title = string.IsNullOrWhiteSpace(titleOverride)
+            ? Path.GetFileNameWithoutExtension(path)
+            : titleOverride.Trim();
         var film = new Film
         {
             Id = "local-" + path.GetHashCode().ToString("x8"),
@@ -66,7 +68,7 @@ public static class DirectPlayback
     }
 
     /// <summary>http(s) 媒体直链（mp4 / m3u8 / flv …）。不是 http(s) URL 返回 false，由调用方给提示。</summary>
-    public static bool PlayUrl(string raw)
+    public static bool PlayUrl(string raw, string? titleOverride = null)
     {
         raw = (raw ?? "").Trim();
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
@@ -82,7 +84,11 @@ public static class DirectPlayback
         catch
         {
         }
-        var title = Path.GetFileNameWithoutExtension(tail.Trim('/'));
+        var title = titleOverride;
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            title = Path.GetFileNameWithoutExtension(tail.Trim('/'));
+        }
         if (string.IsNullOrWhiteSpace(title))
         {
             title = uri.Host;

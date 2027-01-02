@@ -1,6 +1,7 @@
 using CatClawVideo.Win.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Navigation;
 using System.Runtime.InteropServices;
@@ -235,6 +236,7 @@ public sealed partial class DetailPage
             }
         });
         StartPreviewTimer();
+        UpdatePlaybackButtonsAvailability();
     }
 
     /// <summary>ShowFilm 收尾：保持正在播放/解析/错误现场，只在空闲时刷新封面元信息。</summary>
@@ -272,6 +274,7 @@ public sealed partial class DetailPage
         PreviewSeekSlider.IsEnabled = false;
         _previewSuppressSeek = false;
         PreviewMeta.Text = "小窗预览 · PREVIEW";
+        UpdatePlaybackButtonsAvailability();
     }
 
     private void ShowPreviewLoading()
@@ -290,6 +293,38 @@ public sealed partial class DetailPage
         PreviewCurTime.Text = "00:00";
         PreviewDurTime.Text = "00:00";
         PreviewMeta.Text = $"正在解析 · {_film.SourceName}";
+        UpdatePlaybackButtonsAvailability();
+    }
+
+    /// <summary>详情线路还没拉回来 / 当前线路没加载出来 / 正在解析时，播放按钮统一变灰不可点。</summary>
+    private void UpdatePlaybackButtonsAvailability()
+    {
+        if (DetailPlayButton is null || PreviewPlayButton is null ||
+            PreviewBigPlay is null || PreviewBigPlayIcon is null || PreviewPlayIcon is null)
+        {
+            return;
+        }
+        var hasLines = _film.PlayLines.Count > 0;
+        var detailReady = !_detailLoading && hasLines;
+        var previewReady = !_detailLoading && !_previewResolving && hasLines;
+
+        DetailPlayButton.IsEnabled = detailReady;
+        DetailPlayButton.Opacity = detailReady ? 1 : 0.45;
+
+        PreviewPlayButton.IsEnabled = previewReady;
+        PreviewPlayButton.Opacity = previewReady ? 1 : 0.45;
+        PreviewPlayIcon.Foreground = previewReady
+            ? (Brush)Application.Current.Resources["MediaPaperBrush"]
+            : (Brush)Application.Current.Resources["MediaMutedBrush"];
+
+        PreviewBigPlay.IsEnabled = previewReady;
+        PreviewBigPlay.Opacity = previewReady ? 1 : 0.55;
+        PreviewBigPlay.Background = previewReady
+            ? (Brush)Application.Current.Resources["MediaPaperBrush"]
+            : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0xE6, 0x8E, 0x8A, 0x82));
+        PreviewBigPlayIcon.Foreground = previewReady
+            ? (Brush)Application.Current.Resources["DarkInkBrush"]
+            : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x3F, 0x3D, 0x3A));
     }
 
     /// <summary>历史续播条目或失效封面加载失败时，收掉小海报占位，避免左侧出现一个空白相框。</summary>
@@ -318,6 +353,7 @@ public sealed partial class DetailPage
         PreviewPlayIcon.Glyph = "\uE768";
         PreviewSeekSlider.IsEnabled = false;
         PreviewMeta.Text = "小窗预览 · PREVIEW";
+        UpdatePlaybackButtonsAvailability();
     }
 
     private static string ShortenPreview(string text, int max)
@@ -560,6 +596,7 @@ public sealed partial class DetailPage
                 _previewResolving = false;
                 PreviewLoadingRing.IsActive = false;
                 PreviewLoading.Visibility = Visibility.Collapsed;
+                UpdatePlaybackButtonsAvailability();
             }
         }
     }
@@ -583,6 +620,17 @@ public sealed partial class DetailPage
         {
             PreviewMeta.Text = $"{source} · {_film.Title}";
         }
+    }
+
+    /// <summary>自动连播/悬浮窗切集后，把右侧选集高亮、集数文案和底部按钮同步到当前集。</summary>
+    private void SyncEpisodeSelectionUi()
+    {
+        if (!_pageAlive)
+        {
+            return;
+        }
+        BuildEpisodes();
+        DetailPlayText.Text = _film.Episodes > 0 ? $"悬浮窗播放 · 第 {_episode} 集" : "悬浮窗播放";
     }
 
     private async Task<double> ResolvePreviewStartAsync(int lineIdx, int epIdx)
@@ -651,7 +699,7 @@ public sealed partial class DetailPage
 
     private async void PreviewPlayToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_previewResolving)
+        if (_previewResolving || _detailLoading || _film.PlayLines.Count == 0)
         {
             return;
         }
@@ -861,6 +909,7 @@ public sealed partial class DetailPage
             {
                 return;
             }
+            SyncEpisodeSelectionUi();
             await StartPreviewAsync();
         }
         finally
@@ -953,6 +1002,10 @@ public sealed partial class DetailPage
 
     private async void FloatingPlay_Click(object sender, RoutedEventArgs e)
     {
+        if (_detailLoading || _film.PlayLines.Count == 0)
+        {
+            return;
+        }
         if (!_film.IsReal)
         {
             Play_Click(sender, e);
@@ -1183,6 +1236,7 @@ public sealed partial class DetailPage
                 PreviewDurTime.Text = "00:00";
                 PreviewPlayIcon.Glyph = "\uE769";
                 UpdatePreviewMetaText();
+                SyncEpisodeSelectionUi();
                 StartPreviewTimer();
             }
             _ = SavePreviewHistoryAsync(force: true);

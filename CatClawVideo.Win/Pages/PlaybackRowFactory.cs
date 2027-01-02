@@ -48,7 +48,7 @@ internal static class PlaybackRowFactory
             Background = (Brush)Application.Current.Resources["LineBrush"],
         };
         var text = new StackPanel();
-        text.Children.Add(title);
+        text.Children.Add(BuildTitleRow(title, UpdateReminderService.GetNewEpisodes(entry.SourceId, entry.ItemId)));
         text.Children.Add(sub);
         text.Children.Add(progress);
 
@@ -96,7 +96,7 @@ internal static class PlaybackRowFactory
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         var text = new StackPanel();
-        text.Children.Add(title);
+        text.Children.Add(BuildTitleRow(title, UpdateReminderService.GetNewEpisodes(entry.SourceId, entry.ItemId)));
         text.Children.Add(sub);
 
         var openButton = MakeRowButton("打开详情", primary: true);
@@ -105,6 +105,36 @@ internal static class PlaybackRowFactory
         removeButton.Click += async (_, _) => await remove(entry);
 
         return MakeRow(text, new UIElement[] { openButton, removeButton });
+    }
+
+    /// <summary>标题 + 可选的红色「更新 +N」徽标（该片有新增集数时显示）。</summary>
+    internal static UIElement BuildTitleRow(TextBlock title, int newEpisodes)
+    {
+        if (newEpisodes <= 0) return title;
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        title.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(title, 0);
+        grid.Children.Add(title);
+        var badge = new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xE5, 0x48, 0x4D)),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 2, 7, 2),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = $"更新 +{newEpisodes}",
+                Foreground = new SolidColorBrush(Colors.White),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+            },
+        };
+        Grid.SetColumn(badge, 1);
+        grid.Children.Add(badge);
+        return grid;
     }
 
     internal static Button MakeRowButton(string label, bool primary)

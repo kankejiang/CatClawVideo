@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -107,22 +108,42 @@ public sealed class Film
     public string FactDuration => Episodes > 0 ? Duration.Replace(" / 集", "") : Duration;
 }
 
-public sealed class PosterVm
+public sealed class PosterVm : INotifyPropertyChanged
 {
+    private ImageSource? _cover;
+
     public PosterVm(Film film, int no = 0)
     {
         Film = film;
         No = no;
-        Cover = film.PosterSource;
+        _cover = film.PosterSource;
     }
 
     public Film Film { get; }
     public int No { get; }
-    public ImageSource? Cover { get; }
+    /// <summary>海报懒加载完成后会替换成真实本地图，并通知卡片单独刷新（不重建整面网格）。</summary>
+    public ImageSource? Cover
+    {
+        get => _cover;
+        private set
+        {
+            if (ReferenceEquals(_cover, value))
+            {
+                return;
+            }
+            _cover = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Cover)));
+        }
+    }
     public string Title => Film.Title;
     public string TypeLabel => Film.TypeLabel;
     public string Year => Film.Year.ToString();
     public string Meta => Film.PosterMeta;
+
+    /// <summary>海报落盘后刷新封面绑定。</summary>
+    public void RefreshCover() => Cover = Film.PosterSource;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
 }
 
 public sealed class ResultVm

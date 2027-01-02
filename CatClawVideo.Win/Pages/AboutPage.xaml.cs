@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Pickers;
 
@@ -38,8 +39,9 @@ public sealed partial class AboutPage : Page
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
-        if (Frame.CanGoBack) Frame.GoBack();
-        else Frame.Navigate(typeof(SettingsPage));
+        var backSlide = new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft };
+        if (Frame.CanGoBack) Frame.GoBack(backSlide);
+        else Frame.Navigate(typeof(SettingsPage), null, backSlide);
     }
 
     private static async Task OpenUrlAsync(string url)
@@ -76,8 +78,8 @@ public sealed partial class AboutPage : Page
         {
             var card = new Border
             {
-                Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x1A, 0xEF, 0xE6, 0xD6)),
-                BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0x28, 0xEF, 0xE6, 0xD6)),
+                Background = ResourceBrush("GlassBrush"),
+                BorderBrush = ResourceBrush("GlassBorderBrush"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(14),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -218,10 +220,8 @@ public sealed partial class AboutPage : Page
 
     private static void ApplyProviderVisual(Button button, bool selected)
     {
-        button.Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(
-            selected ? (byte)0x2E : (byte)0x0F, 0xEF, 0xE6, 0xD6));
-        button.BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(
-            selected ? (byte)0x73 : (byte)0x24, 0xEF, 0xE6, 0xD6));
+        button.Background = ResourceBrush(selected ? "GlassStrongBrush" : "GlassSoftBrush");
+        button.BorderBrush = ResourceBrush(selected ? "GlassStrongBorderBrush" : "GlassSoftBorderBrush");
     }
 
     private async void SaveReward_Click(object sender, RoutedEventArgs e)

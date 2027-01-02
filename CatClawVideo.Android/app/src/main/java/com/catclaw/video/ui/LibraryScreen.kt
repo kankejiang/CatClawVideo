@@ -30,7 +30,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +71,7 @@ import com.catclaw.video.ui.components.ListSkeleton
 import com.catclaw.video.ui.components.LocalSnackbar
 import com.catclaw.video.ui.components.PosterCard
 import com.catclaw.video.ui.components.PrimaryButton
+import com.catclaw.video.ui.components.UpdateCountBadge
 import com.catclaw.video.ui.components.focusRing
 import com.catclaw.video.ui.theme.CatClaw
 import com.catclaw.video.ui.theme.Radius
@@ -91,7 +92,7 @@ fun LibraryScreen(
     bottomBar: (@Composable () -> Unit)?,
     landscape: Boolean,
     onOpenItem: (VodItem) -> Unit,
-    onOpenLocalFiles: () -> Unit,
+    onOpenSources: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onGoHome: () -> Unit,
@@ -103,6 +104,9 @@ fun LibraryScreen(
     var favorites by remember { mutableStateOf<List<VideoDatabase.HistoryRow>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val videoUpdates by container.videoUpdates.updates.collectAsStateWithLifecycle()
+    val updateTotal = videoUpdates.values.sumOf { it.newEpisodes }
+    val updatedFilmCount = videoUpdates.values.count { it.newEpisodes > 0 }
     suspend fun reload() {
         history = container.watchHistory(200)
         favorites = withContext(Dispatchers.IO) {
@@ -142,6 +146,7 @@ fun LibraryScreen(
                 withContext(Dispatchers.IO) {
                     container.db.deleteHistory(row.sourceKey, row.itemId)
                 }
+                container.videoUpdates.pruneToLibrary()
                 reload()
                 snackbar.show("已删除这条观看记录")
             }
@@ -163,7 +168,9 @@ fun LibraryScreen(
                     LibraryHeader(
                         favoriteCount = favorites.size,
                         historyCount = history.size,
-                        onOpenLocalFiles = onOpenLocalFiles,
+                        updateTotal = updateTotal,
+                        updatedFilmCount = updatedFilmCount,
+                        onOpenSources = onOpenSources,
                         onOpenSettings = onOpenSettings,
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
@@ -182,6 +189,7 @@ fun LibraryScreen(
                         loaded = loaded,
                         history = history,
                         favorites = favorites,
+                        videoUpdates = videoUpdates,
                         favoriteColumns = 4,
                         historyColumns = 3,
                         onOpenRow = openRow,
@@ -205,7 +213,9 @@ fun LibraryScreen(
                     LibraryHeader(
                         favoriteCount = favorites.size,
                         historyCount = history.size,
-                        onOpenLocalFiles = onOpenLocalFiles,
+                        updateTotal = updateTotal,
+                        updatedFilmCount = updatedFilmCount,
+                        onOpenSources = onOpenSources,
                         onOpenSettings = onOpenSettings,
                         onClearHistory = {
                             if (history.isEmpty()) snackbar.show("暂无观看记录") else confirmClear = true
@@ -219,6 +229,7 @@ fun LibraryScreen(
                     loaded = loaded,
                     history = history,
                     favorites = favorites,
+                    videoUpdates = videoUpdates,
                     favoriteColumns = 3,
                     historyColumns = 1,
                     onOpenRow = openRow,
@@ -239,6 +250,7 @@ fun LibraryScreen(
                 confirmClear = false
                 scope.launch {
                     withContext(Dispatchers.IO) { runCatching { container.db.clearHistory() } }
+                    container.videoUpdates.pruneToLibrary()
                     reload()
                     snackbar.show("观看记录已清空")
                 }
@@ -253,7 +265,9 @@ fun LibraryScreen(
 private fun LibraryHeader(
     favoriteCount: Int,
     historyCount: Int,
-    onOpenLocalFiles: () -> Unit,
+    updateTotal: Int,
+    updatedFilmCount: Int,
+    onOpenSources: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearHistory: () -> Unit,
     onAbout: () -> Unit,
@@ -293,6 +307,27 @@ private fun LibraryHeader(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary,
             )
+            if (updateTotal > 0) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFE5484D).copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    UpdateCountBadge(count = updateTotal, text = "更新 $updateTotal 集")
+                    Text(
+                        text = "$updatedFilmCount 部影片有新内容，点开详情查看后清除提醒",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Spacer(Modifier.height(13.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 StatBox("$favoriteCount", "收藏", Modifier.weight(1f))
@@ -304,7 +339,7 @@ private fun LibraryHeader(
             modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
         ) {
-            QuickAction(Icons.Default.Storage, "本地文件", onOpenLocalFiles, Modifier.weight(1f))
+            QuickAction(Icons.Default.Subscriptions, "订阅源", onOpenSources, Modifier.weight(1f))
             QuickAction(Icons.Default.Settings, "设置", onOpenSettings, Modifier.weight(1f))
             QuickAction(Icons.Default.DeleteOutline, "清空记录", onClearHistory, Modifier.weight(1f))
             QuickAction(Icons.Default.Info, "关于", onAbout, Modifier.weight(1f))
@@ -321,6 +356,7 @@ private fun LazyListScope.libraryBodyItems(
     loaded: Boolean,
     history: List<VideoDatabase.HistoryRow>,
     favorites: List<VideoDatabase.HistoryRow>,
+    videoUpdates: Map<Pair<String, String>, VideoDatabase.VideoUpdateRow>,
     favoriteColumns: Int,
     historyColumns: Int,
     onOpenRow: (VideoDatabase.HistoryRow) -> Unit,
@@ -358,6 +394,7 @@ private fun LazyListScope.libraryBodyItems(
             items(history, key = { "${it.sourceKey}#${it.itemId}" }) { row ->
                 HistoryRowCard(
                     row = row,
+                    newEpisodes = videoUpdates[row.sourceKey to row.itemId]?.newEpisodes ?: 0,
                     onClick = { onOpenRow(row) },
                     onRemove = { onRemoveRow(row) },
                 )
@@ -374,6 +411,7 @@ private fun LazyListScope.libraryBodyItems(
                     chunk.forEach { row ->
                         HistoryRowCard(
                             row = row,
+                            newEpisodes = videoUpdates[row.sourceKey to row.itemId]?.newEpisodes ?: 0,
                             onClick = { onOpenRow(row) },
                             onRemove = { onRemoveRow(row) },
                             modifier = Modifier.weight(1f),
@@ -405,16 +443,29 @@ private fun LazyListScope.libraryBodyItems(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             rowItems.forEach { row ->
-                                PosterCard(
-                                    item = VodItem(
-                                        id = row.itemId,
-                                        sourceKey = row.sourceKey,
-                                        title = row.title,
-                                        cover = row.cover,
-                                    ),
-                                    onClick = { onOpenRow(row) },
-                                    modifier = Modifier.weight(1f),
-                                )
+                                val newEpisodes =
+                                    videoUpdates[row.sourceKey to row.itemId]?.newEpisodes ?: 0
+                                Box(modifier = Modifier.weight(1f)) {
+                                    PosterCard(
+                                        item = VodItem(
+                                            id = row.itemId,
+                                            sourceKey = row.sourceKey,
+                                            title = row.title,
+                                            cover = row.cover,
+                                        ),
+                                        onClick = { onOpenRow(row) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (newEpisodes > 0) {
+                                        UpdateCountBadge(
+                                            count = newEpisodes,
+                                            text = "更新 +$newEpisodes",
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp),
+                                        )
+                                    }
+                                }
                             }
                             repeat(favoriteColumns - rowItems.size) {
                                 Spacer(Modifier.weight(1f))
@@ -482,13 +533,19 @@ private fun QuickAction(
             Icon(icon, contentDescription = null, tint = colors.brand, modifier = Modifier.size(16.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+        )
     }
 }
 
 @Composable
 private fun HistoryRowCard(
     row: VideoDatabase.HistoryRow,
+    newEpisodes: Int = 0,
     onClick: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
@@ -541,13 +598,20 @@ private fun HistoryRowCard(
         }
         Spacer(Modifier.width(Space.md))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = row.title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = row.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (newEpisodes > 0) {
+                    Spacer(Modifier.width(5.dp))
+                    UpdateCountBadge(count = newEpisodes, compact = true, text = "更新 +$newEpisodes")
+                }
+            }
             Spacer(Modifier.height(3.dp))
             Text(
                 text = buildString {
@@ -569,7 +633,7 @@ private fun HistoryRowCard(
                     .fillMaxWidth()
                     .height(3.dp)
                     .clip(RoundedCornerShape(Radius.pill))
-                    .background(Color.White.copy(alpha = 0.1f)),
+                    .background(colors.hairlineStrong),
             ) {
                 if (fraction > 0f) {
                     Box(

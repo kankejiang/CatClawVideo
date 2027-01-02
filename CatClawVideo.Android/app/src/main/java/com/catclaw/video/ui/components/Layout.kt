@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -185,6 +186,7 @@ fun CatClawBottomBar(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
+    libraryBadge: Int = 0,
 ) {
     val colors = CatClaw.colors
     Row(
@@ -225,12 +227,23 @@ fun CatClawBottomBar(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (active) colors.brand else colors.textTertiary,
-                        modifier = Modifier.size(21.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (active) colors.brand else colors.textTertiary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        if (tab == MainTab.Library && libraryBadge > 0) {
+                            UpdateCountBadge(
+                                count = libraryBadge,
+                                compact = true,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 9.dp, y = (-5).dp),
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = tab.label,
@@ -256,6 +269,7 @@ fun CatClawSideRail(
     onSelect: (MainTab) -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    libraryBadge: Int = 0,
 ) {
     val colors = CatClaw.colors
     // 横屏时挖孔/刘海通常落在左侧边缘：背景延伸到挖孔区，导航内容整体右移进 88dp 安全区，
@@ -307,6 +321,7 @@ fun CatClawSideRail(
                         icon = tab.icon,
                         active = tab == selected,
                         compact = compact,
+                        badge = if (tab == MainTab.Library) libraryBadge else 0,
                         onClick = { onSelect(tab) },
                     )
                 }
@@ -351,6 +366,7 @@ private fun RailNavItem(
     active: Boolean,
     compact: Boolean,
     onClick: () -> Unit,
+    badge: Int = 0,
 ) {
     val colors = CatClaw.colors
     val tint = if (active) colors.brand else colors.textSecondary
@@ -365,12 +381,23 @@ private fun RailNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(if (compact) 19.dp else 20.dp),
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(if (compact) 19.dp else 20.dp),
+            )
+            if (badge > 0) {
+                UpdateCountBadge(
+                    count = badge,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 9.dp, y = (-5).dp),
+                )
+            }
+        }
         Spacer(Modifier.height(if (compact) 2.dp else Space.xs))
         Text(
             text = label,

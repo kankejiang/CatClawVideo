@@ -3,6 +3,7 @@ package com.catclaw.video
 import com.catclaw.video.data.diagnostic.BootTrace
 
 import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -37,8 +38,10 @@ class MainActivity : ComponentActivity() {
         // 详情内嵌预览、首次解析缓冲、暂停查看画面都算在内；窗口不可见时该标记不生效，系统照常息屏。
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        // 恢复上次选择的主题色（设置页可改）
+        // 恢复上次选择的主题色与外观模式（设置页可改）
         ThemeState.init(this)
+        // 启动瞬间的窗口底色按当前外观模式铺，避免浅色模式先闪一帧深色
+        window.setBackgroundDrawable(ColorDrawable(launchBackgroundColor()))
         // 命令行自检
         //   订阅链路：--es selftest <订阅地址>
         //   批量扫描：--es sub <订阅地址>
@@ -75,6 +78,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun launchBackgroundColor(): Int {
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val dark = ThemeState.resolveDark(ThemeState.mode, systemDark)
+        return if (dark) 0xFF0B0D20.toInt() else 0xFFF5F6FA.toInt()
     }
 
     override fun onResume() {

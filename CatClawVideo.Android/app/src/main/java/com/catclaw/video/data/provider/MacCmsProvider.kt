@@ -270,9 +270,9 @@ class MacCmsProvider {
             "该集为电驴(ed2k)下载链接，暂不支持在线播放；可复制链接到下载工具"
         }
         if (url.startsWith("magnet:", ignoreCase = true)) {
-            // 磁力在安卓端这一版暂不接线（迅雷 .so 已复用在包里，引擎封装留待后续）
+            // VodRepository 会先用 ThunderBridge 解析磁力；走到这里说明是直接调用解析器
             throw UnsupportedOperationException(
-                "磁力播放需要迅雷引擎，本版本暂未接线；可改用其他线路"
+                "磁力播放需要迅雷引擎解析，请从详情页选择该线路播放"
             )
         }
         return PlayRequest(

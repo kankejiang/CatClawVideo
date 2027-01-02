@@ -87,6 +87,27 @@ public sealed partial class SearchPage : Page
         }
     }
 
+    /// <summary>手机遥控推送关键词：已打开的检索页也要立即搜。</summary>
+    public void ApplyExternalQuery(string query)
+    {
+        query = (query ?? "").Trim();
+        if (query.Length == 0)
+        {
+            return;
+        }
+        _pendingQuery = query;
+        _keyword = query;
+        if (SearchBox is not null)
+        {
+            SearchBox.Text = query;
+        }
+        if (IsLoaded)
+        {
+            _pendingQuery = null;
+            DoSearch(query);
+        }
+    }
+
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         _searchCts?.Cancel();
@@ -127,14 +148,14 @@ public sealed partial class SearchPage : Page
 
     private void SearchBox_GotFocus(object sender, RoutedEventArgs e)
     {
-        SearchFrame.BorderBrush = (Brush)Resources["AndroidBrandBrush"];
-        SearchFrame.Background = (Brush)Resources["AndroidSurfaceElevatedBrush"];
+        SearchFrame.BorderBrush = (Brush)Application.Current.Resources["AndroidBrandBrush"];
+        SearchFrame.Background = (Brush)Application.Current.Resources["AndroidSurfaceElevatedBrush"];
     }
 
     private void SearchBox_LostFocus(object sender, RoutedEventArgs e)
     {
-        SearchFrame.BorderBrush = (Brush)Resources["AndroidHairlineStrongBrush"];
-        SearchFrame.Background = (Brush)Resources["AndroidSurfaceBrush"];
+        SearchFrame.BorderBrush = (Brush)Application.Current.Resources["AndroidHairlineStrongBrush"];
+        SearchFrame.Background = (Brush)Application.Current.Resources["AndroidSurfaceBrush"];
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -591,10 +612,10 @@ public sealed partial class SearchPage : Page
     private void BuildSkeletonRows()
     {
         SkeletonRows.Children.Clear();
-        var surface = (Brush)Resources["AndroidSurfaceBrush"];
-        var surface2 = (Brush)Resources["AndroidSurfaceElevatedBrush"];
-        var line = (Brush)Resources["AndroidHairlineBrush"];
-        var lineStrong = (Brush)Resources["AndroidHairlineStrongBrush"];
+        var surface = (Brush)Application.Current.Resources["AndroidSurfaceBrush"];
+        var surface2 = (Brush)Application.Current.Resources["AndroidSurfaceElevatedBrush"];
+        var line = (Brush)Application.Current.Resources["AndroidHairlineBrush"];
+        var lineStrong = (Brush)Application.Current.Resources["AndroidHairlineStrongBrush"];
         for (var i = 0; i < 5; i++)
         {
             var cover = new Border
@@ -644,12 +665,12 @@ public sealed partial class SearchPage : Page
     // ── 空查询发现区 ─────────────────────────────────────────────────────
     private void RefreshDiscovery()
     {
-        var paper = (Brush)Resources["AndroidTextPrimaryBrush"];
-        var muted = (Brush)Resources["AndroidTextSecondaryBrush"];
-        var faint = (Brush)Resources["AndroidTextTertiaryBrush"];
-        var surface = (Brush)Resources["AndroidSurfaceBrush"];
-        var surface2 = (Brush)Resources["AndroidSurfaceElevatedBrush"];
-        var line = (Brush)Resources["AndroidHairlineBrush"];
+        var paper = (Brush)Application.Current.Resources["AndroidTextPrimaryBrush"];
+        var muted = (Brush)Application.Current.Resources["AndroidTextSecondaryBrush"];
+        var faint = (Brush)Application.Current.Resources["AndroidTextTertiaryBrush"];
+        var surface = (Brush)Application.Current.Resources["AndroidSurfaceBrush"];
+        var surface2 = (Brush)Application.Current.Resources["AndroidSurfaceElevatedBrush"];
+        var line = (Brush)Application.Current.Resources["AndroidHairlineBrush"];
         var sans = (FontFamily)Application.Current.Resources["SansFont"];
         var mono = (FontFamily)Application.Current.Resources["MonoFont"];
         var iconFont = (FontFamily)Application.Current.Resources["IconFont"];
@@ -770,10 +791,10 @@ public sealed partial class SearchPage : Page
     /// <summary>渲染豆瓣年度热门横向海报：点击片名立即跨源搜索。</summary>
     private void RenderDoubanHot()
     {
-        var paper = (Brush)Resources["AndroidTextPrimaryBrush"];
-        var muted = (Brush)Resources["AndroidTextSecondaryBrush"];
-        var surface2 = (Brush)Resources["AndroidSurfaceElevatedBrush"];
-        var line = (Brush)Resources["AndroidHairlineBrush"];
+        var paper = (Brush)Application.Current.Resources["AndroidTextPrimaryBrush"];
+        var muted = (Brush)Application.Current.Resources["AndroidTextSecondaryBrush"];
+        var surface2 = (Brush)Application.Current.Resources["AndroidSurfaceElevatedBrush"];
+        var line = (Brush)Application.Current.Resources["AndroidHairlineBrush"];
         var sans = (FontFamily)Application.Current.Resources["SansFont"];
         var mono = (FontFamily)Application.Current.Resources["MonoFont"];
         DoubanHotPanel.Children.Clear();
@@ -931,11 +952,11 @@ public sealed partial class SearchPage : Page
 
     private void AddSiteFilterRow(string? key, string name, int count, bool selected)
     {
-        var brand = (Brush)Resources["AndroidBrandBrush"];
-        var brandSoft = (Brush)Resources["AndroidBrandSoftBrush"];
-        var secondary = (Brush)Resources["AndroidTextSecondaryBrush"];
-        var tertiary = (Brush)Resources["AndroidTextTertiaryBrush"];
-        var dotMuted = (Brush)Resources["AndroidHairlineStrongBrush"];
+        var brand = (Brush)Application.Current.Resources["AndroidBrandBrush"];
+        var brandSoft = (Brush)Application.Current.Resources["AndroidBrandSoftBrush"];
+        var secondary = (Brush)Application.Current.Resources["AndroidTextSecondaryBrush"];
+        var tertiary = (Brush)Application.Current.Resources["AndroidTextTertiaryBrush"];
+        var dotMuted = (Brush)Application.Current.Resources["AndroidHairlineStrongBrush"];
         var sans = (FontFamily)Application.Current.Resources["SansFont"];
         var mono = (FontFamily)Application.Current.Resources["MonoFont"];
 

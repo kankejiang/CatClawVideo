@@ -14,6 +14,7 @@ public static class CatalogStore
     /// 首页片库被 Replace 时清空，避免跨站点切换后残留一堆旧对象。
     /// </summary>
     private static readonly Dictionary<string, Film> Extra = new(StringComparer.Ordinal);
+    private static readonly Queue<string> ExtraOrder = new();
     private const int ExtraCapacity = 800;
     private static IReadOnlyList<Film> _films = Array.Empty<Film>();
     private static IReadOnlyList<CategoryDto> _categories = Array.Empty<CategoryDto>();
@@ -135,11 +136,19 @@ public static class CatalogStore
             {
                 return;
             }
-            if (Extra.Count >= ExtraCapacity)
+            if (Extra.TryGetValue(film.Id, out _))
             {
-                Extra.Clear();
+                Extra[film.Id] = film;
+                return;
+            }
+            // 满了只淘汰最旧登记的一条（LRU 语义），不再整表清空把最近搜索/历史都丢掉。
+            while (Extra.Count >= ExtraCapacity && ExtraOrder.Count > 0)
+            {
+                var oldest = ExtraOrder.Dequeue();
+                Extra.Remove(oldest);
             }
             Extra[film.Id] = film;
+            ExtraOrder.Enqueue(film.Id);
         }
     }
 
@@ -161,6 +170,7 @@ public static class CatalogStore
             _siteName = siteName;
             Map.Clear();
             Extra.Clear();
+            ExtraOrder.Clear();
             foreach (var film in list)
             {
                 Map[film.Id] = film;
@@ -198,6 +208,7 @@ public static class CatalogStore
             _siteName = "";
             Map.Clear();
             Extra.Clear();
+            ExtraOrder.Clear();
         }
     }
 }

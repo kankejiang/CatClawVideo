@@ -62,6 +62,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         )
         db.execSQL("CREATE UNIQUE INDEX idx_fav_key ON favorites(source_key, item_id)")
         createAliasTable(db)
+        createVideoUpdateTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -73,6 +74,27 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         if (oldVersion < 3) {
             createAliasTable(db)
         }
+        if (oldVersion < 4) {
+            createVideoUpdateTable(db)
+        }
+    }
+
+    private fun createVideoUpdateTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS video_updates (
+                source_key TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                cover TEXT,
+                known_episodes INTEGER NOT NULL DEFAULT 0,
+                new_episodes INTEGER NOT NULL DEFAULT 0,
+                latest_episode TEXT,
+                checked_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (source_key, item_id)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createAliasTable(db: SQLiteDatabase) {
@@ -161,7 +183,7 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
      * 按「影片」维度的 upsert：`source_key + item_id` 命中就覆盖进度，否则插入。
      * 与原版语义一致（同一部片只留最近一条进度）。
      *
-     * <p>TODO TVBox `HISTORY_MERGE`：开启后插入前先删掉其它站点上同名的记录；
+     * <p>TVBox `HISTORY_MERGE`：开启后插入前先删掉其它站点上同名的记录；
      * `keepMax` 为 TVBox `HISTORY_NUM` 对应的保留条数（30/50/100）。</p>
      */
     fun upsertHistory(
@@ -432,7 +454,8 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                         itemId = c.getString(1),
                         title = c.getString(2),
                         cover = c.getString(3),
-                        episodeName = null,
+                        // 收藏表里的 remarks 存进 episodeName：列表页不展示，但配置备份与更新扫描都靠它
+                        episodeName = c.getString(4),
                         positionMs = 0,
                         durationMs = 0,
                         updatedAt = c.getLong(5),
@@ -444,9 +467,130 @@ class VideoDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
         return out
     }
 
+    // ── 更新提醒（收藏/历史影片的已出现集数与待看更新数） ──────────
+
+    data class VideoUpdateRow(
+        val sourceKey: String,
+        val itemId: String,
+        val title: String,
+        val cover: String?,
+        val knownEpisodes: Int,
+        val newEpisodes: Int,
+        val latestEpisode: String?,
+        val checkedAt: Long,
+    )
+
+    fun listVideoUpdates(): List<VideoUpdateRow> {
+        val out = mutableListOf<VideoUpdateRow>()
+        readableDatabase.query(
+            "video_updates",
+            arrayOf(
+                "source_key", "item_id", "title", "cover",
+                "known_episodes", "new_episodes", "latest_episode", "checked_at",
+            ),
+            null, null, null, null, "checked_at DESC",
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    VideoUpdateRow(
+                        sourceKey = c.getString(0),
+                        itemId = c.getString(1),
+                        title = c.getString(2),
+                        cover = c.getString(3),
+                        knownEpisodes = c.getInt(4),
+                        newEpisodes = c.getInt(5),
+                        latestEpisode = c.getString(6),
+                        checkedAt = c.getLong(7),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun getVideoUpdate(sourceKey: String, itemId: String): VideoUpdateRow? =
+        readableDatabase.query(
+            "video_updates",
+            arrayOf(
+                "source_key", "item_id", "title", "cover",
+                "known_episodes", "new_episodes", "latest_episode", "checked_at",
+            ),
+            "source_key = ? AND item_id = ?", arrayOf(sourceKey, itemId),
+            null, null, null, "1",
+        ).use { c ->
+            if (!c.moveToNext()) return null
+            VideoUpdateRow(
+                sourceKey = c.getString(0),
+                itemId = c.getString(1),
+                title = c.getString(2),
+                cover = c.getString(3),
+                knownEpisodes = c.getInt(4),
+                newEpisodes = c.getInt(5),
+                latestEpisode = c.getString(6),
+                checkedAt = c.getLong(7),
+            )
+        }
+
+    fun upsertVideoUpdate(row: VideoUpdateRow) {
+        val cv = ContentValues().apply {
+            put("source_key", row.sourceKey)
+            put("item_id", row.itemId)
+            put("title", row.title)
+            put("cover", row.cover)
+            put("known_episodes", row.knownEpisodes)
+            put("new_episodes", row.newEpisodes)
+            put("latest_episode", row.latestEpisode)
+            put("checked_at", row.checkedAt)
+        }
+        writableDatabase.insertWithOnConflict(
+            "video_updates", null, cv, SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteVideoUpdate(sourceKey: String, itemId: String) {
+        writableDatabase.delete(
+            "video_updates", "source_key = ? AND item_id = ?", arrayOf(sourceKey, itemId)
+        )
+    }
+
+    fun pruneVideoUpdates(validKeys: Set<Pair<String, String>>) {
+        val existing = listVideoUpdates()
+        existing.forEach { row ->
+            if ((row.sourceKey to row.itemId) !in validKeys) {
+                deleteVideoUpdate(row.sourceKey, row.itemId)
+            }
+        }
+    }
+
+    /** 打开详情即视为已查看更新：清掉红点并把已知集数推进到当前最新。 */
+    fun markVideoUpdateSeen(
+        sourceKey: String,
+        itemId: String,
+        title: String,
+        cover: String?,
+        currentEpisodes: Int,
+        latestEpisode: String?,
+    ) {
+        if (currentEpisodes <= 0) return
+        val existing = getVideoUpdate(sourceKey, itemId)
+        val known = maxOf(existing?.knownEpisodes ?: 0, currentEpisodes)
+        upsertVideoUpdate(
+            VideoUpdateRow(
+                sourceKey = sourceKey,
+                itemId = itemId,
+                title = title.ifBlank { existing?.title.orEmpty() },
+                cover = cover ?: existing?.cover,
+                knownEpisodes = known,
+                newEpisodes = 0,
+                latestEpisode = latestEpisode ?: existing?.latestEpisode,
+                checkedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
     companion object {
         private const val NAME = "catclaw_video.db"
-        private const val VERSION = 3
+        private const val VERSION = 4
 
         @Volatile
         private var instance: VideoDatabase? = null

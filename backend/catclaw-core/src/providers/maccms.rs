@@ -38,14 +38,268 @@ fn jdouble(v: &Value, key: &str) -> f64 {
     }
 }
 
-fn get_json(api: &str, query: &str, http: &HttpClient) -> Result<Value, String> {
+fn fetch_text(api: &str, query: &str, http: &HttpClient) -> Result<String, String> {
     let url = build_url(api, query);
-    let text = http.get_text(&url)?;
-    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with('<') {
-        return Err("该站点返回 XML 数据，当前版本只支持 MacCMS JSON 接口".to_string());
+    http.get_text(&url)
+}
+
+fn is_xml_text(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').trim_start().starts_with('<')
+}
+
+// ── MacCMS V10 XML 解析（不引入额外 XML crate，格式固定且简单）────────────
+
+fn strip_cdata(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<![CDATA[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 9..];
+        if let Some(end) = after.find("]]>") {
+            out.push_str(&after[..end]);
+            rest = &after[end + 3..];
+        } else {
+            out.push_str(after);
+            rest = "";
+            break;
+        }
     }
-    serde_json::from_str::<Value>(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))
+    out.push_str(rest);
+    out
+}
+
+fn decode_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let Some(semi) = after.find(';') else {
+            out.push_str(after);
+            return out;
+        };
+        let entity = &after[1..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => {
+                if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                } else if let Some(dec) = entity.strip_prefix('#') {
+                    dec.parse::<u32>().ok().and_then(char::from_u32)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn xml_text(raw: &str) -> String {
+    decode_entities(&strip_cdata(raw)).trim().to_string()
+}
+
+/// 找出所有 `<tag ...>inner</tag>`（也兼容自闭合），返回 (属性串, 内部文本)。
+fn xml_tag_blocks(xml: &str, tag: &str) -> Vec<(String, String)> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let bytes = xml.as_bytes();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find(&open) {
+        let start = pos + rel;
+        let after = start + open.len();
+        if let Some(&b) = bytes.get(after) {
+            if !matches!(b, b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+                pos = after;
+                continue;
+            }
+        } else {
+            break;
+        }
+        let Some(gt_rel) = xml[after..].find('>') else {
+            break;
+        };
+        let gt = after + gt_rel;
+        let attrs = xml[after..gt].trim().trim_end_matches('/').trim().to_string();
+        if bytes.get(gt.wrapping_sub(1)) == Some(&b'/') {
+            out.push((attrs, String::new()));
+            pos = gt + 1;
+            continue;
+        }
+        let body_start = gt + 1;
+        let Some(end_rel) = xml[body_start..].find(&close) else {
+            break;
+        };
+        let end = body_start + end_rel;
+        out.push((attrs, xml[body_start..end].to_string()));
+        pos = end + close.len();
+    }
+    out
+}
+
+fn xml_tag_value(block: &str, tag: &str) -> String {
+    xml_tag_blocks(block, tag)
+        .into_iter()
+        .next()
+        .map(|(_, inner)| xml_text(&inner))
+        .unwrap_or_default()
+}
+
+fn xml_attr(attrs: &str, name: &str) -> String {
+    // 匹配 name="value" 或 name='value'
+    let mut rest = attrs;
+    while let Some(pos) = rest.find(name) {
+        let before_ok = pos == 0
+            || matches!(rest.as_bytes()[pos - 1], b' ' | b'\t' | b'\r' | b'\n');
+        let after = &rest[pos + name.len()..];
+        let trimmed = after.trim_start();
+        if before_ok && trimmed.starts_with('=') {
+            let val = trimmed[1..].trim_start();
+            let quote = val.chars().next().unwrap_or('"');
+            if quote == '"' || quote == '\'' {
+                let body = &val[1..];
+                if let Some(end) = body.find(quote) {
+                    return decode_entities(&body[..end]).trim().to_string();
+                }
+            }
+        }
+        rest = after;
+    }
+    String::new()
+}
+
+fn xml_categories(text: &str) -> Result<Vec<Category>, String> {
+    let mut out = Vec::new();
+    for (attrs, inner) in xml_tag_blocks(text, "ty") {
+        let id = xml_attr(&attrs, "id");
+        if id.is_empty() {
+            continue;
+        }
+        let name = xml_text(&inner);
+        if !name.is_empty() {
+            out.push(Category { id, name });
+        }
+    }
+    Ok(out)
+}
+
+fn xml_parse_item(block: &str, source_id: &str, source_name: &str) -> Option<VodItem> {
+    let id = xml_tag_value(block, "id");
+    let title = xml_tag_value(block, "name");
+    if id.trim().is_empty() || title.trim().is_empty() {
+        return None;
+    }
+    let jopt = |tag: &str| {
+        let v = xml_tag_value(block, tag);
+        if v.trim().is_empty() { None } else { Some(v) }
+    };
+    let score = xml_tag_value(block, "score")
+        .parse::<f64>()
+        .or_else(|_| xml_tag_value(block, "vod_score").parse::<f64>())
+        .unwrap_or(0.0);
+    Some(VodItem {
+        id,
+        source_id: source_id.to_string(),
+        source_name: source_name.to_string(),
+        title,
+        cover: jopt("pic"),
+        category: jopt("type"),
+        year: jopt("year"),
+        area: jopt("area"),
+        remarks: jopt("note").or_else(|| jopt("state")),
+        score,
+        actors: jopt("actor"),
+        director: jopt("director"),
+        description: jopt("des").map(|s| strip_html(&s)),
+    })
+}
+
+fn xml_items(text: &str, source_id: &str, source_name: &str) -> Vec<VodItem> {
+    xml_tag_blocks(text, "video")
+        .into_iter()
+        .filter_map(|(_, inner)| xml_parse_item(&inner, source_id, source_name))
+        .collect()
+}
+
+fn parse_play_blocks(blocks: Vec<(String, String)>) -> Vec<PlayLine> {
+    let mut lines = Vec::new();
+    for (i, (name, body)) in blocks.into_iter().enumerate() {
+        let line_name = if name.trim().is_empty() {
+            format!("线路{}", i + 1)
+        } else {
+            name.trim().to_string()
+        };
+        let mut episodes = Vec::new();
+        for ep in body.split('#') {
+            let ep = ep.trim();
+            if ep.is_empty() {
+                continue;
+            }
+            if let Some(pos) = ep.find('$') {
+                let ep_name = ep[..pos].trim();
+                let url = ep[pos + 1..].trim();
+                if url.is_empty() {
+                    continue;
+                }
+                episodes.push(Episode {
+                    name: if ep_name.is_empty() {
+                        format!("第{}集", episodes.len() + 1)
+                    } else {
+                        ep_name.to_string()
+                    },
+                    url: url.to_string(),
+                });
+            } else if ep.starts_with("http") {
+                episodes.push(Episode {
+                    name: format!("第{}集", episodes.len() + 1),
+                    url: ep.to_string(),
+                });
+            }
+        }
+        if !episodes.is_empty() {
+            lines.push(PlayLine {
+                name: line_name,
+                episodes,
+            });
+        }
+    }
+    lines
+}
+
+fn xml_detail(
+    text: &str,
+    source_id: &str,
+    source_name: &str,
+) -> Result<(VodItem, Vec<PlayLine>), String> {
+    let blocks = xml_tag_blocks(text, "video");
+    let block = blocks
+        .first()
+        .map(|(_, inner)| inner.as_str())
+        .ok_or("未找到影片详情")?;
+    let item = xml_parse_item(block, source_id, source_name).ok_or("详情数据缺少影片 ID")?;
+    let mut lines = Vec::new();
+    for (_, dl_inner) in xml_tag_blocks(block, "dl") {
+        let dd = xml_tag_blocks(&dl_inner, "dd")
+            .into_iter()
+            .map(|(attrs, inner)| (xml_attr(&attrs, "flag"), xml_text(&inner)))
+            .collect();
+        lines.extend(parse_play_blocks(dd));
+    }
+    Ok((item, lines))
 }
 
 fn list_array(root: &Value) -> Option<&Vec<Value>> {
@@ -81,7 +335,12 @@ fn parse_item(v: &Value, source_id: &str, source_name: &str) -> Option<VodItem> 
 }
 
 pub fn categories(api: &str, http: &HttpClient) -> Result<Vec<Category>, String> {
-    let root = get_json(api, "ac=list", http)?;
+    let text = fetch_text(api, "ac=list", http)?;
+    if is_xml_text(&text) {
+        return xml_categories(&text);
+    }
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let root: Value = serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let mut out = Vec::new();
     if let Some(arr) = root.get("class").and_then(|v| v.as_array()) {
         for c in arr {
@@ -108,7 +367,12 @@ pub fn items(
         query.push_str(&format!("&t={}", urlencoding::encode(category_id)));
     }
     query.push_str(&format!("&pg={}", page.max(1)));
-    let root = get_json(api, &query, http)?;
+    let text = fetch_text(api, &query, http)?;
+    if is_xml_text(&text) {
+        return Ok(xml_items(&text, source_id, source_name));
+    }
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let root: Value = serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let mut out = Vec::new();
     if let Some(arr) = list_array(&root) {
         for v in arr {
@@ -132,7 +396,12 @@ pub fn search(
         return Ok(Vec::new());
     }
     let query = format!("ac=videolist&wd={}", urlencoding::encode(kw));
-    let root = get_json(api, &query, http)?;
+    let text = fetch_text(api, &query, http)?;
+    if is_xml_text(&text) {
+        return Ok(xml_items(&text, source_id, source_name));
+    }
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let root: Value = serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let mut out = Vec::new();
     if let Some(arr) = list_array(&root) {
         for v in arr {
@@ -152,7 +421,12 @@ pub fn detail(
     http: &HttpClient,
 ) -> Result<(VodItem, Vec<PlayLine>), String> {
     let query = format!("ac=videolist&ids={}", urlencoding::encode(item_id));
-    let root = get_json(api, &query, http)?;
+    let text = fetch_text(api, &query, http)?;
+    if is_xml_text(&text) {
+        return xml_detail(&text, source_id, source_name);
+    }
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let root: Value = serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let arr = list_array(&root).ok_or("详情响应缺少 list 字段")?;
     let first = arr.first().ok_or("未找到影片详情")?;
 
@@ -170,33 +444,9 @@ pub fn detail(
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("线路{}", i + 1));
-        let mut episodes = Vec::new();
-        for ep in block.split('#') {
-            let ep = ep.trim();
-            if ep.is_empty() {
-                continue;
-            }
-            if let Some(pos) = ep.find('$') {
-                let name = ep[..pos].trim();
-                let url = ep[pos + 1..].trim();
-                if url.is_empty() {
-                    continue;
-                }
-                episodes.push(Episode {
-                    name: if name.is_empty() {
-                        format!("第{}集", episodes.len() + 1)
-                    } else {
-                        name.to_string()
-                    },
-                    url: url.to_string(),
-                });
-            }
-        }
-        if !episodes.is_empty() {
-            lines.push(PlayLine {
-                name: line_name,
-                episodes,
-            });
+        let parsed = parse_play_blocks(vec![(line_name.clone(), block.to_string())]);
+        if let Some(line) = parsed.into_iter().next() {
+            lines.push(line);
         }
     }
 
@@ -223,7 +473,7 @@ pub fn resolve(
         return Err("该集是电驴(ed2k)链接，暂不支持在线播放".to_string());
     }
     if url.starts_with("magnet:") {
-        return Err("该集是磁力链接，当前版本尚未接入 BT 引擎".to_string());
+        return Err("该集是磁力链接，由宿主 BT 引擎（Windows MonoTorrent / Android 迅雷）处理".to_string());
     }
 
     let mut headers = BTreeMap::new();
