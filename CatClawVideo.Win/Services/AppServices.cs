@@ -19,6 +19,9 @@ public static class AppServices
     /// <summary>全屏播放页 → 详情小窗的播放器交接；只由 DetailPage 接管，接管后立即清掉。</summary>
     public static DetailPreviewHandoff? PendingDetailPreview { get; set; }
 
+    /// <summary>详情小窗 → 全屏播放页的播放器交接（同一个 MpvHost + 同一条 mpv 会话）；只由 PlayerPage 接管。</summary>
+    public static DetailPreviewHandoff? PendingFullScreenHandoff { get; set; }
+
     /// <summary>「继续播放」→ 详情页：详情加载完自动起播内嵌小窗；只由 DetailPage 消费，消费后立即清掉。</summary>
     public static DetailAutoPlayRequest? PendingDetailAutoPlay { get; set; }
 
@@ -34,6 +37,7 @@ public static class AppServices
     {
         try { TvBoxRuntime.Instance.UnpinPlaybackSite(); } catch { }
         PendingDetailPreview = null;
+        PendingFullScreenHandoff = null;
         PendingDetailAutoPlay = null;
         try
         {

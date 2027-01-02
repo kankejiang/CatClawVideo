@@ -78,6 +78,28 @@ public sealed class MpvHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// 销毁除 <paramref name="keep"/> 以外的所有遗留宿主窗口。
+    /// <para>2027-01-02：切全屏 / 退全屏时旧页面的 MpvHost 可能没被释放（PlayFrame 只是被隐藏），
+    /// 旧窗口留在左上角成一块黑框盖在新画面上。接管方绑定窗口后调一次这里清场即可。</para>
+    /// </summary>
+    public static void OnlyKeep(MpvHost? keep)
+    {
+        MpvHost[] copy;
+        lock (ActiveGate)
+        {
+            copy = ActiveHosts.ToArray();
+        }
+        foreach (var h in copy)
+        {
+            if (ReferenceEquals(h, keep))
+            {
+                continue;
+            }
+            try { h.Dispose(); } catch { }
+        }
+    }
+
     /// <summary>只隐藏所有 mpv 子窗口，不停止/不销毁播放会话（切离播放 Tab 用）。</summary>
     public static void HideAllActive()
     {
@@ -110,8 +132,25 @@ public sealed class MpvHost : IDisposable
 
     private void Area_LayoutUpdated(object? sender, object e) => UpdateBounds();
 
+    private bool _layoutSuspended;
+
+    /// <summary>
+    /// 交接窗口期间挂起位置跟随：避免全屏 ↔ 窗口切换途中被连续 resize 几十次，
+    /// 导致 mpv 的 D3D11 渲染子窗口在反复重建中被销毁（黑屏有声）。布局稳定后调用 SetLayoutSuspended(false) 一次到位。
+    /// </summary>
+    public void SetLayoutSuspended(bool suspended)
+    {
+        _layoutSuspended = suspended;
+        if (!suspended)
+        {
+            _last = default;
+            UpdateBounds();
+        }
+    }
+
     private void UpdateBounds()
     {
+        if (_layoutSuspended) return;
         if (_hwnd == IntPtr.Zero || _area is null || !_visible)
         {
             return;

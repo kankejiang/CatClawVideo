@@ -299,6 +299,20 @@ public sealed partial class PlayerPage : Page
             return;
         }
 
+        // 详情小窗「全屏」交接：直接接管同一个 MpvHost + mpv 会话，不重建、不重新 load。
+        var fullHandoff = AppServices.PendingFullScreenHandoff;
+        AppServices.PendingFullScreenHandoff = null;
+        if (fullHandoff is not null)
+        {
+            if (CanAdoptFullScreenHandoff(fullHandoff))
+            {
+                AdoptFullScreenHandoff(fullHandoff);
+                return;
+            }
+            // 不接管就清掉没人要的宿主窗口，别让它留在屏幕上变孤儿黑框
+            try { fullHandoff.Mpv.Dispose(); } catch { }
+        }
+
         if (_info is null && film.IsReal)
         {
             ShowLoadingNotice("正在向订阅源解析线路和播放地址…");
@@ -396,6 +410,7 @@ public sealed partial class PlayerPage : Page
         try
         {
             _mpv = new MpvHost();
+            MpvHost.OnlyKeep(_mpv);   // 清掉其它页面遗留的 mpv 宿主窗口（防止旧窗口黑框盖画面）
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!);
             _mpv.Attach(hwnd, VideoHost);
             var headers = new JsonObject();
@@ -4149,7 +4164,9 @@ public sealed partial class PlayerPage : Page
             return;
         }
         _handedOffToDetail = true;
-        _mpv.SetVisible(false);
+        // 不隐藏、不跟随尺寸：退出全屏时窗口会经历多次尺寸过渡，mpv 宿主若跟着连续 resize 会把
+        // mpv 的渲染子窗口弄丢（黑屏有声）。由 DetailPage 接管并在布局稳定后一次定位。
+        _mpv.SetLayoutSuspended(true);
         AppServices.PendingDetailPreview = new DetailPreviewHandoff
         {
             Request = _request,
@@ -4160,6 +4177,73 @@ public sealed partial class PlayerPage : Page
             Position = _position,
             Duration = _duration,
         };
+    }
+
+    /// <summary>交接后把宿主 HWND 重新下发给 mpv（wid），让 mpv 在当前窗口上重建视频输出子窗口。</summary>
+    private void RebindMpvWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            AppServices.Core.Call("player.set", new JsonObject { ["name"] = "wid", ["value"] = hwnd.ToInt64() });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("[play] 重绑 wid 失败：" + ex.Message);
+        }
+    }
+
+    private bool CanAdoptFullScreenHandoff(DetailPreviewHandoff h)
+    {
+        if (_shutdown || h.Mpv is null || (h.Info?.Url ?? _request.Info?.Url) is not { Length: > 0 })
+        {
+            return false;
+        }
+        var fid = _request.Film?.Id;
+        var hfid = h.Request.Film?.Id;
+        return string.IsNullOrEmpty(fid) || string.IsNullOrEmpty(hfid) ||
+               string.Equals(fid, hfid, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 接管详情小窗交来的 MpvHost 与 mpv 会话：不 create / 不 load、不 seek，
+    /// 只把宿主窗口重新绑定到全屏 VideoHost，界面状态按现场初始化。
+    /// </summary>
+    private void AdoptFullScreenHandoff(DetailPreviewHandoff h)
+    {
+        _mpv = h.Mpv;
+        _info = h.Info ?? _request.Info ?? _info;
+        MpvHost.OnlyKeep(_mpv);
+
+        PlaybackNotice.Visibility = Visibility.Collapsed;
+        PlayerMedia.Visibility = Visibility.Collapsed;
+        VideoHost.Visibility = Visibility.Visible;
+        QualityTag.Visibility = Visibility.Visible;
+        FormatTag.Visibility = Visibility.Visible;
+        CenterButton.Visibility = Visibility.Visible;
+        SeekSlider.Visibility = Visibility.Visible;
+
+        _mpv.Rebind(VideoHost);
+        _mpv.SetVisible(true);
+        RebindMpvWindow(_mpv.Hwnd);
+
+        _real = true;
+        _coreReady = true;
+        _ready = true;
+        _playing = !h.Paused;
+        _position = h.Position;
+        _duration = h.Duration > 0 ? h.Duration : 0;
+        _startedAt = DateTime.Now;
+        _stallReported = false;
+        _suppressSeek = true;
+        SeekSlider.Maximum = Math.Max(1, _duration);
+        SeekSlider.Value = Math.Clamp(_position, 0, SeekSlider.Maximum);
+        _suppressSeek = false;
+        PlayerSub.Text = _info?.Note ?? $"{_request.SourceName} · 正在播放";
+        App.MainWindow?.SetStatus("PLAYBACK · LIVE");
+        UpdatePlaybackUi();
+        StartTimer();
+        System.Diagnostics.Debug.WriteLine("[play] 全屏接管小窗会话（未重建）");
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)

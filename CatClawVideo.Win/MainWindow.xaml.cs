@@ -260,6 +260,13 @@ public sealed partial class MainWindow : Window
 
     public void OpenPlayer(PlayerRequest request)
     {
+        // 进全屏前向详情页索取小窗会话交接。注意：按钮入口可能已把交接放进 PendingFullScreenHandoff，
+        // 不能在这里无条件再 Take 一次覆盖掉（第二次 Take 时小窗已交出所有权会返回 null，反而清空交接）。
+        if (!request.IsLive && AppServices.PendingFullScreenHandoff is null &&
+            PlayFrame.Content is DetailPage detailPage)
+        {
+            AppServices.PendingFullScreenHandoff = detailPage.TakePreviewHandoff(request);
+        }
         SetPlaybackTabHostVisible(false);
         AppServices.PendingPlayer = request;
         if (ContentFrame.CurrentSourcePageType == typeof(PlayerPage))

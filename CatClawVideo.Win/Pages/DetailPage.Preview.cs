@@ -161,8 +161,13 @@ public sealed partial class DetailPage
     /// </summary>
     private void AdoptPreviewHandoff(DetailPreviewHandoff handoff)
     {
-        _previewMpv?.Dispose();
+        var previousHost = _previewMpv;
         _previewMpv = handoff.Mpv;
+        if (previousHost is not null && !ReferenceEquals(previousHost, _previewMpv))
+        {
+            try { previousHost.Dispose(); } catch { }
+        }
+        MpvHost.OnlyKeep(_previewMpv);
         _previewInfo = handoff.Info;
         var lineIdx = _film.PlayLines.Count > 0
             ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1)
@@ -212,7 +217,23 @@ public sealed partial class DetailPage
         {
         }
         _previewMpv.Rebind(PreviewVideoHost);
-        _previewMpv.SetVisible(_previewTabVisible);
+        var adoptedHost = _previewMpv;
+        // 等窗口 presenter / 布局稳定后一次性把宿主窗口放到小窗位置（中途不 resize 宿主），
+        // 避免 mpv 渲染子窗口在过渡尺寸中被销毁。
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            await Task.Delay(120);
+            if (ReferenceEquals(_previewMpv, adoptedHost))
+            {
+                adoptedHost.SetLayoutSuspended(false);
+                adoptedHost.SetVisible(_previewTabVisible);
+                try
+                {
+                    AppServices.Core.Call("player.set", new JsonObject { ["name"] = "wid", ["value"] = adoptedHost.Hwnd.ToInt64() });
+                }
+                catch { }
+            }
+        });
         StartPreviewTimer();
     }
 
@@ -319,12 +340,16 @@ public sealed partial class DetailPage
         {
             _ = SavePreviewHistoryAsync(force: true);
         }
+        // 只有本页确实持有预览会话时才去停全局 mpv。新 DetailPage 在 OnNavigatedTo 里会先跑
+        // ResetPreviewOnNavigate() → 这里 —— 若不加判断，全屏页刚交接过来、还没接管的 mpv 会被当场
+        // destroy 掉，接着又重新 create/load，表现为「退出全屏也重建播放器」（2027-01-02 trace 实证）。
+        var ownsSession = !handoff && (wasActive || _previewCoreReady || _previewMpv is not null);
         _previewCoreReady = false;
         _previewActive = false;
         _previewResolving = false;
         _previewPaused = true;
         // 同 PlayerPage.StopMpv：先同步销毁 mpv（Rust 侧阻塞到 terminate_destroy 完成）再 Dispose 子窗口。
-        if (!handoff)
+        if (ownsSession)
         {
             try
             {
@@ -335,14 +360,23 @@ public sealed partial class DetailPage
             {
             }
         }
-        try
+        if (handoff)
         {
-            _previewMpv?.Dispose();
+            // 交接：宿主窗口所有权已经转给接手方（全屏页 / 悬浮窗），这里只断开引用，
+            // **绝不能 Dispose** —— 否则接手方手里的 MpvHost 窗口已经被销毁（2027-01-02 全屏交接黑屏根因）。
+            _previewMpv = null;
         }
-        catch
+        else
         {
+            try
+            {
+                _previewMpv?.Dispose();
+            }
+            catch
+            {
+            }
+            _previewMpv = null;
         }
-        _previewMpv = null;
         if (resetUi)
         {
             _previewHasError = false;
@@ -864,11 +898,57 @@ public sealed partial class DetailPage
             Info = active ? _previewInfo : null,
             StartPosition = active ? _previewPosition : 0,
         };
-        if (active)
-        {
-            _previewHandedOff = true;
-        }
+        AppServices.PendingFullScreenHandoff = TakePreviewHandoff(request);
         App.MainWindow?.OpenPlayer(request);
+    }
+
+    /// <summary>
+    /// 把小窗正在播的 MpvHost + mpv 会话移交给全屏页（所有权转出，详情页不再引用它）。
+    /// <para>2027-01-02：进全屏不再 player.create/load 重建，也不再留下小窗宿主窗口盖在全屏画面上。
+    /// 线路 / 集与小窗当前不一致时不交接（全屏页按 request 自己起播），但会停掉小窗避免两边抢声。</para>
+    /// </summary>
+    public DetailPreviewHandoff? TakePreviewHandoff(PlayerRequest request)
+    {
+        var clampedLine = _film.PlayLines.Count > 0
+            ? Math.Clamp(_lineIndex, 0, _film.PlayLines.Count - 1) : 0;
+        var clampedEp = Math.Max(0, _episode - 1);
+        if (_film.PlayLines.Count > 0 && _film.PlayLines[clampedLine].Episodes.Count > 0)
+        {
+            clampedEp = Math.Clamp(clampedEp, 0, _film.PlayLines[clampedLine].Episodes.Count - 1);
+        }
+        var matches = _previewMpv is not null && _previewActive && _previewCoreReady
+                      && _previewInfo?.Url is { Length: > 0 }
+                      && clampedLine == request.LineIndex
+                      && clampedEp == request.EpisodeIndex;
+        if (!matches)
+        {
+            if (_previewActive || _previewMpv is not null)
+            {
+                try { StopPreview(resetUi: false); } catch { }
+            }
+            return null;
+        }
+
+        var handoff = new DetailPreviewHandoff
+        {
+            Request = request,
+            Mpv = _previewMpv!,
+            Info = _previewInfo,
+            Paused = _previewPaused,
+            Eof = _previewEof,
+            Position = _previewPosition,
+            Duration = _previewDuration,
+        };
+        _previewHandedOff = true;
+        _previewTimer?.Stop();
+        _previewGeneration++;
+        _previewMpv = null;
+        _previewActive = false;
+        _previewCoreReady = false;
+        _previewResolving = false;
+        _previewPaused = true;
+        ResetPreviewVisual();
+        return handoff;
     }
 
     private async void FloatingPlay_Click(object sender, RoutedEventArgs e)
